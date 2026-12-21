@@ -1,0 +1,630 @@
+# Lluna — optional static types for Lua 5.5: design plan
+
+| Field | Value |
+| --- | --- |
+| Status | **Draft** (for Marc's review) |
+| Revision | 1.1 |
+| Last updated | 2026-12-21 |
+| Repository | **github.com/NightTerror1721/Lluna** (own repo, Marc 2026-12-21); consumed by Populous: New Beginning as a Unity package (UPM, git URL pinned to a tag) |
+| Game roadmap | Before F15.15 (bindings generator emits Lluna declarations) and F19.3 (mods) |
+| Depends on | Lua 5.5 runtime (PR #379). Soft: F15.13–F15.17 (host, loader, `require`) |
+| Spanish version | https://claude.ai/artifact/6sPrrkmQgXMA2GVQpiPpQG (rev 1) |
+
+## Revision log
+| Rev | Date | Change |
+| --- | --- | --- |
+| 1.1 | 2026-12-21 | Lluna lives in its own repository and reaches the game as a Unity package (Marc's choice). §5.1 rewritten (repo layout, package, versioning); game-specific parts (API declarations, game lints, loader adapter) stay in the game repo. |
+| 1 | 2026-12-21 | First draft from Marc's brief: own compiler written from scratch in C#, full control of types and structures, optional types that are real syntax (not comments), checked at compile time and **erased** to plain Lua 5.5. Name: *Lluna* ("moon" in Catalan). Teal rejected as base (written in Lua, no control). |
+
+---
+
+## 1. Goal and scope
+
+**Lluna** is a typed superset of Lua 5.5. A `.lluna` file is Lua 5.5 plus type syntax. The Lluna compiler (C#) parses it, checks the types and writes plain Lua 5.5 with **the types removed and every line in the same place**. The game only ever runs plain Lua: types cost nothing at run time.
+
+In scope:
+- The language: type syntax, built-in types, how new types are declared (aliases, shapes, interfaces, classes, enums, distinct types), generics, nil safety, narrowing, modules, declaration files.
+- The compiler: architecture in C#, emission rules, diagnostics, performance targets, caching.
+- Integration: content pipeline (bake), mods (compile at load), `require`, the Lua API declarations generated from C# (`pop.d.lluna`), editor tooling.
+- Task plan (L0–L7) and open questions.
+
+Out of scope (explicitly):
+- A new VM or bytecode. Lluna emits Lua source for the stock Lua 5.5 interpreter.
+- Type-directed optimisation (the output is the same code a person would write).
+- Runtime type checks in release builds (only an optional *checked* mode for development, §6.4).
+- Coroutines in game scripts (still banned by F15 Q6; the type exists for completeness).
+
+### 1.1 Principles
+| # | Principle | Consequence |
+| --- | --- | --- |
+| P1 | **Every valid Lua 5.5 program is a valid Lluna program** (with `--!nocheck` it is accepted unchanged). | The parser must accept the whole Lua 5.5 grammar, tested on Lua's own test suite. New keywords are *contextual* (§3.1). |
+| P2 | **Types are erased.** Type syntax never reaches the output. | Only two constructs produce code: `class` and `enum` (§4.8, §4.9), and both lower to the Lua a person would write by hand. |
+| P3 | **Same line numbers.** Output line *n* comes from source line *n*. | Lua error messages and tracebacks point at the `.lluna` line; no source maps needed. |
+| P4 | **Optional and gradual.** Unannotated code is inferred; `any` opts out; plain `.lua` files keep working. | Modders can start untyped and add types later. |
+| P5 | **Sound where it is cheap, practical where it is not.** | Strict nil, no implicit `any` in strict files, but arrays index to `T` (not `T?`) by default (§4.13). |
+| P6 | **One source of truth for the API.** | `pop.d.lluna` is generated from the C# `[LuaApi]` declarations, like the LuaLS stub (F15 plan, Bindings row). |
+| P7 | **Fast and allocation-light**, so it can run inside the game for mods. | Span-based lexer, arena AST, interned symbols; targets in §5.8. |
+| P8 | **Extensible.** | New built-in types, attributes and lowering rules are data/plug-in points of the compiler (§5.9), not hard-coded switches. |
+
+---
+
+## 2. Current state (verified 2026-12-21)
+| Item | State |
+| --- | --- |
+| Lua runtime | Lua 5.5.1 native, fixed hash seed (PR #379). Integers are 64-bit, `global` declarations exist, `<const>`/`<close>` attributes, `_ENV`. |
+| `Populous.Scripting` | 290 lines: `LuaNative`, `LuaState`, `LuaCFunction`, `LuaException`. No host, sandbox, loader or bindings yet (F15.13–F15.17 pending). |
+| Lua API | Specified in `Docs/LuaApi/spec/*.yaml` (900 entries, 38 modules, object-oriented: entities, tribes, `ai` groups with properties). Generator F15.15 not built. |
+| Typing today | LuaLS annotations planned (`pop.d.lua`), comments only. |
+| Research | Teal 0.24.8 evaluated (https://claude.ai/artifact/BZ9oPGLU4FxnwpR4TeAnAt): good model, rejected as base by Marc. Ideas borrowed from Teal, Luau and TypeScript are marked as such. |
+
+---
+
+## 3. Syntax
+
+### 3.1 Contextual keywords
+Lua's reserved words stay as they are. Lluna adds **contextual** keywords: they are keywords only in the positions below, and ordinary names everywhere else, so `type(x)`, `local class = 1` or `enum = {}` still work.
+
+| Word | Keyword when | Otherwise |
+| --- | --- | --- |
+| `type` | statement start, followed by a Name and then `=` or `<` | `type(x)` is still the Lua function |
+| `interface`, `class`, `enum`, `declare` | statement start (optionally after `local`/`export`), followed by a Name | names |
+| `export` | statement start, followed by `type`/`interface`/`class`/`enum`/`local`/`function` | name |
+| `extends`, `implements`, `where` | inside a `class`/`interface` header or a generic parameter list | names |
+| `as`, `is` | infix after a complete expression (`e as T`, `e is T`) | names |
+| `fun`, `readonly`, `distinct`, `keyof`, `typeof` | inside a type expression | names |
+| `private`, `protected`, `public`, `static`, `get`, `set`, `new`, `override`, `abstract` | inside a class body | names |
+
+Why it is unambiguous: in Lua 5.5 two names in a row (`class Squad`) or an expression followed by a name (`x as T`) are syntax errors, so giving them a meaning cannot change any valid Lua program. One exception needs a rule: `x as (T)` would parse in Lua as `x` followed by the call statement `as(T)`. **Rule:** in `.lluna` files `as` and `is` after an expression always start a cast/test; a call to a function named `as` needs parentheses around the callee: `(as)(T)`. `.lua` files are not affected.
+
+### 3.2 Annotations (where types go)
+| Place | Syntax | Example |
+| --- | --- | --- |
+| Local | `local name: T [<attrib>] = e` | `local count: integer = 0` |
+| Multiple locals | each name its own type | `local ok: boolean, why: string? = unit:move(x, z)` |
+| Global (5.5 `global`) | `global name: T` | `global pop: Pop` |
+| Function parameters | `name: T`, optional `name?: T`, varargs `...: T` | `function f(a: integer, b?: string, ...: Unit)` |
+| Return types | after the parameter list | `function f(): integer`, `function f(): (boolean, string?)` |
+| Methods | same, `self` typed implicitly | `function Squad:size(): integer` |
+| Anonymous functions | same | `table.sort(us, function(a: Unit, b: Unit): boolean return a.hp < b.hp end)` |
+| Generic parameters | `<T, U: Constraint = Default>` after the function or type name | `function first<T>(xs: T[]): T?` |
+| Cast (unchecked) | `e as T` | `local u = obj as Unit` |
+| Type test (narrows, emits code) | `e is T` | `if thing is Building then … end` |
+| Explicit type arguments | `f::<T>(args)` (Lua has no `::` after an expression, so no clash with `<`) | `local m = Map.new::<UnitId, integer>()` |
+| Non-nil assertion | `e!` | `local u = byId[id]!` |
+
+The colon after a name is unambiguous: after `local Name`, a parameter name or a closing `)` of a parameter list, Lua never allows `:`. Method calls (`obj:m()`) only follow an expression.
+
+### 3.3 Declarations (statements that declare types)
+```lua
+type Cell = { x: integer, z: integer }                -- alias / shape
+type Handler<T> = fun(event: T): boolean
+type UnitId = distinct integer                         -- nominal, erased to integer
+
+interface Damageable
+  hp: integer
+  readonly maxHp: integer
+  takeDamage(self, amount: integer): ()
+end
+
+class Squad implements Damageable
+  members: Unit[]
+  private leader: Unit?
+  hp: integer = 0
+  readonly maxHp: integer = 0
+
+  new(leader: Unit)
+    self.members = { leader }
+    self.leader = leader
+  end
+
+  takeDamage(amount: integer): ()
+    self.hp = math.max(0, self.hp - amount)
+  end
+end
+
+enum Stance: integer
+  Hold = 1, Guard = 2, Aggressive = 3
+end
+
+declare function pop.log.info(message: string): ()   -- only in .d.lluna or for host-provided names
+```
+Block form (`… end`) matches Lua's own style (`function … end`, `do … end`). Fields are `name: Type [= default]`, methods are `name(params): returns … end` (no `function` keyword inside a class or interface body; `self` is implicit and typed).
+
+### 3.4 Directives
+File-level comment directives on the first lines (Luau style), so a `.lluna` file is still readable as plain text:
+
+| Directive | Meaning |
+| --- | --- |
+| `--!strict` | Default for `.lluna`. No implicit `any`; every public function must have parameter types (return types may be inferred). |
+| `--!nonstrict` | Unannotated names become `any` instead of an error. |
+| `--!nocheck` | Parse and emit only (useful while porting Lua). Default for plain `.lua` files when they are compiled. |
+| `--!target 5.5` | Output dialect. Only `5.5` in v1 (extension point). |
+| `--@lluna-ignore LN2001` (line comment) | Silences one diagnostic on the next line. Needs a code; a bare ignore is itself a warning. |
+
+---
+
+## 4. The type system
+
+### 4.1 Built-in types
+| Type | Values | Notes |
+| --- | --- | --- |
+| `nil` | `nil` | Only `nil`. |
+| `boolean` | `true`, `false` | Literal types `true`/`false` exist. |
+| `integer` | Lua 5.5 integer subtype (64-bit) | Literals without `.`/exponent are `integer`. `integer` is a subtype of `number`. |
+| `float` | Lua 5.5 float subtype | Literals with `.` or exponent; `/` and `^` always give `float`. |
+| `number` | `integer \| float` | `math.type` narrows it. |
+| `string` | any string | Literal types: `"Warrior"`. |
+| `table` | any table, unknown shape | Escape hatch; fields are `any`. |
+| `function` | any function, unknown signature | Escape hatch; calls return `any...`. |
+| `thread` | coroutine | Present for completeness (coroutines are banned in game scripts). |
+| `userdata` | opaque host object | Usually replaced by a `declare class` (native types, §4.14). |
+| `any` | everything, unchecked both ways | Opt-out. Every use is allowed; spreads `any`. |
+| `unknown` | everything, checked | Must be narrowed before use (safe `any`). |
+| `never` | no value | Result of exhaustive narrowing, functions that always `error()`. |
+| `()` | no values | "Returns nothing" for functions. |
+
+**Number rules** (important for our "the API takes integers only" rule):
+- `integer op integer` for `+ - * // % & | ~ << >>` → `integer`; `/` and `^` → `float`; mixing with `float` → `float`.
+- `integer` is assignable to `number` and `float`? **No to `float`**: `local f: float = 1` is an error (`1.0` is needed) because Lua keeps the subtype and `math.type(f)` would lie.
+- The checker knows `math.tointeger(x): integer?`, `math.floor(x: number): integer`, `x // 1` on a float gives `float` (as Lua does).
+- Overflow is not checked (Lua wraps, deterministically).
+
+### 4.2 Literal types and unions
+- `"attack" | "defend"`, `1 | 2 | 3`, `true`.
+- Unions `A | B`, flattened and deduplicated; `T?` is `T | nil`.
+- Intersections `A & B` (for shapes and interfaces: has both sets of members).
+- `const` locals (`local k <const> = "x"`) keep their literal type; mutable locals widen (`local k = "x"` is `string`), as in TypeScript.
+
+### 4.3 Function types
+```lua
+type Predicate<T> = fun(value: T): boolean
+type Callback = fun(tick: integer, ...: any): ()
+type Multi = fun(x: integer): (boolean, string?)     -- several results
+type Method = fun(self: Unit, x: integer, z: integer): boolean
+```
+- Parameters are checked contravariantly, results covariantly (bivariance only under `--!nonstrict`).
+- Optional parameters `name?: T`; extra arguments are an error in strict mode; missing trailing optional ones are fine.
+- Overloads: a function type can be an intersection of signatures `fun(x: integer): integer & fun(x: string): string`; declarations can repeat `declare function` to overload (resolved in order).
+- `self`: methods declared with `:` get `self` of the enclosing type; calling `obj.method()` without `self` is an error (classic Lua bug).
+
+### 4.4 Tables: arrays, maps, tuples, shapes
+| Kind | Syntax | Meaning |
+| --- | --- | --- |
+| Array | `T[]` | Sequence `1..n`; `#a` is `integer`, `a[i]` is `T`, `ipairs` gives `(integer, T)`. |
+| Read-only array | `readonly T[]` | Cannot assign elements; **covariant** (`readonly Warrior[]` fits `readonly Unit[]`). Plain arrays are invariant. |
+| Map | `{[K]: V}` | `m[k]` is `V?` (missing key is `nil`); `pairs` gives `(K, V)`. |
+| Tuple | `[integer, string]` | Fixed-length array with a type per slot. |
+| Shape | `{ x: integer, z: integer, label?: string }` | Structural record; extra fields allowed when assigning a variable, rejected for a literal (catches typos, TypeScript rule). |
+| Shape with index | `{ name: string, [string]: integer }` | Known fields plus a map part. |
+| Mixed | `{ T[] & {n: integer} }` via intersection | e.g. `table.pack` result. |
+
+Table constructors are typed by context (bidirectional): `local c: Cell = { x = 1, z = 2 }` checks the literal against `Cell`; without context the literal gets its own shape type `{ x: integer, z: integer }`.
+
+**Why `T[]` and not Teal's `{T}`:** familiar from C#/Java/TypeScript and clearer next to shapes `{…}` and maps `{[K]: V}`. (Q3.)
+
+### 4.5 Type aliases
+`type Name<Params> = TypeExpr`. Structural: an alias is just another name for its type. Recursive aliases are allowed through shapes/functions (`type Tree = { value: integer, children: Tree[] }`).
+
+### 4.6 Distinct (nominal) types
+`type UnitId = distinct integer` creates a **new** type with the same runtime values. It solves the main weakness found in Teal: mixing a `BuildingId` where a `UnitId` goes is a compile error.
+- Erased to the base type; zero cost.
+- A base value becomes distinct only through `as` (`raw as UnitId`) or through API functions that return it.
+- A distinct value can be used as its base where the base is expected (read: `id + 1` is an `integer`), **unless** declared `distinct opaque integer`, which hides the base completely (only `==`, `~=` and use as table key).
+- Used for every id of the API: `UnitId`, `BuildingId`, `TribeId`, `SpellId`, `Ticks`, `WorldUnits`… (§4.14).
+
+### 4.7 Interfaces
+```lua
+interface Positioned
+  readonly x: integer
+  readonly z: integer
+end
+
+interface Unit extends Positioned, Damageable
+  kind: UnitKind
+  move(x: integer, z: integer): (boolean, string?)
+end
+
+interface Comparable<T>
+  compare(other: T): integer
+end
+```
+- **Structural**: any value with the members fits (shapes, class instances, native types). No `implements` needed to be compatible; `implements` on a class only asks the checker to verify it early (and gives better errors).
+- Members: fields (`readonly`, optional `?`), methods (implicit `self`), call signature (`(x: integer): integer` makes the interface callable), index signature (`[string]: integer`).
+- Generic, extendable (multiple `extends`), mergeable? **No declaration merging** (TypeScript's merging is confusing); declaration files can use `declare extension Unit … end` for mods that add members (§4.14).
+
+### 4.8 Classes (the first construct that emits code)
+A class is a type **and** a value (its constructor table). Syntax in §3.3. Features:
+| Feature | Syntax | Notes |
+| --- | --- | --- |
+| Fields | `name: T [= default]` | Defaults are assigned in the generated constructor before `new`'s body. Every non-optional field must be assigned by the end of `new` (definite assignment check). |
+| Constructor | `new(params) … end` | Called as `Squad.new(leader)` (Lua idiom; also `Squad(leader)` if Q8 says so). |
+| Methods | `name(params): R … end` | Instance methods, `self` implicit. |
+| Static | `static name(...)`, `static name: T = v` | On the class table. |
+| Visibility | `private`, `protected`, `public` (default) | Compile time only. Private names are not mangled (erasure). |
+| Read-only | `readonly name: T` | Assignable only inside `new`. |
+| Inheritance | `class B extends A` | Single inheritance; `super.new(...)`, `super.method(self, ...)`. |
+| Abstract | `abstract class`, `abstract name(...): R` | Cannot be instantiated; subclasses must implement. |
+| Override | `override name(...)` | Required when shadowing a base method (catches typos). |
+| Properties | `get name(): T … end`, `set name(v: T) … end` | See lowering below: costs a metamethod, so only when used. |
+| Generic classes | `class Pool<T> … end` | Erased; one runtime table. |
+| Metamethods | `__eq(other: Self): boolean`, `__lt`, `__tostring`, `__add`… | Typed operators: `a + b` on a class with `__add` is checked. `__gc`/`__mode`/`__close` are refused in game code (sandbox rule, F15). |
+| `is` test | `x is Squad` | Lowers to a metatable chain check (below). |
+
+**Lowering** (what the output looks like; this is exactly the hand-written Lua idiom):
+```lua
+-- Lluna                                   -- Lua 5.5 output (same lines)
+class Squad extends Group                  local Squad = setmetatable({}, { __index = Group }) Squad.__index = Squad
+  members: Unit[]                          
+  hp: integer = 0                          
+  new(leader: Unit)                        function Squad.new(leader) local self = setmetatable({}, Squad) self.hp = 0
+    self.members = { leader }                  self.members = { leader }
+  end                                      return self end
+  size(): integer                          function Squad:size()
+    return #self.members                       return #self.members
+  end                                      end
+end                                        
+```
+- Instance = plain table with the class as metatable, `__index = Class`. No per-instance closures, no hidden fields.
+- With `get`/`set` properties the class's `__index`/`__newindex` become small generated functions (lookup in a property table, then the method table). Classes without properties never pay for it.
+- `x is Squad` → a generated local helper `__lluna_is(x, Squad)` that walks the metatable chain (one per file, only if used), or `getmetatable(x) == Squad` when the class is `final`/has no subclasses in the program (optimisation, same result).
+- Where the class is declared `local class` (default) it is a local of the chunk; `export class` adds it to the module's returned table (§4.12).
+
+### 4.9 Enums (the second construct that emits code)
+```lua
+enum Stance: integer            -- integer-backed (default when values are integers)
+  Hold = 1, Guard = 2, Aggressive = 3
+end
+
+enum Mode: string               -- string-backed
+  Attack = "attack", Defend = "defend"
+end
+
+@flags
+enum Target: integer
+  Ground = 1, Air = 2, Water = 4
+end
+```
+- `Stance.Guard` is a **compile-time constant**: the output writes the literal `2` (zero cost, no table lookup). This also fits Marc's "no magic strings" rule: the source says `Stance.Guard`, the runtime sees an integer.
+- The enum also exists as a value (a table `{ Hold = 1, … }` plus reverse names) **only if** the program uses it as a value (iteration `Stance:values()`, `Stance:name(v)`, passing `Stance` itself). Otherwise nothing is emitted (P2).
+- Values auto-number when omitted (`Hold, Guard` → 1, 2; start configurable `= 0`).
+- `@flags` enums allow `|`, `&`, `~` and give the enum type back; plain enums reject arithmetic.
+- **Exhaustiveness:** an `if`/`elseif` chain over an enum with a final `else` where the variable narrows to `never` can be asserted with `assertNever(x)` (a built-in that erases to nothing in release and to `error()` in checked mode).
+- Enums of the API (`pop.Unit.Warrior`, `pop.AttackMode.Boat`) are declared in `pop.d.lluna` as `declare enum`, so they inline to integers too (the C# values are the single source).
+
+### 4.10 Generics
+| Feature | Example | Notes |
+| --- | --- | --- |
+| Generic functions | `function map<T, U>(xs: T[], f: fun(x: T): U): U[]` | Type arguments inferred from arguments (and from the expected type). |
+| Generic types | `type Pair<A, B> = [A, B]`, `interface Queue<T>`, `class Pool<T>` | |
+| Constraints | `<T: Damageable>`, `<K: string \| integer>` | `T` must be assignable to the constraint. Several: `<T: A & B>`. |
+| Defaults | `<T = integer>` | |
+| Explicit arguments | `make::<Unit>()` | When inference has nothing to go on. |
+| Variance | Inferred for type aliases and interfaces (from use positions); classes are invariant except `readonly` members. | Same model as TypeScript 4.7+ with explicit `in`/`out` markers available (`<out T>`). |
+| Erasure | Generics never emit code. | One function at run time for all `T`. |
+| Higher-kinded types | Not in v1. | Rarely needed for scripts. |
+
+### 4.11 Narrowing (flow typing)
+The checker follows control flow (per function, a small control-flow graph) and narrows unions:
+| Test | Narrows |
+| --- | --- |
+| `if x then` / `if x ~= nil then` / `if not x then return end` | removes `nil` (and `false`) |
+| `type(x) == "string"` (also `"number"`, `"table"`, `"function"`, `"boolean"`, `"nil"`) | to that primitive |
+| `math.type(x) == "integer"` | `number` → `integer` (or `float`) |
+| `x == Stance.Guard`, `x == "attack"` | literal / enum member |
+| `x is Squad` | class (and its subclasses) |
+| `x.kind == UnitKind.Warrior` on a union of shapes tagged by `kind` | discriminated union member |
+| User type guard `function isUnit(x: unknown): x is Unit` | to `Unit` in the true branch |
+| `assert(x)` / `assert(type(x) == "table")` | as `if`, for the rest of the block |
+| `error()` / `return` in a branch | the other branch keeps the narrowing |
+
+Assignments inside loops and closures reset narrowing conservatively (as TypeScript does).
+
+### 4.12 Modules
+- A file is a module; its type is the type of its final `return` (Lua convention). `require("lib/x")` returns that type.
+- `export type` / `export interface` / `export class` / `export enum` make types visible to `require`rs: `local squads = require("lib/squads")` gives the value, and types are reached as `squads.Squad` in type positions (no separate import statement needed). Optional sugar: `local type Squad = require("lib/squads").Squad`.
+- Script entry files (level/tribe/element scripts, F15.16) return a table of hooks; the expected type is known from the scope: `return script` is checked against `LevelScript`, `TribeScript` or the element's hook interface, so a misspelt hook (`OnTik`) is an error.
+- Cycles in `require` are reported (LN3005).
+
+### 4.13 Nil safety
+- `T` never includes `nil`; `T?` does. Default for every `.lluna` in strict mode.
+- `m[k]` on a map is `V?`; `a[i]` on an array is `T` by default (practical), `T?` with `--!strictIndex` (Q6).
+- Optional chaining is **not** added to the language (it would need code generation); use `if`/`and`: `local hp = u and u.hp` narrows as expected.
+- `e!` asserts non-nil (erased; in checked mode becomes `assert(e)`).
+- Uninitialised `local x: T` (without value) is an error until definitely assigned on every path.
+
+### 4.14 Declaration files and native types
+`.d.lluna` files contain only declarations; they produce no output. Used for:
+1. **The game API** — `pop.d.lluna`, generated by the F15.15 bindings generator from the C# `[LuaApi]` declarations, next to the LuaLS `pop.d.lua`.
+2. **Mods that publish libraries** — the compiler can write a `.d.lluna` for any `.lluna` module (`lluna --declarations`).
+3. **Untyped Lua libraries** — someone writes their types by hand.
+
+Native (host) objects are `declare class`: the runtime value is userdata or a proxy table owned by C#; Lluna only knows its members.
+```lua
+-- pop.d.lluna (generated; excerpt)
+declare type UnitId = distinct opaque integer
+declare type TribeId = distinct integer
+declare enum UnitKind: integer Brave = 2, Warrior = 3, Preacher = 4, Spy = 5, Firewarrior = 6 end
+
+declare class Unit
+  readonly id: UnitId
+  readonly kind: UnitKind
+  readonly tribe: Tribe
+  hp: integer                         -- property implemented in C#
+  move(x: integer, z: integer): (boolean, string?)
+end
+
+declare class AiPacing
+  waveInterval: Ticks
+  telegraphTime: Ticks
+  reset(): ()
+end
+
+declare global pop: Pop
+```
+- `declare extension Unit … end` lets a mod's declaration file add members that its own C#-free Lua code attaches (e.g. through a metatable the API allows). The checker reports a conflict if two extensions add the same name.
+
+### 4.15 Attributes
+`@name(args)` before a declaration. Built-in: `@deprecated("use x")`, `@flags` (enums), `@final` (class), `@inline` (small pure functions may be inlined, opt-in, later), `@hook("OnTick")` (marks a function as a hook implementation, checked against the hook catalogue). The attribute list is a compiler extension point (§5.9): the game can register its own (e.g. `@budget(20000)` read by the loader in a future version).
+
+### 4.16 Type operators (small set)
+| Operator | Example | Meaning |
+| --- | --- | --- |
+| `keyof T` | `keyof Cell` → `"x" \| "z"` | Field names of a shape/interface. |
+| `T[K]` | `Cell["x"]` → `integer` | Indexed access. |
+| `typeof e` | `typeof defaults` | Type of a value (in type position). |
+| `Partial<T>`, `Readonly<T>`, `Required<T>`, `Pick<T, K>`, `Omit<T, K>` | `Partial<AiPacing>` | Built-in generic aliases implemented in the checker. |
+Conditional and mapped types are **not** in v1 (too much complexity for scripts; extension point if needed).
+
+### 4.17 Assignability summary
+| From → To | Rule |
+| --- | --- |
+| literal → its base | always |
+| `integer` → `number` | yes; `integer` → `float` no |
+| `T` → `T?` | yes; `T?` → `T` only after narrowing or `!` |
+| shape → shape/interface | structurally (all required members present with assignable types; readonly respected) |
+| class instance → interface | structurally; class → class only along `extends` (nominal) |
+| `distinct B` → `B` | yes unless `opaque`; `B` → `distinct B` only with `as` |
+| anything ↔ `any` | yes both ways |
+| anything → `unknown` | yes; `unknown` → T only after narrowing |
+| `never` → anything | yes |
+| function → function | params contravariant, results covariant, arity rules of §4.3 |
+
+---
+
+## 5. The compiler (C#)
+
+### 5.1 Repository, package and placement
+Lluna is a **general-purpose language with its own repository** (github.com/NightTerror1721/Lluna, GPL-3.0). It knows nothing about Populous: everything game-specific is plugged in from the game through the extension points of §5.9.
+
+| Path (Lluna repo) | What | Build |
+| --- | --- | --- |
+| `src/Lluna/` | **The compiler library**: lexer, parser, AST, binder, checker, lowerer, emitter, declarations, diagnostics. Namespace `Lluna`. No engine, no reflection, C# 9, netstandard 2.1 API surface. Also the **Unity package**: `package.json` (`com.nightterror.lluna`), `Lluna.asmdef` (`noEngineReferences`, `allowUnsafeCode`) and committed `.meta` files (a git package is immutable: Unity ignores files without `.meta`). | Unity, and `build/Lluna.csproj` (netstandard2.1, compiles `src/Lluna/**/*.cs`; kept outside the package folder so Unity never sees it) |
+| `src/Lluna.Cli/` | `lluna check`, `lluna build`, `lluna --declarations`, later `lluna lsp`. | .NET 8 console |
+| `tests/Lluna.Tests/` | NUnit tests: unit tests per stage, golden files, Lua 5.5 test-suite round trip (`tests/lua-testes/`, Lua's MIT files), fuzzing, performance probes. | .NET 8 |
+| `tests/golden/` | `name.lluna` → `name.expected.lua` + `name.expected.diag`. | data |
+| `docs/` | This plan, `Grammar.md` (EBNF), `Diagnostics.md` (catalogue), language guide later. | — |
+| `editors/vscode/` | TextMate grammar, then the LSP client (L7). | npm |
+| `.github/workflows/` | CI: build + tests on Linux and Windows for every PR. | GitHub Actions |
+
+**Game side** (Populous: New Beginning repo):
+| Where | What |
+| --- | --- |
+| `Packages/manifest.json` | `"com.nightterror.lluna": "https://github.com/NightTerror1721/Lluna.git?path=src/Lluna#v0.x.y"` — pinned to a tag; a version bump is a normal PR in the game. For local work on both at once, Marc can point it to `file:../../Lluna/src/Lluna`. |
+| `Populous.Scripting` | `IScriptCompiler` adapter over `Lluna.LlunaCompiler`, used by the loader (F15.16); game `ISourceResolver` (content folders, mods). |
+| `Populous.Scripting/Lluna/` | Game lints (`ILintRule`), game attributes (`@hook`, `@budget`), hook-table types. |
+| F15.15 generator | Writes `pop.d.lluna` (game repo, generated). |
+| `Populous.Editor` | Bake step `.lluna → .lua`, menu *Populous > Lluna > Check all*. |
+
+**Versioning:** semantic versions, tags `vMAJOR.MINOR.PATCH`; `0.x` until L5 is done. The compiler version is part of the cache key (§5.7), so a new version rebuilds cached mod scripts.
+
+**Licence note:** the Lluna repo is GPL-3.0. Fine for a personal, never-distributed game; it would matter only if the game were ever distributed (then the game would have to be GPL-compatible).
+
+### 5.2 Pipeline
+```
+ source (.lluna / .lua / .d.lluna)
+   │ Lexer      UTF-8 bytes → tokens (struct, spans, no strings except interned names)
+   │ Parser     recursive descent, full Lua 5.5 + Lluna, error recovery → AST (arena)
+   │ Binder     scopes, symbols, declarations, modules, `require` graph
+   │ Checker    bidirectional inference, unions, narrowing (CFG per function), generics
+   │ Lowerer    class/enum → plain Lua AST nodes (only constructs that emit code)
+   │ Emitter    line-preserving writer → Lua 5.5 text
+   ▼
+ output (.lua) + diagnostics (+ .d.lluna on request)
+```
+Each stage is a class behind an interface (`ILexer`, `IParser`, `IChecker`, `IEmitter`), so stages are testable alone and replaceable (SOLID, Marc's practices).
+
+### 5.3 Main types (skeletons)
+```csharp
+public sealed class LlunaCompiler
+{
+    public LlunaCompiler(LlunaOptions options, ISourceResolver resolver, IDiagnosticSink sink);
+    public CompileResult Compile(SourceFile file);                 // one module and what it requires (cached)
+    public CheckResult Check(IReadOnlyList<SourceFile> project);   // whole project, no output
+}
+public readonly struct SourceFile { public readonly string Path; public readonly ReadOnlyMemory<byte> Utf8; public readonly SourceKind Kind; }
+public enum SourceKind : byte { Lluna = 0, Lua = 1, Declarations = 2 }
+public sealed class LlunaOptions { public Strictness DefaultStrictness; public bool CheckedMode; public bool StrictIndex; public TargetDialect Target; }
+public enum Strictness : byte { NoCheck = 0, NonStrict = 1, Strict = 2 }
+public interface ISourceResolver { bool TryResolve(string requirePath, string fromFile, out SourceFile file); }   // content folders, mods, declaration roots
+public readonly struct Diagnostic { public readonly DiagnosticId Id; public readonly Severity Severity; public readonly TextSpan Span; public readonly string Message; }
+public readonly struct TextSpan { public readonly int Start, Length, Line, Column; }
+```
+Type representation: `TypeId` (int handle) into a `TypeTable` (interned, structural types hashed and shared), so comparing two types is mostly an integer compare and the checker allocates little.
+
+### 5.4 Checker design
+- **Bidirectional** inference: `check(expr, expected)` and `infer(expr)`. Literals, table constructors and lambdas use the expected type.
+- **Unions/intersections** normalised in `TypeTable` (sorted, flattened, literal-absorbed).
+- **Narrowing** with a per-function control-flow graph built by the binder; facts are (symbol → type) maps merged at join points.
+- **Generics**: inference by unification over argument types with constraint checking; no higher-kinded types.
+- **Relationship cache**: `(source, target) → bool` memoised; recursive types handled with an "assume true while checking" set.
+- **Diagnostics**: stable codes, English text, Spanish table later. Ranges: LN1xxx syntax, LN2xxx types, LN3xxx modules, LN4xxx classes/enums, LN9xxx compiler limits.
+
+### 5.5 Emission rules (erasure)
+| Source | Output |
+| --- | --- |
+| `: T` annotations, `<T>` parameters, `::<T>` arguments, `as T`, `!` | removed (spaces kept where needed so tokens do not merge) |
+| `type`, `interface`, `declare`, `export type` statements | replaced by empty lines (same count) |
+| `local x: T <const> = e` | `local x <const> = e` |
+| `global pop: Pop` | `global pop` (Lua 5.5 declaration kept: it is real Lua) |
+| `class` | lowered (§4.8); the generated code is packed onto the class's own lines |
+| `enum` member use | literal (`2`, `"attack"`) with a trailing `--[[Stance.Guard]]` comment in debug builds |
+| `e is T` | helper call or metatable compare |
+| checked mode | `assert`s at function entry for parameter types, `e!` → `assert(e)` |
+Guarantee **P3**: the emitter writes line by line; if a lowered construct needs more lines than the source has, the extra statements go on the same line separated by spaces (Lua allows it). A test checks `outputLine(n) ⊂ sourceLine(n)` for every golden file.
+
+### 5.6 Errors at run time
+Because lines match, a Lua error `lib/squads.lua:42: attempt to index a nil value` points at line 42 of `lib/squads.lluna`. The loader rewrites the chunk name to the `.lluna` path, so the message even names the right file.
+
+### 5.7 Caching and incremental work
+- Key = hash(source bytes, compiler version, options, hashes of the `.d.lluna` and modules it requires). Output and diagnostics cached under `Library/LlunaCache/` (editor) or the user data folder (mods).
+- In the editor a file watcher rechecks changed files and their dependants only.
+
+### 5.8 Performance targets
+| Case | Target |
+| --- | --- |
+| Lex + parse 1,000 lines | < 1 ms |
+| Check + emit a 1,000-line script with `pop.d.lluna` loaded | < 5 ms |
+| Load `pop.d.lluna` (900 entries) once | < 20 ms, then shared read-only between compilations |
+| Whole base content (est. 200 files) | < 300 ms cold, < 20 ms warm (cache) |
+| Allocations | Lexer 0 per token; AST in an arena (one block per file); no LINQ in hot paths |
+Measured in the cloud harness (.NET 8) and in the editor (Mono) like the rest of the code.
+
+### 5.9 Extension points
+| Point | Interface | Use |
+| --- | --- | --- |
+| Built-in types and aliases | `IBuiltinTypeProvider` | add `vector`, `Fixed`… later without touching the checker |
+| Attributes | `IAttributeHandler` | `@hook`, `@budget`, game-specific checks |
+| Lowerings | `ILowering` | `class`, `enum` today; e.g. `match` statement or string interpolation tomorrow |
+| Lint rules | `ILintRule` | game rules: no `pairs` on arrays, no float to API, hook names |
+| Targets | `IEmitterTarget` | only Lua 5.5 now; keeps the door open |
+| Module resolution | `ISourceResolver` | content folders, mods, campaign packs |
+
+---
+
+## 6. Integration with the game
+
+### 6.1 Files and content
+- `.lluna` sources live where scripts live (`Assets/Populous/Content/Scripts/...`, mods' `scripts/`). `.d.lluna` next to them or in `Content/Scripts/types/`.
+- **Base game**: the bake step (same moment as `.json → .bjson`) compiles every `.lluna` to `.lua` in `StreamingAssets/Content/Scripts/`. A build fails on any error.
+- **Mods** (rule "mods load plain files without external tools", Marc 2026-11-22): the game loads `.lluna` directly: it compiles at load time with the Lluna package (cached), shows errors in the mod report, and refuses the script on errors (warnings only log). `.lua` files are always accepted as they are.
+- Reader rule (like `.bjson`/`.json`): `<name>.lua` produced by the bake wins; otherwise `<name>.lluna` compiled; otherwise `<name>.lua` source.
+
+### 6.2 API declarations
+F15.15's generator writes three files from the same C# declarations: thunks, `pop.d.lua` (LuaLS) and **`pop.d.lluna`**. Ids become `distinct` types, enums `declare enum` (inlined to integers), object-oriented API objects `declare class` with properties and methods, hook tables `interface LevelScript` / `TribeScript` / element hook interfaces.
+
+### 6.3 Determinism and sandbox lints (game rules, on by default in game content)
+| Rule | Why |
+| --- | --- |
+| Passing a `float`/`number` where the API wants `integer` is an error (it already is by type) | API integer rule (F15) |
+| `pairs` on an array type → warning, use `ipairs` | clarity; deterministic `pairs` is slower |
+| Use of removed globals (`io`, `os`, `debug`, `load`, `coroutine`, `math.sin`, `math.random`…) → error | they are `nil` at run time (sandbox) |
+| `__gc`, `__mode`, `__close` metamethods → error | sandbox |
+| Unknown hook name in a script table → error | catches `OnTik` |
+
+### 6.4 Checked mode (development)
+A dev option compiles with runtime assertions at public function boundaries and on `!`. Used when testing mods and campaign scripts; never in release builds or replays (it would change budgets).
+
+### 6.5 Editor tooling (later task, L7)
+VS Code extension `lluna-vscode`: syntax highlighting (TextMate grammar), and a language server (`lluna lsp`, the same C# compiler in a .NET 8 process) with diagnostics, hover, go to definition, completion of `pop.*` from `pop.d.lluna`, rename. Until then: highlighting + `lluna check` on save.
+
+---
+
+## 7. Worked example
+```lua
+--!strict
+-- levels/campaign-03/tribe-red.lluna
+local Wave = require("lib/waves")
+
+enum Phase: integer
+  Grow = 1, Raid = 2, Siege = 3
+end
+
+class RedBrain
+  private phase: Phase = Phase.Grow
+  private nextWave: Ticks
+  readonly tribe: Tribe
+
+  new(tribe: Tribe)
+    self.tribe = tribe
+    self.nextWave = 0 as Ticks
+  end
+
+  tick(now: Ticks): ()
+    if self.phase == Phase.Grow and self.tribe.population >= 40 then
+      self.phase = Phase.Raid
+    end
+    if self.phase ~= Phase.Grow and now >= self.nextWave then
+      local target: Tribe? = Wave.weakestEnemy(self.tribe)
+      if target then
+        self.tribe.ai:attack(target, pop.AttackMode.Ground)
+        self.nextWave = now + self.tribe.ai.pacing.waveInterval
+      end
+    end
+  end
+end
+
+local brain: RedBrain? = nil
+
+local script: TribeScript = {}
+function script.OnStart(tribe: Tribe): ()
+  brain = RedBrain.new(tribe)
+end
+function script.OnTick(now: Ticks): ()
+  brain!:tick(now)
+end
+return script
+```
+Errors the checker reports on typical mistakes: `self.phase = 4` (LN2101 integer not assignable to Phase), `self.tribe.ai:attack(target, "ground")` (LN2102 string literal not assignable to AttackMode), `function script.OnTik` (LN3010 unknown hook), `brain:tick(now)` without `!` or a check (LN2201 value may be nil).
+
+---
+
+## 8. Task plan
+| # | Task | Content | Size | Depends |
+| --- | --- | --- | --- | --- |
+| L0 | Repo setup + spec freeze | Repo layout of §5.1, CI, package skeleton imported by the game; this plan approved; `docs/Grammar.md` (EBNF); diagnostic catalogue | S | — |
+| L1 | Lexer + parser + identity emitter | Full Lua 5.5 grammar + Lluna syntax, error recovery, round-trip of Lua's official test files (`testes/*.lua`) byte-for-byte through the emitter | L | L0 |
+| L2 | Core types | Built-ins, literals, unions, functions, tables (arrays, maps, tuples, shapes), aliases, nil safety, narrowing, strictness directives | XL | L1 |
+| L3 | Interfaces, generics, distinct | Structural interfaces, generic functions/types, constraints, variance, distinct/opaque | L | L2 |
+| L4 | Classes and enums | Lowering, inheritance, visibility, properties, metamethod typing, `is`, flags, inlined enum constants, exhaustiveness | L | L3 |
+| L5 | Modules and declarations | `require` graph, `export`, `.d.lluna`, `declare class/enum/global/extension`, declaration emitter | M | L3 |
+| L6 | Game integration (game repo) | Package reference, `IScriptCompiler` in the loader (F15.16), bake step, mod load-time compile + cache, game lints, checked mode, `pop.d.lluna` from the F15.15 generator | M | L4, L5, F15.15–16 |
+| L7 | Tooling | CLI, VS Code extension (grammar + LSP) | L | L5 |
+Sizes as in the F15 plan (S < 1 day of PR work, M 1–2, L 3–5, XL > 5). Tests per task: golden files (`input.lluna` → `expected.lua` + `expected.diag`), the P3 line check, Lua 5.5 test-suite round-trip, fuzzing of the parser (random token streams must not crash), and performance probes (§5.8).
+
+---
+
+## 9. Decisions
+| # | Decision | Why | Discarded |
+| --- | --- | --- | --- |
+| D1 | Own compiler in C#, from scratch | Marc: full control of types and structures; performance; runs in-game for mods | Teal (Lua-written, external), Luau (other VM, no integers), TypeScriptToLua (other language) |
+| D2 | Superset of Lua 5.5 with contextual keywords | Every Lua program stays valid; no new reserved words | New reserved words (would break `type(x)`) |
+| D3 | Erasure + line preservation | Zero runtime cost; tracebacks map 1:1 | Source maps (extra machinery) |
+| D4 | Structural interfaces/shapes, nominal classes and `distinct` | Lua data is structural; ids need nominal safety | Fully nominal (fights Lua tables); fully structural (ids mix) |
+| D5 | Only `class` and `enum` emit code, as idiomatic Lua | Marc asked for classes and enums; the output is what a person would write | Types-only classes (then everyone writes metatables by hand) |
+| D6 | Enum members inline to literals | No lookups, no strings in hot paths, "no magic strings" holds in source | Enum tables always (cost and globals) |
+| D7 | Strict nil by default, arrays index to `T` | Catches the most common Lua bug without drowning loops in `!` | `T?` everywhere (noise) |
+| D8 | `pop.d.lluna` generated from C# | One source of truth (F15 Bindings row) | Hand-written declarations (drift) |
+
+## 10. Open questions for Marc
+| # | Question | Options | Recommendation |
+| --- | --- | --- | --- |
+| Q1 | File extensions | a) `.lluna` and `.d.lluna`; b) `.lln` and `.d.lln` | **a** (clear, matches the name) |
+| Q2 | Explicit generic arguments | a) `f::<T>(x)`; b) `f<T>(x)` with a disambiguation rule | **a** (no ambiguity with `<`) |
+| Q3 | Array syntax | a) `T[]`; b) `{T}` (Teal) | **a** |
+| Q4 | Classes emit code (lowering) | a) yes, as in §4.8; b) types only, metatables by hand | **a** |
+| Q5 | Enum members inline to literals | a) yes, table only when used as a value; b) always a table | **a** |
+| Q6 | Array indexing | a) `a[i]` is `T` (practical); b) `T?` (sound, noisy); c) per file `--!strictIndex` | **a** with **c** available |
+| Q7 | Default strictness for `.lluna` | a) strict; b) nonstrict | **a** (`--!nonstrict` per file when porting) |
+| Q8 | Constructor call form | a) `Squad.new(x)` only; b) also `Squad(x)` via `__call` | **a** (no metamethod cost, Lua idiom) |
+| Q9 | Plain `.lua` in base-game content | a) allowed (`--!nocheck`); b) base game must be `.lluna` | **b** for base game, **a** for mods |
+| Q10 | Checked mode | a) dev option only; b) never | **a** |
+| Q11 | Spanish diagnostics | a) English codes + texts now, Spanish table later; b) both from L2 | **a** |
+| Q12 | Order of work | a) Lluna L0–L5 before F15.13–F15.16 (scripts are typed from day one); b) runtime first, Lluna in parallel | **b** (the runtime does not depend on Lluna; Lluna plugs in at L6) |
+
+## 11. Review checklist
+- [ ] Every Lua 5.5 file parses and round-trips unchanged (P1).
+- [ ] No construct emits code except `class`/`enum` (P2).
+- [ ] Golden tests prove line preservation (P3).
+- [ ] Assembly has no engine reference and no reflection; the package imports in Unity 6.3 without warnings.
+- [ ] Performance probes meet §5.8.
+- [ ] `pop.d.lluna` is generated, never hand-edited.
