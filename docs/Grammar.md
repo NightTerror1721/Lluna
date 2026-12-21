@@ -47,10 +47,11 @@ explist      ::= exp {',' exp}
 exp          ::= 'nil' | 'false' | 'true' | Numeral | LiteralString | '...'
                | functiondef | prefixexp | tableconstructor
                | exp binop exp | unop exp
-               | exp 'as' type                                                             (L) cast, erased
-               | exp 'is' type                                                             (L) type test, emits code
-               | exp '!'                                                                   (L) non-nil assertion, erased
+               | exp 'as' casttype                                                         (L) cast, erased
+               | exp 'is' casttype                                                         (L) type test, emits code
 prefixexp    ::= var | functioncall | '(' exp ')'
+               | prefixexp '!'                                                             (L) non-nil assertion, erased
+casttype     ::= postfixtype                                                               (L) unions/intersections need '(' ')'
 functioncall ::= prefixexp [typeargs] args                                                 (L: typeargs)
                | prefixexp ':' Name [typeargs] args                                        (L: typeargs)
 typeargs     ::= '::' '<' type {',' type} '>'                                              (L)
@@ -86,6 +87,8 @@ unop         ::= '-' | 'not' | '#' | '~'
 | 13 (L) | `as`, `is` | left; bind tighter than every binary operator, looser than postfix |
 | 14 (L) | postfix `!`, call, index, field | left |
 `a + b as integer` = `a + (b as integer)`; `x is Unit and y` = `(x is Unit) and y`; `-x!` = `-(x!)`.
+`!` is a prefix-expression suffix, so `x!.foo`, `x!:m()`, `x![1]` and `x!()` are valid; `x!` alone is not an assignment target nor a statement.
+`x as integer | mask` = `(x as integer) | mask` (bitwise or); a union cast is `x as (integer | string)`.
 
 ## 3. Type expressions (L)
 ```ebnf
@@ -98,7 +101,7 @@ primarytype  ::= 'nil' | 'true' | 'false' | Numeral | ['-'] Numeral | LiteralStr
                | 'readonly' postfixtype
                | 'distinct' ['opaque'] type
                | 'keyof' postfixtype
-               | 'typeof' exp
+               | 'typeof' Name {'.' Name}                        -- type of a value: a name or field path only
                | functype
                | shapetype
                | tupletype
@@ -120,6 +123,7 @@ typeparams   ::= '<' typeparam {',' typeparam} '>'
 typeparam    ::= ['in' | 'out'] Name [':' type] ['=' type]
 ```
 `{[K]: V}` is a shape with only an index signature (a map). Inside a type, `>>` is split into two `>` (nested generics).
+A postfix `[` (`T[]`, `T[K]`) must be on the same line as the end of `primarytype`; on a new line `[` is not part of the type (rule R10).
 
 ## 4. Declarations (L)
 ```ebnf
@@ -156,7 +160,7 @@ Global declarations with a type use the Lua 5.5 statement: `global pop: Pop` (at
 ## 5. Disambiguation rules
 | # | Rule |
 | --- | --- |
-| R1 | `type`, `interface`, `class`, `enum`, `declare`, `abstract`, `export` start a declaration only at statement start **and** when the next token is a `Name` (for `export`/`abstract`: one of the declaration words). Otherwise they are ordinary names (`type(x)`, `class = 1`). |
+| R1 | `type`, `interface`, `class`, `enum`, `abstract`, `export` start a declaration only at statement start **and** when the next token is a `Name` (for `export`/`abstract`: one of the declaration words). `declare` starts one when the next token is `global`, `function` (reserved words) or `type`, `class`, `enum`, `extension`, `module`. Otherwise they are ordinary names (`type(x)`, `class = 1`, `declare(x)`). |
 | R2 | `local type`/`local class`/`local enum`/`local interface` followed by `Name` is a declaration; `local type = 1` is a local named `type`. |
 | R3 | `as` / `is` after a complete expression start a cast/test. A call to a function named `as`/`is` in a `.lluna` file needs `(as)(x)`. `.lua` files never get this rule. |
 | R4 | `!` is not a Lua token; postfix `!` always means non-nil assertion. `~=` stays one token. |
@@ -165,6 +169,8 @@ Global declarations with a type use the Lua 5.5 statement: `global pop: Pop` (at
 | R7 | Inside a type, `<` after a type name always opens generic arguments (types have no comparison operator). |
 | R8 | A `class`/`interface`/`enum` body ends at its matching `end`, counted with the usual Lua block keywords inside method bodies. |
 | R9 | `fun`, `readonly`, `distinct`, `opaque`, `keyof`, `typeof` are keywords only inside type expressions; `in`/`out` only at the start of a type parameter. |
+| R10 | In a type, `[` continues a postfix type (`T[]`, `T[K]`) only on the same line. So in an interface/class body `foo: T` + new line `[string]: V` is a field and then an index signature. |
+| R11 | After `as`/`is` the type is a `postfixtype`: a following `\|`, `&`, `<`… is an expression operator. `<` right after a type name still opens generic arguments (R7): `x as Foo<A>`. `typeof` takes only a name path. |
 
 ## 6. Lexical additions
 | Token | Where | Note |
