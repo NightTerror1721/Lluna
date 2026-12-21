@@ -1,0 +1,6 @@
+syntax-errors.lluna:1:10: error LN1022: Expected a type, found '='.
+syntax-errors.lluna:2:10: error LN1021: Attribute must come before the type: write 'local y <const>: T'.
+syntax-errors.lluna:3:5: error LN1012: Unexpected symbol '='.
+syntax-errors.lluna:5:3: error LN1023: Declarations ('type') are only allowed at the top level of a chunk.
+syntax-errors.lluna:10:1: warning LN0003: '--@lluna-ignore LN2001' suppresses nothing.
+syntax-errors.lluna:12:1: warning LN0002: '--@lluna-ignore' needs a diagnostic code.

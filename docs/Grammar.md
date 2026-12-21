@@ -3,6 +3,7 @@
 EBNF as in the Lua manual: `{A}` = 0+ `A`, `[A]` = optional, `'x'` = terminal, `Name`/`Numeral`/`LiteralString` as in Lua 5.5 §3.1.
 **Marked `(L)`** = Lluna extension; everything else is the Lua 5.5.1 grammar unchanged (manual §9).
 Contextual words (`type`, `class`…) are `Name` tokens; the parser recognises them only where §4 says.
+`global` is also a `Name`: the stock Lua 5.5 build defines `LUA_COMPAT_GLOBAL`, so `global` is a statement keyword only when followed by `<`, a `Name`, `*` or `function` (lparser.c); `global = 1` stays valid.
 
 ## 1. Chunks and statements
 ```ebnf
@@ -160,7 +161,7 @@ Global declarations with a type use the Lua 5.5 statement: `global pop: Pop` (at
 ## 5. Disambiguation rules
 | # | Rule |
 | --- | --- |
-| R1 | `type`, `interface`, `class`, `enum`, `abstract`, `export` start a declaration only at statement start **and** when the next token is a `Name` (for `export`/`abstract`: one of the declaration words). `declare` starts one when the next token is `global`, `function` (reserved words) or `type`, `class`, `enum`, `extension`, `module`. Otherwise they are ordinary names (`type(x)`, `class = 1`, `declare(x)`). |
+| R1 | `type`, `interface`, `class`, `enum`, `abstract`, `export` start a declaration only at statement start **and** when the next token is a `Name` (for `export`/`abstract`: one of the declaration words). `declare` starts one when the next token is `function` (reserved word) or one of the names `global`, `type`, `class`, `enum`, `extension`, `module`. Otherwise they are ordinary names (`type(x)`, `class = 1`, `declare(x)`). |
 | R2 | `local type`/`local class`/`local enum`/`local interface` followed by `Name` is a declaration; `local type = 1` is a local named `type`. |
 | R3 | `as` / `is` after a complete expression start a cast/test. A call to a function named `as`/`is` in a `.lluna` file needs `(as)(x)`. `.lua` files never get this rule. |
 | R4 | `!` is not a Lua token; postfix `!` always means non-nil assertion. `~=` stays one token. |

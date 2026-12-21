@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | **Approved** (Marc, 2026-12-21) — L0 in progress |
-| Revision | 2 |
+| Status | **Approved** (Marc, 2026-12-21) — L0 done (PR #2), L1 in progress |
+| Revision | 3 |
 | Last updated | 2026-12-21 |
 | Repository | **github.com/NightTerror1721/Lluna** (own repo, Marc 2026-12-21); consumed by Populous: New Beginning as a Unity package (UPM, git URL pinned to a tag) |
 | Game roadmap | Before F15.15 (bindings generator emits Lluna declarations) and F19.3 (mods) |
@@ -13,6 +13,7 @@
 ## Revision log
 | Rev | Date | Change |
 | --- | --- | --- |
+| 3 | 2026-12-21 | **L0 merged** (PR #2: repo, package, CI, Grammar.md, Diagnostics.md; review fixes R10, R11, `!` on prefixexp, `declare` lookahead). For L1: `global` is a contextual name, not a reserved word (stock Lua 5.5 defines `LUA_COMPAT_GLOBAL`); erasure = source with type-syntax spans blanked (byte-identical for plain Lua); new code LN9004 for constructs a version does not lower yet. |
 | 2 | 2026-12-21 | **Approved by Marc**: Q1–Q12 take the recommended option. From the grammar work of L0 (`docs/Grammar.md`): the variable attribute goes **before** the type (`local x <const>: integer`, because `T <const>` would read as generic arguments); Lua 5.5 named varargs typed as `...args: T`; precedence of `as`/`is` fixed; diagnostics catalogue in `docs/Diagnostics.md`. |
 | 1.1 | 2026-12-21 | Lluna lives in its own repository and reaches the game as a Unity package (Marc's choice). §5.1 rewritten (repo layout, package, versioning; MIT licence); game-specific parts (API declarations, game lints, loader adapter) stay in the game repo. |
 | 1 | 2026-12-21 | First draft from Marc's brief: own compiler written from scratch in C#, full control of types and structures, optional types that are real syntax (not comments), checked at compile time and **erased** to plain Lua 5.5. Name: *Lluna* ("moon" in Catalan). Teal rejected as base (written in Lua, no control). |

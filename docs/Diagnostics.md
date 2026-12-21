@@ -119,4 +119,5 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN9001 | E | File too large ({0} bytes; limit {1}). |
 | LN9002 | E | Nesting too deep (limit {0}). |
 | LN9003 | E | Type too complex to check (instantiation depth {0}). |
+| LN9004 | E | '{0}' is not supported yet by this compiler version. |
 | LN9999 | E | Internal compiler error: {0}. Please report it. |

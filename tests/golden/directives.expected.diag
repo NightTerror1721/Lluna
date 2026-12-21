@@ -1,0 +1,2 @@
+directives.lluna:4:1: error LN0004: Unsupported target '5.4' (supported: 5.5).
+directives.lluna:5:1: error LN0001: Unknown directive '--!fast'.

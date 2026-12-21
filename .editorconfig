@@ -18,3 +18,8 @@ trim_trailing_whitespace = false
 csharp_new_line_before_open_brace = all
 csharp_style_namespace_declarations = block_scoped:suggestion
 dotnet_sort_system_directives_first = true
+
+# Golden outputs keep the blanks left by erasure; Lua's test suite is kept byte for byte.
+[tests/{golden,lua-testes}/**]
+trim_trailing_whitespace = false
+insert_final_newline = unset

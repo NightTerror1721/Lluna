@@ -1,0 +1,8 @@
+#!/usr/bin/env lua
+--!nonstrict
+--!strictIndex
+--!target 5.4
+--!fast
+local x = 1
+--!strict
+return x
