@@ -1,0 +1,122 @@
+# Lluna diagnostics catalogue (v0.1)
+
+Stable codes: never renumber or reuse a code; retire it instead. Text is English (Spanish table later, plan Q11).
+Severity: **E** error (no output for strict files), **W** warning, **I** info. `{0}` = argument.
+Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN0002).
+
+| Range | Area |
+| --- | --- |
+| LN0xxx | Driver, directives, options |
+| LN1xxx | Lexer and parser |
+| LN2xxx | Types (assignability, calls, nil, narrowing) |
+| LN3xxx | Names, scopes, modules, declarations |
+| LN4xxx | Classes, interfaces, enums, generics |
+| LN5xxx | Lint rules (generic; hosts add their own with a prefix, e.g. `POP` for the game) |
+| LN9xxx | Compiler limits and internal errors |
+
+## LN0xxx — driver
+| Code | Sev | Message |
+| --- | --- | --- |
+| LN0001 | E | Unknown directive '--!{0}'. |
+| LN0002 | W | '--@lluna-ignore' needs a diagnostic code. |
+| LN0003 | W | '--@lluna-ignore {0}' suppresses nothing. |
+| LN0004 | E | Unsupported target '{0}' (supported: 5.5). |
+| LN0005 | E | Source is not valid UTF-8 at byte {0}. |
+
+## LN1xxx — lexer and parser
+| Code | Sev | Message |
+| --- | --- | --- |
+| LN1001 | E | Unexpected character '{0}'. |
+| LN1002 | E | Unfinished string. |
+| LN1003 | E | Unfinished long string or comment. |
+| LN1004 | E | Malformed number '{0}'. |
+| LN1005 | E | Invalid escape sequence '{0}'. |
+| LN1010 | E | Expected {0}, found {1}. |
+| LN1011 | E | '{0}' expected (to close '{1}' at line {2}). |
+| LN1012 | E | Unexpected symbol '{0}'. |
+| LN1013 | E | Cannot use '...' outside a vararg function. |
+| LN1014 | E | Syntax error near '{0}'. (generic fallback, as Lua) |
+| LN1020 | E | Type syntax is not allowed in a .lua file. |
+| LN1021 | E | Attribute must come before the type: write 'local {0} <{1}>: T'. |
+| LN1022 | E | Expected a type, found {0}. |
+| LN1023 | E | Declarations ('{0}') are only allowed at the top level of a chunk. |
+| LN1024 | E | 'declare' is only allowed in .d.lluna files and for host-provided names. |
+| LN1025 | E | A .d.lluna file may only contain declarations. |
+
+## LN2xxx — types
+| Code | Sev | Message |
+| --- | --- | --- |
+| LN2001 | E | Type '{0}' is not assignable to type '{1}'. |
+| LN2002 | E | Argument {0}: type '{1}' is not assignable to parameter of type '{2}'. |
+| LN2003 | E | Expected {0} arguments, got {1}. |
+| LN2004 | E | Value of type '{0}' is not callable. |
+| LN2005 | E | Property '{0}' does not exist on type '{1}'. |
+| LN2006 | E | Property '{0}' is read-only. |
+| LN2007 | E | Object literal may only specify known properties: '{0}' is not in type '{1}'. |
+| LN2008 | E | Missing required property '{0}' of type '{1}'. |
+| LN2009 | E | Operator '{0}' cannot be applied to '{1}' and '{2}'. |
+| LN2010 | E | Function returns '{0}' but is declared to return '{1}'. |
+| LN2011 | E | Not all code paths return a value. |
+| LN2012 | E | Wrong number of results: expected {0}, got {1}. |
+| LN2101 | E | Integer literal {0} is not a member of enum '{1}'. |
+| LN2102 | E | String literal "{0}" is not assignable to '{1}'. |
+| LN2103 | E | 'float' value used where 'integer' is required (use math.tointeger or //). |
+| LN2104 | E | 'integer' is not assignable to 'float' (write {0}.0). |
+| LN2201 | E | Value may be nil: '{0}' has type '{1}'. |
+| LN2202 | E | Variable '{0}' is used before being assigned. |
+| LN2203 | W | Non-nil assertion on a value that is never nil. |
+| LN2204 | W | Condition is always {0}. |
+| LN2301 | E | Implicit 'any' for parameter '{0}' (strict mode). |
+| LN2302 | W | Cast from '{0}' to '{1}' is never valid at run time. |
+| LN2303 | E | 'unknown' must be narrowed before use. |
+| LN2304 | E | Type '{0}' is not a valid 'is' target (only classes and declared types). |
+
+## LN3xxx — names and modules
+| Code | Sev | Message |
+| --- | --- | --- |
+| LN3001 | E | Unknown name '{0}'. |
+| LN3002 | E | Unknown type '{0}'. |
+| LN3003 | E | '{0}' is already declared in this scope. |
+| LN3004 | E | Module '{0}' not found. |
+| LN3005 | E | Circular require: {0}. |
+| LN3006 | E | '{0}' is not exported by module '{1}'. |
+| LN3007 | W | Local '{0}' shadows an outer '{0}'. |
+| LN3008 | W | Unused local '{0}'. |
+| LN3009 | E | Global '{0}' is not declared (Lua 5.5 'global' rules). |
+| LN3010 | E | '{0}' is not a member of the expected table type '{1}' (did you mean '{2}'?). |
+| LN3011 | E | Conflicting declarations of '{0}': {1} and {2}. |
+
+## LN4xxx — classes, interfaces, enums, generics
+| Code | Sev | Message |
+| --- | --- | --- |
+| LN4001 | E | Class '{0}' does not implement '{1}': missing '{2}'. |
+| LN4002 | E | Cannot create an instance of abstract class '{0}'. |
+| LN4003 | E | Method '{0}' overrides a base method: add 'override'. |
+| LN4004 | E | '{0}' is marked 'override' but the base class has no '{0}'. |
+| LN4005 | E | Field '{0}' is not assigned in 'new'. |
+| LN4006 | E | '{0}' is private to class '{1}'. |
+| LN4007 | E | '{0}' is protected: only '{1}' and its subclasses can use it. |
+| LN4008 | E | Metamethod '{0}' is not allowed (host rule). |
+| LN4009 | E | Method called with '.': write '{0}:{1}(...)' or pass self. |
+| LN4101 | E | Duplicate enum value {0} in '{1}'. |
+| LN4102 | E | Enum '{0}' mixes integer and string values. |
+| LN4103 | E | Operator '{0}' on enum '{1}' requires '@flags'. |
+| LN4104 | E | assertNever: '{0}' is not exhaustive, missing {1}. |
+| LN4201 | E | Type argument '{0}' does not satisfy the constraint '{1}'. |
+| LN4202 | E | Cannot infer type argument '{0}': give it with '::<...>'. |
+| LN4203 | E | Generic type '{0}' expects {1} type arguments, got {2}. |
+
+## LN5xxx — generic lints (off unless enabled)
+| Code | Sev | Message |
+| --- | --- | --- |
+| LN5001 | W | 'pairs' over an array type: use 'ipairs'. |
+| LN5002 | W | Comparison of a value with itself. |
+| LN5003 | W | Unreachable code. |
+
+## LN9xxx — limits and internal
+| Code | Sev | Message |
+| --- | --- | --- |
+| LN9001 | E | File too large ({0} bytes; limit {1}). |
+| LN9002 | E | Nesting too deep (limit {0}). |
+| LN9003 | E | Type too complex to check (instantiation depth {0}). |
+| LN9999 | E | Internal compiler error: {0}. Please report it. |

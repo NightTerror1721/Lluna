@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | **Draft** (for Marc's review) |
-| Revision | 1.1 |
+| Status | **Approved** (Marc, 2026-12-21) — L0 in progress |
+| Revision | 2 |
 | Last updated | 2026-12-21 |
 | Repository | **github.com/NightTerror1721/Lluna** (own repo, Marc 2026-12-21); consumed by Populous: New Beginning as a Unity package (UPM, git URL pinned to a tag) |
 | Game roadmap | Before F15.15 (bindings generator emits Lluna declarations) and F19.3 (mods) |
@@ -13,6 +13,7 @@
 ## Revision log
 | Rev | Date | Change |
 | --- | --- | --- |
+| 2 | 2026-12-21 | **Approved by Marc**: Q1–Q12 take the recommended option. From the grammar work of L0 (`docs/Grammar.md`): the variable attribute goes **before** the type (`local x <const>: integer`, because `T <const>` would read as generic arguments); Lua 5.5 named varargs typed as `...args: T`; precedence of `as`/`is` fixed; diagnostics catalogue in `docs/Diagnostics.md`. |
 | 1.1 | 2026-12-21 | Lluna lives in its own repository and reaches the game as a Unity package (Marc's choice). §5.1 rewritten (repo layout, package, versioning; MIT licence); game-specific parts (API declarations, game lints, loader adapter) stay in the game repo. |
 | 1 | 2026-12-21 | First draft from Marc's brief: own compiler written from scratch in C#, full control of types and structures, optional types that are real syntax (not comments), checked at compile time and **erased** to plain Lua 5.5. Name: *Lluna* ("moon" in Catalan). Teal rejected as base (written in Lua, no control). |
 
@@ -79,10 +80,10 @@ Why it is unambiguous: in Lua 5.5 two names in a row (`class Squad`) or an expre
 ### 3.2 Annotations (where types go)
 | Place | Syntax | Example |
 | --- | --- | --- |
-| Local | `local name: T [<attrib>] = e` | `local count: integer = 0` |
+| Local | `local name [<attrib>]: T = e` (attribute before the type) | `local count: integer = 0`, `local k <const>: string = "x"` |
 | Multiple locals | each name its own type | `local ok: boolean, why: string? = unit:move(x, z)` |
 | Global (5.5 `global`) | `global name: T` | `global pop: Pop` |
-| Function parameters | `name: T`, optional `name?: T`, varargs `...: T` | `function f(a: integer, b?: string, ...: Unit)` |
+| Function parameters | `name: T`, optional `name?: T`, varargs `...: T` or Lua 5.5 named `...args: T` | `function f(a: integer, b?: string, ...: Unit)` |
 | Return types | after the parameter list | `function f(): integer`, `function f(): (boolean, string?)` |
 | Methods | same, `self` typed implicitly | `function Squad:size(): integer` |
 | Anonymous functions | same | `table.sort(us, function(a: Unit, b: Unit): boolean return a.hp < b.hp end)` |
@@ -462,7 +463,7 @@ Type representation: `TypeId` (int handle) into a `TypeTable` (interned, structu
 | --- | --- |
 | `: T` annotations, `<T>` parameters, `::<T>` arguments, `as T`, `!` | removed (spaces kept where needed so tokens do not merge) |
 | `type`, `interface`, `declare`, `export type` statements | replaced by empty lines (same count) |
-| `local x: T <const> = e` | `local x <const> = e` |
+| `local x <const>: T = e` | `local x <const> = e` |
 | `global pop: Pop` | `global pop` (Lua 5.5 declaration kept: it is real Lua) |
 | `class` | lowered (§4.8); the generated code is packed onto the class's own lines |
 | `enum` member use | literal (`2`, `"attack"`) with a trailing `--[[Stance.Guard]]` comment in debug builds |
@@ -603,21 +604,21 @@ Sizes as in the F15 plan (S < 1 day of PR work, M 1–2, L 3–5, XL > 5). Tests
 | D7 | Strict nil by default, arrays index to `T` | Catches the most common Lua bug without drowning loops in `!` | `T?` everywhere (noise) |
 | D8 | `pop.d.lluna` generated from C# | One source of truth (F15 Bindings row) | Hand-written declarations (drift) |
 
-## 10. Open questions for Marc
-| # | Question | Options | Recommendation |
-| --- | --- | --- | --- |
-| Q1 | File extensions | a) `.lluna` and `.d.lluna`; b) `.lln` and `.d.lln` | **a** (clear, matches the name) |
-| Q2 | Explicit generic arguments | a) `f::<T>(x)`; b) `f<T>(x)` with a disambiguation rule | **a** (no ambiguity with `<`) |
-| Q3 | Array syntax | a) `T[]`; b) `{T}` (Teal) | **a** |
-| Q4 | Classes emit code (lowering) | a) yes, as in §4.8; b) types only, metatables by hand | **a** |
-| Q5 | Enum members inline to literals | a) yes, table only when used as a value; b) always a table | **a** |
-| Q6 | Array indexing | a) `a[i]` is `T` (practical); b) `T?` (sound, noisy); c) per file `--!strictIndex` | **a** with **c** available |
-| Q7 | Default strictness for `.lluna` | a) strict; b) nonstrict | **a** (`--!nonstrict` per file when porting) |
-| Q8 | Constructor call form | a) `Squad.new(x)` only; b) also `Squad(x)` via `__call` | **a** (no metamethod cost, Lua idiom) |
-| Q9 | Plain `.lua` in base-game content | a) allowed (`--!nocheck`); b) base game must be `.lluna` | **b** for base game, **a** for mods |
-| Q10 | Checked mode | a) dev option only; b) never | **a** |
-| Q11 | Spanish diagnostics | a) English codes + texts now, Spanish table later; b) both from L2 | **a** |
-| Q12 | Order of work | a) Lluna L0–L5 before F15.13–F15.16 (scripts are typed from day one); b) runtime first, Lluna in parallel | **b** (the runtime does not depend on Lluna; Lluna plugs in at L6) |
+## 10. Questions (all answered)
+| # | Question | Options | Recommendation | Status |
+| --- | --- | --- | --- | --- |
+| Q1 | File extensions | a) `.lluna` and `.d.lluna`; b) `.lln` and `.d.lln` | **a** (clear, matches the name) | Accepted (Marc, 2026-12-21) |
+| Q2 | Explicit generic arguments | a) `f::<T>(x)`; b) `f<T>(x)` with a disambiguation rule | **a** (no ambiguity with `<`) | Accepted (Marc, 2026-12-21) |
+| Q3 | Array syntax | a) `T[]`; b) `{T}` (Teal) | **a** | Accepted (Marc, 2026-12-21) |
+| Q4 | Classes emit code (lowering) | a) yes, as in §4.8; b) types only, metatables by hand | **a** | Accepted (Marc, 2026-12-21) |
+| Q5 | Enum members inline to literals | a) yes, table only when used as a value; b) always a table | **a** | Accepted (Marc, 2026-12-21) |
+| Q6 | Array indexing | a) `a[i]` is `T` (practical); b) `T?` (sound, noisy); c) per file `--!strictIndex` | **a** with **c** available | Accepted (Marc, 2026-12-21) |
+| Q7 | Default strictness for `.lluna` | a) strict; b) nonstrict | **a** (`--!nonstrict` per file when porting) | Accepted (Marc, 2026-12-21) |
+| Q8 | Constructor call form | a) `Squad.new(x)` only; b) also `Squad(x)` via `__call` | **a** (no metamethod cost, Lua idiom) | Accepted (Marc, 2026-12-21) |
+| Q9 | Plain `.lua` in base-game content | a) allowed (`--!nocheck`); b) base game must be `.lluna` | **b** for base game, **a** for mods | Accepted (Marc, 2026-12-21) |
+| Q10 | Checked mode | a) dev option only; b) never | **a** | Accepted (Marc, 2026-12-21) |
+| Q11 | Spanish diagnostics | a) English codes + texts now, Spanish table later; b) both from L2 | **a** | Accepted (Marc, 2026-12-21) |
+| Q12 | Order of work | a) Lluna L0–L5 before F15.13–F15.16 (scripts are typed from day one); b) runtime first, Lluna in parallel | **b** (the runtime does not depend on Lluna; Lluna plugs in at L6) | Accepted (Marc, 2026-12-21) |
 
 ## 11. Review checklist
 - [ ] Every Lua 5.5 file parses and round-trips unchanged (P1).
