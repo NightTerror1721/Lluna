@@ -13,7 +13,7 @@
 ## Revision log
 | Rev | Date | Change |
 | --- | --- | --- |
-| 1.1 | 2026-12-21 | Lluna lives in its own repository and reaches the game as a Unity package (Marc's choice). §5.1 rewritten (repo layout, package, versioning); game-specific parts (API declarations, game lints, loader adapter) stay in the game repo. |
+| 1.1 | 2026-12-21 | Lluna lives in its own repository and reaches the game as a Unity package (Marc's choice). §5.1 rewritten (repo layout, package, versioning; MIT licence); game-specific parts (API declarations, game lints, loader adapter) stay in the game repo. |
 | 1 | 2026-12-21 | First draft from Marc's brief: own compiler written from scratch in C#, full control of types and structures, optional types that are real syntax (not comments), checked at compile time and **erased** to plain Lua 5.5. Name: *Lluna* ("moon" in Catalan). Teal rejected as base (written in Lua, no control). |
 
 ---
@@ -394,7 +394,7 @@ Conditional and mapped types are **not** in v1 (too much complexity for scripts;
 ## 5. The compiler (C#)
 
 ### 5.1 Repository, package and placement
-Lluna is a **general-purpose language with its own repository** (github.com/NightTerror1721/Lluna, GPL-3.0). It knows nothing about Populous: everything game-specific is plugged in from the game through the extension points of §5.9.
+Lluna is a **general-purpose language with its own repository** (github.com/NightTerror1721/Lluna, MIT licence). It knows nothing about Populous: everything game-specific is plugged in from the game through the extension points of §5.9.
 
 | Path (Lluna repo) | What | Build |
 | --- | --- | --- |
@@ -416,8 +416,6 @@ Lluna is a **general-purpose language with its own repository** (github.com/Nigh
 | `Populous.Editor` | Bake step `.lluna → .lua`, menu *Populous > Lluna > Check all*. |
 
 **Versioning:** semantic versions, tags `vMAJOR.MINOR.PATCH`; `0.x` until L5 is done. The compiler version is part of the cache key (§5.7), so a new version rebuilds cached mod scripts.
-
-**Licence note:** the Lluna repo is GPL-3.0. Fine for a personal, never-distributed game; it would matter only if the game were ever distributed (then the game would have to be GPL-compatible).
 
 ### 5.2 Pipeline
 ```
