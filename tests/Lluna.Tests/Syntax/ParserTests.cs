@@ -231,5 +231,133 @@ namespace Lluna.Tests.Syntax
             Assert.That(Codes("type T = 1", SourceKind.Lua), Is.Not.Empty);
             Assert.That(Codes("local class = 1; global <const> *", SourceKind.Lua), Is.Empty);
         }
+
+        // ---- review fixes (PR #3)
+
+        [TestCase("local a = b as T\n(f or g)()", "local a = b ;   \n(f or g)()")]
+        [TestCase("f()\ntype T = x\n(g)()", "f()\n;         \n(g)()")]
+        [TestCase("x = y\ninterface I\n  a: integer\nend\n(g)()", "x = y\n;          \n            \n   \n(g)()")]
+        [TestCase("local a = b as T\nf()", "local a = b     \nf()")]
+        public void ErasureNeverJoinsTwoStatements(string source, string expected)
+        {
+            Assert.That(Erase(source), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void SyntaxErrorsCannotBeSuppressed()
+        {
+            var source = SourceText.FromString("t.lluna", "--@lluna-ignore LN1012\nx = = 4");
+            CompileResult r = new LlunaCompiler().Compile(source, SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Select(d => d.Code), Is.EqualTo(new[] { 3, 1012 }));
+            Assert.That(r.Output, Is.Null);
+        }
+
+        [TestCase("readonly ")]
+        [TestCase("keyof ")]
+        [TestCase("distinct ")]
+        public void LongTypeOperatorChainsHitTheDepthLimit(string op)
+        {
+            string src = "type R = " + string.Concat(Enumerable.Repeat(op, 20000)) + "T";
+            Assert.That(Codes(src), Has.Member(9002));
+        }
+
+        [Test]
+        public void NestedParenthesisedReturnTypesAreLinear()
+        {
+            string t = "T";
+            for (int i = 0; i < 30; i++) t = "fun(): (" + t + ")[]";
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            Run("type F = " + t);
+            Assert.That(sw.ElapsedMilliseconds, Is.LessThan(2000));
+        }
+
+        [Test]
+        public void ClassMethodKeepsAllReturnTypes()
+        {
+            var r = Run("class C\n  m(): (integer, string)\n    return 1, 'a'\n  end\n  get v(): integer\n    return 1\n  end\nend");
+            var decl = (ClassDecl)r.Tree.Root.Body.Statements[0];
+            Assert.That(decl.Members[0].Returns!.Types.Count, Is.EqualTo(2));
+            Assert.That(decl.Members[1].Type, Is.InstanceOf<NamedType>());
+        }
+
+        [TestCase("if x = 1 then\n  y()\nend\nz = 2")]
+        [TestCase("function f(a b)\n  return 1\nend\nlocal ok = 1")]
+        [TestCase("for i = 1 do\n  y()\nend\nz = 2")]
+        [TestCase("while x == do\n  y()\nend\nz = 2")]
+        [TestCase("repeat\n  y()\nuntil = 1\nz = 2")]
+        [TestCase("do\n  return = 1\nend\nz = 2")]
+        public void BrokenHeaderDoesNotCascade(string source)
+        {
+            Assert.That(Codes(source).Length, Is.EqualTo(1), string.Join(",", Codes(source)));
+        }
+
+        [Test]
+        public void ByteOrderMarkIsSkippedLikeLua()
+        {
+            byte[] bytes = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(Encoding.UTF8.GetBytes("#!/bin/lua\nx = 1")).ToArray();
+            var source = new SourceText("bom.lua", bytes);
+            CompileResult r = new LlunaCompiler().Compile(source, SourceKind.Lua);
+            Assert.That(r.Diagnostics.Count, Is.Zero);
+            Assert.That(r.Output, Is.EqualTo(bytes));
+        }
+
+        [TestCase("return 1")]
+        [TestCase("class A\nend")]
+        [TestCase("enum E\n  A\nend")]
+        public void DeclarationFilesRejectCode(string source)
+        {
+            Assert.That(Codes(source, SourceKind.Declarations), Has.Member(1025));
+        }
+
+        [TestCase("enum E: Foo\n  A\nend")]
+        [TestCase("class C\n  new(): integer\n  end\nend")]
+        [TestCase("class C\n  set v(x: integer): integer\n  end\nend")]
+        [TestCase("class C\n  get v(x: integer): integer\n  end\nend")]
+        [TestCase("class C\n  get v()\n  end\nend")]
+        [TestCase("interface I\n  private x: integer\nend")]
+        [TestCase("interface I\n  readonly m(): ()\nend")]
+        public void DeclarationsFollowTheGrammar(string source)
+        {
+            Assert.That(Codes(source), Has.Member(1010));
+        }
+
+        [TestCase("function f()\n  x = 1\n", "'function' at line 1")]
+        [TestCase("while x do\n  y()\n", "'while' at line 1")]
+        [TestCase("class C\n  m()\n    x = 1\n  \nend", "'class' at line 1")]
+        [TestCase("class C\n  m()\n    x = 1\n", "'m' at line 2")]
+        public void MissingEndNamesTheOpener(string source, string expected)
+        {
+            Assert.That(Run(source).Diags.Items.Select(d => d.Message), Has.Some.Contains(expected));
+        }
+
+        [Test]
+        public void PlainLuaIgnoresDirectives()
+        {
+            Assert.That(Codes("--!fast\n--@lluna-ignore\nx = 1", SourceKind.Lua), Is.Empty);
+        }
+
+        [Test]
+        public void DirectivesAfterABrokenFirstStatementAreComments()
+        {
+            Assert.That(Codes("x = = 1\n--!fast\n"), Is.EqualTo(new[] { 1012 }));
+        }
+
+        [TestCase("local type\nx = 1")]
+        [TestCase("x = y\nas = 2")]
+        [TestCase("x = y\nas(z)")]
+        [TestCase("local class\nx = 1")]
+        public void ContextualWordsNeedTheSameLine(string source)
+        {
+            Assert.That(Erase(source), Is.EqualTo(source));
+        }
+
+        [TestCase("local x <foo> = 1", 1015)]
+        [TestCase("global <close> x", 1016)]
+        [TestCase("global x <close>", 1016)]
+        [TestCase("global <close> *", 1016)]
+        public void Attributes(string source, int code)
+        {
+            Assert.That(Codes(source, SourceKind.Lua), Has.Member(code));
+        }
     }
 }

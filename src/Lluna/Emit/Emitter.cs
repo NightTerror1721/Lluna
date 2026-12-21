@@ -36,6 +36,8 @@ namespace Lluna.Emit
                         output[i] = (byte)' ';
                 }
             }
+            foreach (int at in tree.Separators)
+                output[at] = (byte)';';
             return output;
         }
     }

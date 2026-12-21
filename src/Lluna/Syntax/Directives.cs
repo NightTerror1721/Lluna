@@ -51,10 +51,12 @@ namespace Lluna.Syntax
         public static Directives Read(SyntaxTree tree, DiagnosticBag diagnostics)
         {
             SourceText src = tree.Source;
-            int firstToken = FirstTokenStart(tree);
+            int firstToken = tree.FirstTokenStart;
             Strictness? strictness = null;
             bool strictIndex = false;
             var suppressions = new List<Suppression>();
+            if (tree.Kind == SourceKind.Lua) // P1: a plain Lua file is never rejected for its comments
+                return new Directives(null, false, suppressions);
             foreach (Comment c in tree.Comments)
             {
                 if (c.Kind != CommentKind.Line) continue;
@@ -98,12 +100,8 @@ namespace Lluna.Syntax
             return new Directives(strictness, strictIndex, suppressions);
         }
 
-        private static int FirstTokenStart(SyntaxTree tree)
-        {
-            Block body = tree.Root.Body;
-            if (body.Statements.Count > 0) return body.Statements[0].Span.Start;
-            return body.Return?.Span.Start ?? tree.Source.Length;
-        }
+        /// <summary>Only checker and lint diagnostics (LN2000–LN8999) can be suppressed: syntax and compiler errors never.</summary>
+        public static bool IsSuppressible(int code) => code >= 2000 && code < 9000;
 
         /// <summary>Removes suppressed diagnostics; warns (LN0003) about ignores that matched nothing.</summary>
         public void ApplySuppressions(SourceText source, DiagnosticBag diagnostics)
@@ -116,7 +114,7 @@ namespace Lluna.Syntax
                 int line = source.GetLinePosition(d.Span.Start).Line;
                 int hit = -1;
                 for (int i = 0; i < Suppressions.Count; i++)
-                    if (Suppressions[i].Code == d.Code && Suppressions[i].Line == line)
+                    if (Suppressions[i].Code == d.Code && Suppressions[i].Line == line && IsSuppressible(d.Code))
                     {
                         hit = i;
                         break;

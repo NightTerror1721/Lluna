@@ -72,12 +72,23 @@ namespace Lluna.Cli
                 if (command == "build" && result.Output != null)
                 {
                     string target = output ?? Path.ChangeExtension(file, ".lua");
-                    if (Path.GetFullPath(target) == Path.GetFullPath(file))
+                    StringComparison paths = Path.DirectorySeparatorChar == '\\' || OperatingSystem.IsMacOS()
+                        ? StringComparison.OrdinalIgnoreCase
+                        : StringComparison.Ordinal;
+                    if (string.Equals(Path.GetFullPath(target), Path.GetFullPath(file), paths))
                     {
                         Console.Error.WriteLine(file + ": refusing to overwrite the source; use -o.");
                         return 2;
                     }
-                    File.WriteAllBytes(target, result.Output);
+                    try
+                    {
+                        File.WriteAllBytes(target, result.Output);
+                    }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                    {
+                        Console.Error.WriteLine(target + ": " + e.Message);
+                        return 2;
+                    }
                 }
             }
             return errors ? 1 : 0;

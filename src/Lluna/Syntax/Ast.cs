@@ -377,8 +377,9 @@ namespace Lluna.Syntax
     {
         public MemberNode(TextSpan span, MemberKind kind, Modifiers modifiers, NameNode? name, bool optional,
             IReadOnlyList<TypeParam> typeParams, IReadOnlyList<Param> parameters, TypeNode? type, TypeNode? key,
-            Expr? defaultValue, Block? body) : base(span)
+            Expr? defaultValue, Block? body, ReturnType? returns = null) : base(span)
         {
+            Returns = returns;
             Kind = kind;
             Modifiers = modifiers;
             Name = name;
@@ -397,8 +398,11 @@ namespace Lluna.Syntax
         public bool Optional { get; }
         public IReadOnlyList<TypeParam> TypeParams { get; }
         public IReadOnlyList<Param> Parameters { get; }
-        /// <summary>Field type, or return type of a method/signature/getter.</summary>
+        /// <summary>Field type; for a class getter its type; for a signature member its <see cref="FunctionType"/>.</summary>
         public TypeNode? Type { get; }
+
+        /// <summary>Declared results of a class method or constructor (null when not written).</summary>
+        public ReturnType? Returns { get; }
         /// <summary>Key type of an index signature.</summary>
         public TypeNode? Key { get; }
         public Expr? DefaultValue { get; }

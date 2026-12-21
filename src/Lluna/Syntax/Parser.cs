@@ -23,6 +23,7 @@ namespace Lluna.Syntax
         private readonly List<Token> _tokens;
         private readonly List<TextSpan> _erasures = new List<TextSpan>();
         private readonly List<Node> _lowerings = new List<Node>();
+        private readonly List<int> _separators = new List<int>();
         private int _pos;
         private int _depth;
         private int _blockDepth;
@@ -43,11 +44,12 @@ namespace Lluna.Syntax
         public static SyntaxTree Parse(SourceText source, SourceKind kind, DiagnosticBag diagnostics)
         {
             List<Token> tokens = Lexer.Tokenize(source, diagnostics, out IReadOnlyList<Comment> comments);
+            int firstToken = tokens[0].Span.Start;
             // Bad tokens were reported by the lexer; the parser never sees them.
             tokens.RemoveAll(t => t.Kind == TokenKind.BadToken);
             var parser = new Parser(source, kind, diagnostics, tokens);
             Chunk chunk = parser.ParseChunk();
-            return new SyntaxTree(source, kind, chunk, comments, parser._erasures, parser._lowerings);
+            return new SyntaxTree(source, kind, chunk, comments, parser._erasures, parser._lowerings, parser._separators, firstToken);
         }
 
         // ------------------------------------------------------------ token helpers
@@ -189,7 +191,13 @@ namespace Lluna.Syntax
                 if (Kind == TokenKind.Return)
                 {
                     ret = ParseReturnOrRecover();
-                    break;
+                    if (ret != null)
+                    {
+                        if (_kind == SourceKind.Declarations)
+                            _diagnostics.Error(1025, ret.Span, "A .d.lluna file may only contain declarations.");
+                        break;
+                    }
+                    continue;
                 }
                 int before = _pos;
                 Stat? stat = ParseStatementOrRecover();
@@ -198,6 +206,7 @@ namespace Lluna.Syntax
                     if (_kind == SourceKind.Declarations && !IsDeclaration(stat))
                         _diagnostics.Error(1025, stat.Span, "A .d.lluna file may only contain declarations.");
                     statements.Add(stat);
+                    KeepStatementsApart(stat);
                 }
                 if (_pos == before) Advance(); // always progress
             }
@@ -206,7 +215,29 @@ namespace Lluna.Syntax
         }
 
         private static bool IsDeclaration(Stat stat) =>
-            stat is DeclStat || stat is EmptyStat || (stat is VarDeclStat v && v.IsGlobal && !v.HasAssign);
+            stat is ClassDecl c ? c.IsDeclared
+            : stat is EnumDecl e ? e.IsDeclared
+            : stat is DeclStat || stat is EmptyStat || (stat is VarDeclStat v && v.IsGlobal && !v.HasAssign);
+
+        /// <summary>
+        /// When a statement ends in erased syntax (<c>x = y as T</c>, a <c>type</c> declaration…) and the next one
+        /// starts with '(', the erased Lua would read the two as one call (<c>y (f)()</c>). Put a ';' in the blank.
+        /// </summary>
+        private void KeepStatementsApart(Stat stat)
+        {
+            if (Kind != TokenKind.OpenParen || _erasures.Count == 0) return;
+            int end = stat.Span.End;
+            for (int i = _erasures.Count - 1; i >= 0; i--)
+            {
+                TextSpan e = _erasures[i];
+                if (e.End != end) continue;
+                int at = e.Start;
+                for (int j = i - 1; j >= 0; j--) // the outermost erasure that ends here
+                    if (_erasures[j].End == end && _erasures[j].Start < at) at = _erasures[j].Start;
+                _separators.Add(at);
+                return;
+            }
+        }
 
         private ReturnStat? ParseReturnOrRecover()
         {
@@ -242,20 +273,48 @@ namespace Lluna.Syntax
             }
         }
 
-        /// <summary>Skips to a token that starts a statement on a new line (or ends a block).</summary>
+        /// <summary>
+        /// Skips the broken statement from its first token, keeping block keywords balanced, so the 'end' of a construct
+        /// whose header failed is skipped with it and never closes the enclosing block. Stops at a token that starts a
+        /// statement on a new line, after ';', or at a block end that belongs to the enclosing block.
+        /// </summary>
         private void Recover(int mark)
         {
-            if (_pos == mark) Advance();
+            _pos = mark;
+            int depth = 0;
+            bool first = true;
             while (Kind != TokenKind.EndOfFile)
             {
                 Token t = Current;
-                if (t.StartsLine && StartsStatement(t.Kind)) return;
-                if (t.Kind == TokenKind.Semicolon)
+                if (!first && depth == 0)
                 {
-                    Advance();
-                    return;
+                    if (t.Kind == TokenKind.End || t.Kind == TokenKind.Until || t.Kind == TokenKind.Else ||
+                        t.Kind == TokenKind.ElseIf)
+                        return;
+                    if (t.StartsLine && StartsStatement(t.Kind)) return;
+                    if (t.Kind == TokenKind.Semicolon)
+                    {
+                        Advance();
+                        return;
+                    }
                 }
+                first = false;
                 Advance();
+                switch (t.Kind)
+                {
+                    case TokenKind.Do:
+                    case TokenKind.Function:
+                    case TokenKind.Repeat:
+                    case TokenKind.If:
+                        depth++;
+                        break;
+                    case TokenKind.End:
+                        if (depth > 0 && --depth == 0) return;
+                        break;
+                    case TokenKind.Until:
+                        if (depth > 0) depth--; // its condition follows: keep skipping to the next statement
+                        break;
+                }
             }
         }
 
@@ -283,10 +342,11 @@ namespace Lluna.Syntax
                         return ParseIf();
                     case TokenKind.While:
                     {
-                        Advance();
+                        Token open = Advance();
                         Expr cond = ParseExpr();
                         Expect(TokenKind.Do);
-                        Block body = ParseLoopBody(start);
+                        Block body = ParseBlock();
+                        ExpectMatch(TokenKind.End, open);
                         return new WhileStat(From(start), cond, body);
                     }
                     case TokenKind.Do:
@@ -347,13 +407,6 @@ namespace Lluna.Syntax
             {
                 Leave();
             }
-        }
-
-        private Block ParseLoopBody(int start)
-        {
-            Block body = ParseBlock();
-            Expect(TokenKind.End);
-            return body;
         }
 
         private Stat ParseIf()
@@ -456,7 +509,7 @@ namespace Lluna.Syntax
                 FunctionBody body = ParseFunctionBody(start);
                 return new NamedFunctionStat(From(start), false, name, body);
             }
-            if (Lluna && Kind == TokenKind.Name && IsDeclarationWord(0) && PeekToken().Kind == TokenKind.Name)
+            if (Lluna && Kind == TokenKind.Name && IsDeclarationWord(0) && IsNameOnSameLine(1))
                 return ParseDeclarationBody(start, Array.Empty<AttributeNode>(), ExportMode.Local);
             return ParseVarDecl(start, false);
         }
@@ -479,6 +532,7 @@ namespace Lluna.Syntax
             if (Kind == TokenKind.Less && PeekToken(3).Kind == TokenKind.Star || Kind == TokenKind.Star)
             {
                 AttribNode? attrib = Kind == TokenKind.Less ? ParseAttrib() : null;
+                CheckGlobalAttrib(true, attrib);
                 Expect(TokenKind.Star);
                 return new GlobalAllStat(From(start), attrib);
             }
@@ -493,18 +547,29 @@ namespace Lluna.Syntax
             Expect(TokenKind.Less);
             NameNode name = ExpectName();
             Expect(TokenKind.Greater);
+            string text = _source.ToString(name.Span);
+            if (text != "const" && text != "close")
+                _diagnostics.Error(1015, name.Span, "Unknown attribute '" + text + "' (Lua 5.5 has 'const' and 'close').");
             return new AttribNode(From(start), name);
+        }
+
+        private void CheckGlobalAttrib(bool isGlobal, AttribNode? attrib)
+        {
+            if (isGlobal && attrib != null && _source.ToString(attrib.Name.Span) == "close")
+                _diagnostics.Error(1016, attrib.Span, "Global variables cannot be to-be-closed.");
         }
 
         private Stat ParseVarDecl(int start, bool isGlobal)
         {
             AttribNode? defaultAttrib = ParseOptionalAttrib();
+            CheckGlobalAttrib(isGlobal, defaultAttrib);
             var names = new List<AttName>();
             do
             {
                 int nameStart = Current.Span.Start;
                 NameNode name = ExpectName();
                 AttribNode? attrib = ParseOptionalAttrib();
+                CheckGlobalAttrib(isGlobal, attrib);
                 TypeNode? type = ParseOptionalAnnotation();
                 if (type is NamedType nt && nt.TypeArgs.Count == 1 && nt.TypeArgs[0] is NamedType arg &&
                     arg.Path.Count == 1 && arg.TypeArgs.Count == 0)
@@ -561,10 +626,12 @@ namespace Lluna.Syntax
 
         // ------------------------------------------------------------ functions
 
+        /// <summary><paramref name="start"/> is the 'function' or 'local'/'global' keyword, named when 'end' is missing.</summary>
         private FunctionBody ParseFunctionBody(int start)
         {
+            Token open = _tokens[IndexAt(start)];
             IReadOnlyList<TypeParam> typeParams = Lluna && Kind == TokenKind.Less ? ParseErasedTypeParams() : Array.Empty<TypeParam>();
-            Token open = Expect(TokenKind.OpenParen);
+            Expect(TokenKind.OpenParen);
             List<Param> parameters = ParseParamList(typeOnly: false);
             Expect(TokenKind.CloseParen);
             ReturnType? returns = null;
@@ -736,7 +803,7 @@ namespace Lluna.Syntax
         private Expr ParseCasts(Expr e)
         {
             if (!Lluna) return e;
-            while (Kind == TokenKind.Name)
+            while (Kind == TokenKind.Name && !Current.StartsLine) // R3: on the line where the operand ends
             {
                 bool isAs = IsWord("as");
                 if (!isAs && !IsWord("is")) break;
@@ -974,8 +1041,20 @@ namespace Lluna.Syntax
 
         private TypeNode ParsePostfixType()
         {
-            int start = Current.Span.Start;
-            TypeNode t = ParsePrimaryType();
+            Enter();
+            try
+            {
+                int start = Current.Span.Start;
+                return ParsePostfixTail(start, ParsePrimaryType());
+            }
+            finally
+            {
+                Leave();
+            }
+        }
+
+        private TypeNode ParsePostfixTail(int start, TypeNode t)
+        {
             while (true)
             {
                 if (Kind == TokenKind.Question)
@@ -1193,25 +1272,36 @@ namespace Lluna.Syntax
                 }
             }
             ExpectMatch(TokenKind.CloseParen, open);
-            var ret = new ReturnType(From(start), types, varargType, hasVararg);
-            // '(A)' followed by type operators, e.g. '(A | B)[]', is a single type after all.
+            // '(A)' followed by type operators, e.g. '(A | B)[]', is a single type after all: continue it.
             if (types.Count == 1 && !hasVararg && (Kind == TokenKind.OpenBracket && !Current.StartsLine ||
                                                    Kind == TokenKind.Question || Kind == TokenKind.Pipe ||
                                                    Kind == TokenKind.Ampersand))
             {
-                _pos = IndexOf(open);
-                TypeNode single = ParseType();
+                TypeNode single = ContinueType(start, new ParenType(From(start), types[0]));
                 return new ReturnType(From(start), new[] { single }, null, false);
             }
-            return ret;
+            return new ReturnType(From(start), types, varargType, hasVararg);
         }
 
-        private int IndexOf(Token t)
+        /// <summary>Finishes a type whose first operand is already parsed: postfix, then '&amp;', then '|'.</summary>
+        private TypeNode ContinueType(int start, TypeNode first)
         {
-            for (int i = _pos; i >= 0; i--)
-                if (_tokens[i].Span.Start == t.Span.Start)
-                    return i;
-            return _pos;
+            TypeNode t = ParsePostfixTail(start, first);
+            if (Kind == TokenKind.Ampersand)
+            {
+                var parts = new List<TypeNode> { t };
+                while (Accept(TokenKind.Ampersand))
+                    parts.Add(ParsePostfixType());
+                t = new IntersectionType(From(start), parts);
+            }
+            if (Kind == TokenKind.Pipe)
+            {
+                var members = new List<TypeNode> { t };
+                while (Accept(TokenKind.Pipe))
+                    members.Add(ParseIntersectionType());
+                t = new UnionType(From(start), members);
+            }
+            return t;
         }
 
         private ShapeType ParseShapeType()
@@ -1261,7 +1351,15 @@ namespace Lluna.Syntax
         {
             Token t = PeekToken(offset);
             return IsWord(t, "type") || IsWord(t, "interface") || IsWord(t, "class") || IsWord(t, "enum") ||
-                   IsWord(t, "abstract") && IsWord(PeekToken(offset + 1), "class");
+                   IsWord(t, "abstract") && IsWord(PeekToken(offset + 1), "class") && !PeekToken(offset + 1).StartsLine;
+        }
+
+        /// <summary>R1/R2: the declared name follows on the same line (after 'abstract class' when that is the word).</summary>
+        private bool IsNameOnSameLine(int offset)
+        {
+            if (IsWord(PeekToken(offset - 1), "abstract")) offset++;
+            Token t = PeekToken(offset);
+            return t.Kind == TokenKind.Name && !t.StartsLine;
         }
 
         private Stat ParseAttributedDeclaration()
@@ -1297,16 +1395,16 @@ namespace Lluna.Syntax
         private Stat? TryParseDeclaration(int start, IReadOnlyList<AttributeNode> attributes)
         {
             Token next = PeekToken();
-            if (IsWord("export") && IsDeclarationWord(1) && PeekToken(2).Kind == TokenKind.Name)
+            if (IsWord("export") && !next.StartsLine && IsDeclarationWord(1) && IsNameOnSameLine(2))
             {
                 Advance();
                 return ParseDeclarationBody(start, attributes, ExportMode.Export);
             }
-            if (IsWord("declare") && (next.Kind == TokenKind.Function || IsWord(next, "global") || IsWord(next, "type") ||
+            if (IsWord("declare") && !next.StartsLine && (next.Kind == TokenKind.Function || IsWord(next, "global") || IsWord(next, "type") ||
                                       IsWord(next, "class") || IsWord(next, "enum") || IsWord(next, "extension") ||
                                       IsWord(next, "module")))
                 return ParseDeclare(start, attributes);
-            if (IsDeclarationWord(0) && next.Kind == TokenKind.Name)
+            if (IsDeclarationWord(0) && IsNameOnSameLine(1))
                 return ParseDeclarationBody(start, attributes, ExportMode.Default);
             return null;
         }
@@ -1357,7 +1455,13 @@ namespace Lluna.Syntax
         private Stat ParseEnum(int start, Token word, IReadOnlyList<AttributeNode> attributes, ExportMode export, bool declared)
         {
             NameNode name = ExpectName();
-            NameNode? baseType = Accept(TokenKind.Colon) ? ExpectName() : null;
+            NameNode? baseType = null;
+            if (Accept(TokenKind.Colon))
+            {
+                if (!IsWord("integer") && !IsWord("string"))
+                    throw Error(1010, Current.Span, "Expected 'integer' or 'string', found " + Describe(Current) + ".");
+                baseType = ExpectName();
+            }
             var items = new List<EnumItem>();
             do
             {
@@ -1441,19 +1545,20 @@ namespace Lluna.Syntax
             Token next = PeekToken();
             if (IsWord("new") && next.Kind == TokenKind.OpenParen)
             {
-                Advance();
-                return ParseMethodLike(start, MemberKind.Constructor, mods, null, withBody: true);
+                Token opener = Advance();
+                return ParseMethodLike(start, MemberKind.Constructor, mods, null, withBody: true, opener);
             }
             if ((IsWord("get") || IsWord("set")) && next.Kind == TokenKind.Name && PeekToken(2).Kind == TokenKind.OpenParen)
             {
                 MemberKind kind = IsWord("get") ? MemberKind.Getter : MemberKind.Setter;
-                Advance();
+                Token opener = Advance();
                 NameNode accessor = ExpectName();
-                return ParseMethodLike(start, kind, mods, accessor, withBody: true);
+                return ParseMethodLike(start, kind, mods, accessor, withBody: true, opener);
             }
+            Token nameToken = Current;
             NameNode name = ExpectName();
             if (Kind == TokenKind.OpenParen || Kind == TokenKind.Less)
-                return ParseMethodLike(start, MemberKind.Method, mods, name, withBody: (mods & Modifiers.Abstract) == 0);
+                return ParseMethodLike(start, MemberKind.Method, mods, name, withBody: (mods & Modifiers.Abstract) == 0, nameToken);
             bool optional = Accept(TokenKind.Question);
             Expect(TokenKind.Colon);
             TypeNode type = ParseType();
@@ -1463,13 +1568,32 @@ namespace Lluna.Syntax
         }
 
         /// <summary>Method, constructor, getter or setter of a class: real parameters and, with a body, a block.</summary>
-        private MemberNode ParseMethodLike(int start, MemberKind kind, Modifiers mods, NameNode? name, bool withBody)
+        private MemberNode ParseMethodLike(int start, MemberKind kind, Modifiers mods, NameNode? name, bool withBody, Token opener)
         {
-            IReadOnlyList<TypeParam> tps = Kind == TokenKind.Less ? ParseTypeParams() : (IReadOnlyList<TypeParam>)Array.Empty<TypeParam>();
-            Token open = Expect(TokenKind.OpenParen);
+            IReadOnlyList<TypeParam> tps = kind == MemberKind.Method && Kind == TokenKind.Less
+                ? ParseTypeParams()
+                : (IReadOnlyList<TypeParam>)Array.Empty<TypeParam>();
+            Expect(TokenKind.OpenParen);
             List<Param> parameters = ParseParamList(typeOnly: false);
             Expect(TokenKind.CloseParen);
-            ReturnType? returns = Accept(TokenKind.Colon) ? ParseReturnType() : null;
+            if (kind == MemberKind.Getter && parameters.Count != 0)
+                throw Error(1010, parameters[0].Span, "Expected ')', found " + Describe(_tokens[IndexAt(parameters[0].Span.Start)]) + ".");
+            if (kind == MemberKind.Setter && (parameters.Count != 1 || parameters[0].IsVararg))
+                throw Error(1010, TextSpan.FromBounds(start, LastEnd), "Expected one parameter in a setter.");
+            ReturnType? returns = null;
+            TypeNode? type = null;
+            if (kind == MemberKind.Getter)
+            {
+                Expect(TokenKind.Colon);
+                type = ParseType();
+            }
+            else if (Kind == TokenKind.Colon)
+            {
+                if (kind != MemberKind.Method)
+                    throw Error(1010, Current.Span, "Expected a body, found ':' (constructors and setters have no return type).");
+                Advance();
+                returns = ParseReturnType();
+            }
             Block? body = null;
             if (withBody)
             {
@@ -1478,17 +1602,27 @@ namespace Lluna.Syntax
                 try
                 {
                     body = ParseBlock();
-                    ExpectMatch(TokenKind.End, open);
+                    ExpectMatch(TokenKind.End, opener);
                 }
                 finally
                 {
                     _inVarargFunction = outer;
                 }
             }
-            TypeNode? returnType = returns == null ? null
-                : returns.Types.Count == 1 && !returns.HasVararg ? returns.Types[0]
-                : new ParenType(returns.Span, null);
-            return new MemberNode(From(start), kind, mods, name, false, tps, parameters, returnType, null, null, body);
+            return new MemberNode(From(start), kind, mods, name, false, tps, parameters, type, null, null, body, returns);
+        }
+
+        /// <summary>Index of the first token that starts at or after <paramref name="position"/> (binary search).</summary>
+        private int IndexAt(int position)
+        {
+            int lo = 0, hi = _tokens.Count - 1;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) >> 1;
+                if (_tokens[mid].Span.Start < position) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
         }
 
         /// <summary>Members of an interface, declared class or extension (no bodies), up to the matching <c>end</c>.</summary>
@@ -1515,10 +1649,14 @@ namespace Lluna.Syntax
                         call.TypeParams, call.Parameters, call, null, null, null));
                     continue;
                 }
-                Modifiers mods = ParseModifiers();
+                Modifiers mods = IsWord("readonly") && PeekToken().Kind == TokenKind.Name && AcceptWord("readonly")
+                    ? Modifiers.Readonly
+                    : Modifiers.None;
                 NameNode name = ExpectName();
                 if (Kind == TokenKind.OpenParen || Kind == TokenKind.Less)
                 {
+                    if (mods != Modifiers.None)
+                        throw Error(1010, Current.Span, "Expected ':', found " + Describe(Current) + " ('readonly' is for fields).");
                     FunctionType sig = ParseSignatureTail(start);
                     members.Add(new MemberNode(From(start), MemberKind.Method, mods, name, false, sig.TypeParams,
                         sig.Parameters, sig, null, null, null));

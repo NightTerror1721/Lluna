@@ -17,6 +17,7 @@ namespace Lluna.Syntax
         private readonly List<Comment> _comments = new List<Comment>();
         private int _pos;
         private bool _lineBreakSeen;
+        private bool _started;
 
         public Lexer(SourceText source, DiagnosticBag diagnostics)
         {
@@ -72,11 +73,17 @@ namespace Lluna.Syntax
 
         public Token Next()
         {
-            if (_pos == 0 && Peek() == '#')
+            if (!_started)
             {
-                int start = _pos;
-                while (_pos < _source.Length && !IsNewline(Peek())) _pos++;
-                _comments.Add(new Comment(CommentKind.Shebang, TextSpan.FromBounds(start, _pos)));
+                _started = true;
+                if (Peek() == 0xEF && Peek(1) == 0xBB && Peek(2) == 0xBF)
+                    _pos = 3; // UTF-8 BOM, skipped by luaL_loadfile
+                if (Peek() == '#')
+                {
+                    int start = _pos;
+                    while (_pos < _source.Length && !IsNewline(Peek())) _pos++;
+                    _comments.Add(new Comment(CommentKind.Shebang, TextSpan.FromBounds(start, _pos)));
+                }
             }
 
             while (true)

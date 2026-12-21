@@ -161,9 +161,9 @@ Global declarations with a type use the Lua 5.5 statement: `global pop: Pop` (at
 ## 5. Disambiguation rules
 | # | Rule |
 | --- | --- |
-| R1 | `type`, `interface`, `class`, `enum`, `abstract`, `export` start a declaration only at statement start **and** when the next token is a `Name` (for `export`/`abstract`: one of the declaration words). `declare` starts one when the next token is `function` (reserved word) or one of the names `global`, `type`, `class`, `enum`, `extension`, `module`. Otherwise they are ordinary names (`type(x)`, `class = 1`, `declare(x)`). |
-| R2 | `local type`/`local class`/`local enum`/`local interface` followed by `Name` is a declaration; `local type = 1` is a local named `type`. |
-| R3 | `as` / `is` after a complete expression start a cast/test. A call to a function named `as`/`is` in a `.lluna` file needs `(as)(x)`. `.lua` files never get this rule. |
+| R1 | `type`, `interface`, `class`, `enum`, `abstract`, `export` start a declaration only at statement start **and** when the next token is a `Name` on the same line (for `export`/`abstract`: one of the declaration words). `declare` starts one when the next token, on the same line, is `function` (reserved word) or one of the names `global`, `type`, `class`, `enum`, `extension`, `module`. Otherwise they are ordinary names (`type(x)`, `class = 1`, `declare(x)`). |
+| R2 | `local type`/`local class`/`local enum`/`local interface` followed by `Name` on the same line is a declaration; `local type = 1` is a local named `type`, and so is `local type` + new line + `x = 1`. |
+| R3 | `as` / `is` after a complete expression, **on the same line** where it ends, start a cast/test (so `x = y` + new line + `as = 2` stays Lua). A call to a function named `as`/`is` in a `.lluna` file needs `(as)(x)`. `.lua` files never get this rule. |
 | R4 | `!` is not a Lua token; postfix `!` always means non-nil assertion. `~=` stays one token. |
 | R5 | `::<` after a prefix expression is explicit type arguments; `::` followed by `Name` at statement start is a label. |
 | R6 | In a parameter list, `Name ':'` starts a type; method syntax `obj:m()` never occurs there. After `)` of a function's parameter list, `':'` starts the return type. |

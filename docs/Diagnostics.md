@@ -2,7 +2,7 @@
 
 Stable codes: never renumber or reuse a code; retire it instead. Text is English (Spanish table later, plan Q11).
 Severity: **E** error (no output for strict files), **W** warning, **I** info. `{0}` = argument.
-Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN0002).
+Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN0002). Only LN2000–LN8999 can be suppressed: syntax and compiler errors never are. Plain `.lua` files ignore directives and ignores.
 
 | Range | Area |
 | --- | --- |
@@ -36,6 +36,8 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN1012 | E | Unexpected symbol '{0}'. |
 | LN1013 | E | Cannot use '...' outside a vararg function. |
 | LN1014 | E | Syntax error near '{0}'. (generic fallback, as Lua) |
+| LN1015 | E | Unknown attribute '{0}' (Lua 5.5 has 'const' and 'close'). |
+| LN1016 | E | Global variables cannot be to-be-closed. |
 | LN1020 | E | Type syntax is not allowed in a .lua file. |
 | LN1021 | E | Attribute must come before the type: write 'local {0} <{1}>: T'. |
 | LN1022 | E | Expected a type, found {0}. |
