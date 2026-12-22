@@ -31,6 +31,52 @@ namespace Lluna.Types
         public TypeId NewDistinct(string name, TypeId baseType, bool opaque) =>
             Add(new TypeInfo(TypeKind.Distinct) { Text = name, Element = baseType, Bool = opaque }, null);
 
+        /// <summary>
+        /// A member of a plain enum (<c>Phase.Grow</c>): a nominal type over its literal, display name <c>Enum.Member</c>;
+        /// the enum it widens to is set with <see cref="SetEnumOf"/>.
+        /// </summary>
+        public TypeId NewEnumMember(string display, TypeId literal) =>
+            Add(new TypeInfo(TypeKind.Distinct) { Text = display, Element = literal, Int = 1 }, null);
+
+        /// <summary>Links an enum member to its enum type (the union of the members).</summary>
+        public void SetEnumOf(TypeId member, TypeId enumType) => Own(member).Value = enumType;
+
+        /// <summary>A <c>@flags</c> enum: a nominal integer whose values combine with <c>|</c>, <c>&amp;</c> and <c>~</c>.</summary>
+        public TypeId NewFlagsEnum(string name) => Add(new TypeInfo(TypeKind.Distinct) { Text = name, Element = Integer, Int = 2 }, null);
+
+        /// <summary>
+        /// 1 for a plain enum or one of its members, 2 for a flags enum, 0 otherwise; <paramref name="name"/> is the enum's name.
+        /// </summary>
+        public int EnumKind(TypeId t, out string? name)
+        {
+            name = null;
+            TypeId r = Resolve(t);
+            TypeInfo info = Get(r.Index);
+            if (info.Kind == TypeKind.Distinct && info.Int != 0)
+            {
+                name = info.Int == 1 && !info.Value.IsNone ? Display(info.Value) : info.Text;
+                return (int)info.Int;
+            }
+            if (info.Kind != TypeKind.Union) return 0;
+            int kind = 0;
+            foreach (TypeId m in info.Members)
+            {
+                TypeInfo mi = Get(Resolve(m).Index);
+                if (mi.Kind == TypeKind.Nil) continue;
+                if (mi.Kind != TypeKind.Distinct || mi.Int != 1) return 0;
+                kind = 1;
+                name ??= !mi.Value.IsNone ? Display(mi.Value) : mi.Text;
+            }
+            return kind;
+        }
+
+        /// <summary>The enum an enum member widens to (<c>Phase.Grow</c> → <c>Phase</c>); None for other types.</summary>
+        public TypeId EnumOfMember(TypeId t)
+        {
+            TypeInfo info = Get(Resolve(t).Index);
+            return info.Kind == TypeKind.Distinct && info.Int == 1 ? info.Value : TypeId.None;
+        }
+
         /// <summary>Makes an alias generic: its target may mention <paramref name="typeParams"/>.</summary>
         public void SetAliasTypeParams(TypeId alias, TypeId[] typeParams) => Own(alias).TypeParams = typeParams;
 

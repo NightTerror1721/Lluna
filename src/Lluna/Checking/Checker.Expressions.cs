@@ -501,6 +501,7 @@ namespace Lluna.Checking
             }
             // 'table' may carry metamethods (__add, __concat, __lt...): operators on it are unchecked
             bool anyLike = _t.IsAnyLike(l) || _t.IsAnyLike(r) || _t.KindOf(_t.Resolve(l)) == TypeKind.Table || _t.KindOf(_t.Resolve(r)) == TypeKind.Table;
+            if (!anyLike && EnumOperator(b, l, r) is TypeId enumResult) return enumResult;
             switch (b.Op)
             {
                 case TokenKind.Plus: case TokenKind.Minus: case TokenKind.Star: case TokenKind.Percent: case TokenKind.SlashSlash:
@@ -534,6 +535,31 @@ namespace Lluna.Checking
             }
         }
 
+        /// <summary>
+        /// Enums in arithmetic and bitwise operators: plain enums refuse them (LN4103); a <c>@flags</c> enum combined
+        /// with <c>|</c>, <c>&amp;</c> or <c>~</c> with itself (or an integer) gives the enum back. Null: not an enum case.
+        /// </summary>
+        private TypeId? EnumOperator(BinaryExpr b, TypeId l, TypeId r)
+        {
+            bool arithmetic = b.Op == TokenKind.Plus || b.Op == TokenKind.Minus || b.Op == TokenKind.Star || b.Op == TokenKind.Slash ||
+                              b.Op == TokenKind.SlashSlash || b.Op == TokenKind.Percent || b.Op == TokenKind.Caret;
+            bool bitwise = b.Op == TokenKind.Ampersand || b.Op == TokenKind.Pipe || b.Op == TokenKind.Tilde ||
+                           b.Op == TokenKind.LessLess || b.Op == TokenKind.GreaterGreater;
+            if (!arithmetic && !bitwise) return null;
+            int lk = _t.EnumKind(l, out string? ln), rk = _t.EnumKind(r, out string? rn);
+            if (lk == 1 || rk == 1)
+            {
+                Error(4103, b.Span, "Operator '" + TokenKinds.Text(b.Op) + "' on enum '" + (lk == 1 ? ln : rn) + "' requires '@flags'.");
+                return _t.Error;
+            }
+            if ((lk == 2 || rk == 2) && (b.Op == TokenKind.Ampersand || b.Op == TokenKind.Pipe || b.Op == TokenKind.Tilde))
+            {
+                TypeId flags = lk == 2 ? l : r, other = lk == 2 ? r : l;
+                if (_rel.IsAssignable(other, flags) || _rel.IsAssignable(other, _t.Integer)) return flags;
+            }
+            return null;
+        }
+
         private TypeId OperatorError(BinaryExpr b, TypeId l, TypeId r)
         {
             Error(2009, b.Span, "Operator '" + TokenKinds.Text(b.Op) + "' cannot be applied to '" + Show(l) + "' and '" + Show(r) + "'.");
@@ -564,6 +590,11 @@ namespace Lluna.Checking
                 case TokenKind.Minus:
                 {
                     if (_t.IsAnyLike(t)) return _t.Any;
+                    if (_t.EnumKind(t, out string? en) == 1)
+                    {
+                        Error(4103, u.Span, "Operator '-' on enum '" + en + "' requires '@flags'.");
+                        return _t.Error;
+                    }
                     TypeInfo info = _t.Info(t);
                     if (info.Kind == TypeKind.IntLiteral) return _t.IntLiteral(unchecked(-info.Int));
                     if (info.Kind == TypeKind.FloatLiteral) return _t.FloatLiteral(-info.Float);
@@ -572,6 +603,12 @@ namespace Lluna.Checking
                     return k == TypeKind.Integer ? _t.Integer : k == TypeKind.Float ? _t.Float : _t.Number;
                 }
                 case TokenKind.Tilde:
+                    if (_t.EnumKind(t, out string? fn) is int ek && ek != 0)
+                    {
+                        if (ek == 2) return _t.Resolve(t);
+                        Error(4103, u.Span, "Operator '~' on enum '" + fn + "' requires '@flags'.");
+                        return _t.Error;
+                    }
                     if (_t.IsAnyLike(t) || IsNumeric(t)) return _t.Integer;
                     break;
                 case TokenKind.Hash:

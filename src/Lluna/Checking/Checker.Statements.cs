@@ -614,6 +614,13 @@ namespace Lluna.Checking
                 return info.Kind == TypeKind.IntLiteral ? _t.IntLiteral(unchecked(-info.Int)) : _t.FloatLiteral(-info.Float);
             }
             if (e is LiteralExpr l && l.Kind != LiteralKind.Vararg) return Literal(l);
+            if (e is FieldExpr f && f.Target is NameExpr)
+            {
+                // an enum member (Stance.Guard) is a unit type too
+                TypeId t = TypeId.None;
+                Speculate(() => t = Expr(f));
+                if (!t.IsNone && !_t.EnumOfMember(t).IsNone) return _t.Resolve(t);
+            }
             return TypeId.None;
         }
 
@@ -623,7 +630,7 @@ namespace Lluna.Checking
             TypeId alternate = NumericTwin(literal);
             foreach (TypeId m in _t.MembersOf(t))
             {
-                bool same = m == literal || m == alternate;
+                bool same = m == literal || m == alternate || (!_t.EnumOfMember(m).IsNone && _t.Behaviour(m) == literal); // e == 2 on an enum
                 if (equal)
                 {
                     if (same) kept.Add(m);

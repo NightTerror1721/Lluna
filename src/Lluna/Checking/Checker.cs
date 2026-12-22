@@ -226,7 +226,16 @@ namespace Lluna.Checking
                     _aliasOf[iface] = alias;
                     if (!TypeResolver.ContainsTypeof(iface)) aliases.Add(alias); // 'typeof' interfaces resolve at their statement
                 }
-                else if (s is ClassDecl || s is EnumDecl)
+                else if (s is EnumDecl en)
+                {
+                    if (!declared.Add(name) || _resolver.IsBuiltin(name))
+                    {
+                        Error(3003, en.Name.Span, "'" + name + "' is already declared in this scope.");
+                        continue;
+                    }
+                    DeclareEnum(en);
+                }
+                else if (s is ClassDecl)
                 {
                     _resolver.Names[name] = _t.Any; // L4
                 }
@@ -234,6 +243,49 @@ namespace Lluna.Checking
             _resolver.ResolvePending(aliases);
             _resolver.CheckConstraints();
             _resolver.DeferConstraints = false;
+        }
+
+        /// <summary>
+        /// An enum (plan §4.9): the type <c>E</c> is the union of its members (each a nominal type over its literal), or a
+        /// nominal integer for <c>@flags</c>; the value <c>E</c> is a read-only table of the members with <c>values</c>/<c>name</c>.
+        /// </summary>
+        private void DeclareEnum(EnumDecl decl)
+        {
+            EnumLayout layout = EnumLayout.Read(decl, _src, _diagnostics);
+            TypeId enumType;
+            var memberTypes = new TypeId[layout.Members.Count];
+            if (layout.IsFlags)
+            {
+                enumType = _t.NewFlagsEnum(layout.Name);
+                for (int i = 0; i < memberTypes.Length; i++) memberTypes[i] = enumType;
+            }
+            else
+            {
+                for (int i = 0; i < memberTypes.Length; i++)
+                {
+                    EnumMember m = layout.Members[i];
+                    memberTypes[i] = _t.NewEnumMember(layout.Name + "." + m.Name, m.IsString ? _t.StringLiteral(m.Text!) : _t.IntLiteral(m.Integer));
+                }
+                enumType = _t.NewAlias(layout.Name);
+                _t.SetAliasTarget(enumType, memberTypes.Length == 0 ? _t.Never : _t.Union(memberTypes));
+                foreach (TypeId m in memberTypes) _t.SetEnumOf(m, enumType);
+            }
+            _resolver.Names[layout.Name] = enumType;
+            var fields = new List<ShapeField>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < memberTypes.Length; i++)
+                if (seen.Add(layout.Members[i].Name) && !EnumLayout.IsReserved(layout.Members[i].Name))
+                    fields.Add(new ShapeField(layout.Members[i].Name, memberTypes[i], false, true));
+            var self = new FuncParam("self", _t.Any, false);
+            fields.Add(new ShapeField("values", _t.Func(new[] { self }, TypeId.None, new TypePack(new[] { _t.Array(enumType, false) }, TypeId.None)), false, true));
+            fields.Add(new ShapeField("name", _t.Func(new[] { self, new FuncParam("value", enumType, false) }, TypeId.None,
+                new TypePack(new[] { _t.String }, TypeId.None)), false, true));
+            if (_bind.Declarations.TryGetValue(decl.Name, out Symbol? symbol))
+            {
+                TypeId value = _t.NewAlias("typeof " + layout.Name);
+                _t.SetAliasTarget(value, _t.Shape(fields.ToArray(), TypeId.None, TypeId.None));
+                _types[symbol] = value;
+            }
         }
 
         private TypeId ResolveTypeof(TypeofType t, SourceText source)
@@ -295,6 +347,7 @@ namespace Lluna.Checking
                 case TypeKind.IntLiteral: return _t.Integer;
                 case TypeKind.FloatLiteral: return _t.Float;
                 case TypeKind.StringLiteral: return _t.String;
+                case TypeKind.Distinct when !_t.EnumOfMember(r).IsNone: return _t.EnumOfMember(r); // Phase.Grow → Phase
                 case TypeKind.Union:
                 {
                     var members = new TypeId[info.Members.Length];
