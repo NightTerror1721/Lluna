@@ -1,0 +1,450 @@
+#nullable enable
+
+using System.Collections.Generic;
+using Lluna.Binding;
+using Lluna.Syntax;
+using Lluna.Text;
+using Lluna.Types;
+
+namespace Lluna.Checking
+{
+    public sealed partial class Checker
+    {
+        // ------------------------------------------------------------------ calls
+
+        private TypePack Call(CallExpr c, TypeId expected)
+        {
+            string? intrinsic = IntrinsicPath(c);
+            if (intrinsic != null) return Intrinsic(intrinsic, c);
+            TypeId fn;
+            TypeId self = TypeId.None;
+            if (c.Method != null)
+            {
+                self = Expr(c.Callee);
+                fn = Member(self, Text(c.Method), c.Method.Span);
+                self = _t.RemoveNil(self); // a nil receiver was reported by Member
+            }
+            else
+            {
+                fn = Expr(c.Callee);
+            }
+            return Invoke(fn, c, self);
+        }
+
+        private TypePack Invoke(TypeId fn, CallExpr c, TypeId self)
+        {
+            TypeId callee = fn;
+            if (_t.ContainsNil(fn) && _t.MembersOf(fn).Count > 1)
+            {
+                if (_strict) Error(2201, c.Callee.Span, "Value may be nil: '" + _src.ToString(c.Callee.Span) + "' has type '" + Show(fn) + "'.");
+                callee = _t.RemoveNil(fn);
+            }
+            TypeInfo info = _t.Info(callee);
+            switch (info.Kind)
+            {
+                case TypeKind.Func:
+                    return Signature(callee, c, self, report: true);
+                case TypeKind.Intersection:
+                {
+                    var overloads = new List<TypeId>();
+                    foreach (TypeId m in info.Members)
+                        if (_t.Info(m).Kind == TypeKind.Func) overloads.Add(m);
+                    if (overloads.Count == 0) goto default;
+                    if (overloads.Count == 1) return Signature(overloads[0], c, self, report: true);
+                    foreach (TypeId o in overloads)
+                    {
+                        TypeId candidate = o;
+                        if (Speculate(() => Signature(candidate, c, self, report: true)) == 0)
+                            return Signature(o, c, self, report: true);
+                    }
+                    var args = new List<string>();
+                    if (!self.IsNone) args.Add(Show(self));
+                    foreach (Expr a in c.Arguments) args.Add(Show(Expr(a)));
+                    Error(2013, c.Span, "No overload matches this call: (" + string.Join(", ", args) + ").");
+                    return _t[_t.Resolve(overloads[0])].Results;
+                }
+                case TypeKind.Any: case TypeKind.Error: case TypeKind.Function: case TypeKind.Table: case TypeKind.Never:
+                    foreach (Expr a in c.Arguments) Expr(a);
+                    return info.Kind == TypeKind.Never ? new TypePack(new[] { _t.Never }, TypeId.None) : _t.AnyPack;
+                case TypeKind.Unknown:
+                    Error(2303, c.Callee.Span, "'unknown' must be narrowed before use.");
+                    foreach (Expr a in c.Arguments) Expr(a);
+                    return _t.AnyPack;
+                default:
+                    foreach (Expr a in c.Arguments) Expr(a);
+                    Error(2004, c.Callee.Span, "Value of type '" + Show(fn) + "' is not callable.");
+                    return new TypePack(new[] { _t.Error }, TypeId.None);
+            }
+        }
+
+        /// <summary>Checks the arguments of a call against one signature.</summary>
+        private TypePack Signature(TypeId fn, CallExpr c, TypeId self, bool report)
+        {
+            TypeInfo info = _t.Info(fn);
+            FuncParam[] ps = info.Params;
+            int slot = 0;
+            bool noSelf = false;
+            if (!self.IsNone)
+            {
+                if (ps.Length > 0) CheckArgument(self, ps[0], 0, c.Callee.Span);
+                else if (info.VarargParam.IsNone && (noSelf = true))
+                    Error(2016, c.Method!.Span, "'" + Text(c.Method) + "' takes no 'self': write '" + _src.ToString(c.Callee.Span) + "." +
+                        Text(c.Method) + "(...)'.");
+                slot = 1;
+            }
+            int given = slot;
+            bool open = false; // the last argument is a multi-value with a variadic tail
+            for (int i = 0; i < c.Arguments.Count; i++)
+            {
+                Expr arg = c.Arguments[i];
+                bool last = i == c.Arguments.Count - 1;
+                if (last && IsMulti(arg))
+                {
+                    TypePack p = Pack(arg, slot < ps.Length ? ps[slot].Type : info.VarargParam);
+                    foreach (TypeId v in p.Types) Argument(v, info, ref slot, arg.Span);
+                    given = slot;
+                    if (p.HasTail)
+                    {
+                        open = true;
+                        for (int k = slot; k < ps.Length; k++) CheckArgument(_t.Optional(p.Tail), ps[k], k, arg.Span, lenient: true);
+                        if (!info.VarargParam.IsNone && !_rel.IsAssignable(p.Tail, info.VarargParam))
+                            NotAssignable(p.Tail, info.VarargParam, arg.Span, "Argument " + (slot + 1) + ": ");
+                    }
+                    continue;
+                }
+                TypeId expected = slot < ps.Length ? (ps[slot].Optional ? _t.Optional(ps[slot].Type) : ps[slot].Type) : info.VarargParam;
+                TypeId value = Expr(arg, expected);
+                Argument(value, info, ref slot, arg.Span);
+                given = slot;
+            }
+            if (given > ps.Length && info.VarargParam.IsNone && _strict && !noSelf)
+                Error(2003, c.Span, "Expected " + (ps.Length - (self.IsNone ? 0 : 1)) + " arguments, got " + (given - (self.IsNone ? 0 : 1)) + ".");
+            if (!open)
+            {
+                int required = 0;
+                for (int k = 0; k < ps.Length; k++)
+                    if (!ps[k].Optional && !_t.ContainsNil(ps[k].Type) && !_t.IsAnyLike(ps[k].Type)) required = k + 1;
+                if (given < required)
+                    Error(2003, c.Span, "Expected " + (required == ps.Length ? "" : "at least ") + (required - (self.IsNone ? 0 : 1)) +
+                        " arguments, got " + (given - (self.IsNone ? 0 : 1)) + ".");
+            }
+            return info.Results;
+        }
+
+        private void Argument(TypeId value, TypeInfo info, ref int slot, TextSpan span)
+        {
+            if (slot < info.Params.Length) CheckArgument(value, info.Params[slot], slot, span);
+            else if (!info.VarargParam.IsNone)
+            {
+                if (!_rel.IsAssignable(value, info.VarargParam)) NotAssignable(value, info.VarargParam, span, "Argument " + (slot + 1) + ": ");
+            }
+            slot++;
+        }
+
+        private void CheckArgument(TypeId value, FuncParam p, int index, TextSpan span, bool lenient = false)
+        {
+            TypeId target = p.Optional || lenient ? _t.Optional(p.Type) : p.Type;
+            if (!_rel.IsAssignable(value, target)) NotAssignable(value, target, span, "Argument " + (index + 1) + ": ");
+        }
+
+        // ------------------------------------------------------------------ intrinsics (library functions typed here until L3)
+
+        private string? IntrinsicPath(CallExpr c)
+        {
+            if (c.Method != null) return null;
+            string? path = null;
+            if (c.Callee is NameExpr n && IsFreeGlobal(n.Name)) path = Text(n.Name);
+            else if (c.Callee is FieldExpr f && f.Target is NameExpr root && IsFreeGlobal(root.Name)) path = Text(root.Name) + "." + Text(f.Name);
+            return path != null && _env.Intrinsics.Contains(path) ? path : null;
+        }
+
+        private bool IsFreeGlobal(NameNode n) =>
+            _bind.References.TryGetValue(n, out Reference r) && r.Symbol.Kind == SymbolKind.FreeGlobal && !_flow.TryGet(r.Symbol, out _);
+
+        private TypePack One(TypeId t) => new TypePack(new[] { t }, TypeId.None);
+
+        private TypePack Intrinsic(string path, CallExpr c)
+        {
+            IReadOnlyList<Expr> args = c.Arguments;
+            TypeId Arg(int i) => i < args.Count ? Expr(args[i]) : _t.Nil;
+            switch (path)
+            {
+                case "assert":
+                {
+                    if (args.Count == 0)
+                    {
+                        Error(2003, c.Span, "Expected at least 1 arguments, got 0.");
+                        return TypePack.Empty;
+                    }
+                    TypePack all = List(args, null, TypeId.None);
+                    var types = (TypeId[])all.Types.Clone();
+                    if (types.Length > 0) types[0] = _t.RemoveNil(types[0], falsy: true);
+                    return new TypePack(types, all.Tail);
+                }
+                case "ipairs":
+                {
+                    TypeId t = Arg(0);
+                    TypeId element = ElementOf(t, c, "ipairs");
+                    TypeId iterator = _t.Func(new[] { new FuncParam("t", _t.Any, false), new FuncParam("i", _t.Integer, false) },
+                        TypeId.None, new TypePack(new[] { _t.Optional(_t.Integer), element }, TypeId.None));
+                    return new TypePack(new[] { iterator, t, _t.IntLiteral(0) }, TypeId.None);
+                }
+                case "pairs":
+                case "next":
+                {
+                    TypeId t = Arg(0);
+                    if (path == "next" && args.Count > 1) Expr(args[1]);
+                    (TypeId key, TypeId value) = KeyValueOf(t, c, path);
+                    if (path == "next") return new TypePack(new[] { _t.Optional(key), _t.Optional(value) }, TypeId.None);
+                    TypeId iterator = _t.Func(new[] { new FuncParam("t", _t.Any, false), new FuncParam("k", _t.Any, true) },
+                        TypeId.None, new TypePack(new[] { _t.Optional(key), value }, TypeId.None));
+                    return new TypePack(new[] { iterator, t, _t.Nil }, TypeId.None);
+                }
+                case "select":
+                {
+                    TypeId n = Arg(0);
+                    for (int i = 1; i < args.Count; i++) Expr(args[i]);
+                    TypeInfo ni = _t.Info(n);
+                    if (ni.Kind == TypeKind.StringLiteral && ni.Text == "#") return One(_t.Integer);
+                    if (!_rel.IsAssignable(n, _t.Union(_t.Integer, _t.StringLiteral("#"))))
+                        NotAssignable(n, _t.Union(_t.Integer, _t.StringLiteral("#")), args.Count > 0 ? args[0].Span : c.Span, "Argument 1: ");
+                    return _t.AnyPack;
+                }
+                case "setmetatable":
+                {
+                    TypeId t = Arg(0);
+                    TypeId mt = Arg(1);
+                    if (!_rel.IsAssignable(t, _t.Table)) NotAssignable(t, _t.Table, args.Count > 0 ? args[0].Span : c.Span, "Argument 1: ");
+                    if (!_rel.IsAssignable(mt, _t.Optional(_t.Table))) NotAssignable(mt, _t.Optional(_t.Table), args.Count > 1 ? args[1].Span : c.Span, "Argument 2: ");
+                    return One(t);
+                }
+                case "table.insert":
+                {
+                    TypeId t = Arg(0);
+                    TypeId element = ElementOf(t, c, path);
+                    if (args.Count == 2)
+                        CheckAssignable(Expr(args[1], element), element, args[1].Span);
+                    else if (args.Count == 3)
+                    {
+                        CheckAssignable(Expr(args[1], _t.Integer), _t.Integer, args[1].Span);
+                        CheckAssignable(Expr(args[2], element), element, args[2].Span);
+                    }
+                    else
+                    {
+                        for (int i = 1; i < args.Count; i++) Expr(args[i]);
+                        Error(2003, c.Span, "Expected 2 or 3 arguments, got " + args.Count + ".");
+                    }
+                    return TypePack.Empty;
+                }
+                case "table.remove":
+                {
+                    TypeId t = Arg(0);
+                    TypeId element = ElementOf(t, c, path);
+                    if (args.Count > 1) CheckAssignable(Expr(args[1], _t.Integer), _t.Integer, args[1].Span);
+                    return One(_t.Optional(element));
+                }
+                case "table.unpack":
+                {
+                    TypeId t = Arg(0);
+                    for (int i = 1; i < args.Count; i++) CheckAssignable(Expr(args[i], _t.Integer), _t.Integer, args[i].Span);
+                    TypeInfo info = _t.Info(t);
+                    if (info.Kind == TypeKind.Tuple && args.Count == 1) return new TypePack(info.Members, TypeId.None);
+                    return new TypePack(System.Array.Empty<TypeId>(), ElementOf(t, c, path));
+                }
+                default:
+                    foreach (Expr a in args) Expr(a);
+                    return _t.AnyPack;
+            }
+        }
+
+        /// <summary>Element type of a sequence (array, tuple); <c>any</c> for untyped tables.</summary>
+        private TypeId ElementOf(TypeId t, CallExpr c, string function)
+        {
+            var elements = new List<TypeId>();
+            foreach (TypeId m in _t.MembersOf(t))
+            {
+                TypeInfo info = _t.Info(m);
+                switch (info.Kind)
+                {
+                    case TypeKind.Array: elements.Add(info.Element); break;
+                    case TypeKind.Tuple: elements.Add(_t.Union(info.Members)); break;
+                    case TypeKind.Shape when !info.Key.IsNone && _rel.IsAssignable(_t.Integer, info.Key): elements.Add(info.Value); break;
+                    case TypeKind.Shape when info.Fields.Length == 0 && info.Key.IsNone: elements.Add(_t.Any); break;
+                    case TypeKind.Map when _rel.IsAssignable(_t.Integer, info.Key): elements.Add(info.Element); break;
+                    case TypeKind.Any: case TypeKind.Error: case TypeKind.Table: elements.Add(_t.Any); break;
+                    case TypeKind.Nil:
+                        if (_strict) Error(2201, c.Span, "Value may be nil: '" + function + "' needs a table, got '" + Show(t) + "'.");
+                        break;
+                    default:
+                        Error(2002, c.Arguments.Count > 0 ? c.Arguments[0].Span : c.Span,
+                            "Argument 1: type '" + Show(t) + "' is not assignable to parameter of type 'any[]'.");
+                        return _t.Error;
+                }
+            }
+            return elements.Count == 0 ? _t.Error : _t.Union(elements);
+        }
+
+        private (TypeId Key, TypeId Value) KeyValueOf(TypeId t, CallExpr c, string function)
+        {
+            var keys = new List<TypeId>();
+            var values = new List<TypeId>();
+            foreach (TypeId m in _t.MembersOf(t))
+            {
+                TypeInfo info = _t.Info(m);
+                switch (info.Kind)
+                {
+                    case TypeKind.Map: keys.Add(info.Key); values.Add(info.Element); break;
+                    case TypeKind.Array: keys.Add(_t.Integer); values.Add(info.Element); break;
+                    case TypeKind.Tuple: keys.Add(_t.Integer); values.Add(_t.Union(info.Members)); break;
+                    case TypeKind.Shape:
+                        foreach (ShapeField f in info.Fields) { keys.Add(_t.String); values.Add(f.Type); }
+                        if (!info.Key.IsNone) { keys.Add(info.Key); values.Add(info.Value); }
+                        if (info.Fields.Length == 0 && info.Key.IsNone) { keys.Add(_t.Any); values.Add(_t.Any); }
+                        break;
+                    case TypeKind.Any: case TypeKind.Error: case TypeKind.Table: keys.Add(_t.Any); values.Add(_t.Any); break;
+                    case TypeKind.Nil:
+                        if (_strict) Error(2201, c.Span, "Value may be nil: '" + function + "' needs a table, got '" + Show(t) + "'.");
+                        break;
+                    default:
+                        Error(2002, c.Arguments.Count > 0 ? c.Arguments[0].Span : c.Span,
+                            "Argument 1: type '" + Show(t) + "' is not assignable to parameter of type 'table'.");
+                        return (_t.Error, _t.Error);
+                }
+            }
+            if (keys.Count == 0) return (_t.Error, _t.Error);
+            return (_t.Union(keys), _t.Union(values));
+        }
+
+        // ------------------------------------------------------------------ function bodies
+
+        /// <summary>
+        /// Checks a function body and returns its type. <paramref name="expected"/> gives contextual parameter and
+        /// result types; <paramref name="self"/> is the type of the implicit <c>self</c> of a method.
+        /// </summary>
+        private TypeId Function(FunctionBody body, TypeId expected, TypeId self, TextSpan span, Symbol? recursive = null)
+        {
+            TypeInfo? context = null;
+            bool untyped = false; // expected 'function' or 'any': parameters are 'any' without a strict-mode error
+            if (!expected.IsNone)
+                foreach (TypeId m in _t.MembersOf(expected))
+                {
+                    TypeKind k = _t.Info(m).Kind;
+                    if (k == TypeKind.Func)
+                    {
+                        context = _t.Info(m);
+                        break;
+                    }
+                    if (k == TypeKind.Function || k == TypeKind.Any) untyped = true;
+                }
+            _resolver.PushTypeParams(body.TypeParams);
+            var ps = new List<FuncParam>();
+            var paramSymbols = new List<(Symbol Symbol, TypeId Type)>();
+            int contextIndex = 0;
+            if (!self.IsNone)
+            {
+                ps.Add(new FuncParam("self", self, false));
+                contextIndex = 1;
+            }
+            TypeId vararg = TypeId.None;
+            foreach (Param p in body.Parameters)
+            {
+                TypeId type;
+                if (p.Type != null) type = _resolver.Resolve(p.Type);
+                else if (context != null)
+                    type = p.IsVararg ? (context.VarargParam.IsNone ? _t.Any : context.VarargParam)
+                        : contextIndex < context.Params.Length ? context.Params[contextIndex].Type
+                        : context.VarargParam.IsNone ? _t.Any : context.VarargParam;
+                else
+                {
+                    if (_strict && !p.IsVararg && !untyped)
+                        Error(2301, p.Span, "Implicit 'any' for parameter '" + (p.Name != null ? Text(p.Name) : "...") + "' (strict mode).");
+                    type = _t.Any;
+                }
+                if (p.IsVararg)
+                {
+                    vararg = type;
+                    if (p.Name != null && _bind.Declarations.TryGetValue(p.Name, out Symbol? vs))
+                        paramSymbols.Add((vs, _t.Shape(new[] { new ShapeField("n", _t.Integer, false, false) }, _t.Integer, type)));
+                    continue;
+                }
+                bool optional = p.Optional || (context != null && contextIndex < context.Params.Length && context.Params[contextIndex].Optional) ||
+                    (p.Type == null && context == null && !_strict); // --!nonstrict: untyped parameters may be omitted, as in Lua
+                ps.Add(new FuncParam(p.Name != null ? Text(p.Name) : null, type, optional));
+                if (p.Name != null && _bind.Declarations.TryGetValue(p.Name, out Symbol? sym))
+                    paramSymbols.Add((sym, optional ? _t.Optional(type) : type));
+                contextIndex++;
+            }
+            TypePack? declared = body.Returns != null ? _resolver.Pack(body.Returns) : context?.Results;
+            if (recursive != null)
+                _types[recursive] = _t.Func(ps.ToArray(), vararg, declared ?? _t.AnyPack);
+
+            // the body
+            FuncCtx outerFn = _fn;
+            Flow outerFlow = _flow;
+            _fn = new FuncCtx(outerFn, declared, vararg.IsNone ? _t.Nil : vararg);
+            _flow = new Flow();
+            foreach (var pair in outerFlow.Narrowings)
+                if (!_reassigned.Contains(pair.Key) && pair.Value != _unassigned && pair.Key.Kind != SymbolKind.Hidden)
+                    _flow.Set(pair.Key, pair.Value); // closures keep the narrowings of variables nobody reassigns
+            if (!self.IsNone && _bind.SelfParameters.TryGetValue(body, out Symbol? selfSymbol)) _types[selfSymbol] = self;
+            foreach (var (s, t) in paramSymbols) _types[s] = t;
+            Block(body.Body);
+            TypePack results;
+            if (declared is TypePack d2)
+            {
+                results = d2;
+                if (!_flow.Unreachable && RequiresValue(d2))
+                    Error(2011, span, "Not all code paths return a value.");
+            }
+            else
+            {
+                results = _strict ? MergeReturns(_fn.Returns, !_flow.Unreachable) : _t.AnyPack;
+            }
+            _fn = outerFn;
+            _flow = outerFlow;
+            _resolver.PopTypeParams();
+            return _t.Func(ps.ToArray(), vararg, results);
+        }
+
+        private bool RequiresValue(TypePack p)
+        {
+            foreach (TypeId t in p.Types)
+                if (!_t.ContainsNil(t) && !_t.IsAnyLike(t) && _t.KindOf(_t.Resolve(t)) != TypeKind.Unknown) return true;
+            return false;
+        }
+
+        private TypePack MergeReturns(List<TypePack> returns, bool fallsOff)
+        {
+            if (fallsOff) returns.Add(TypePack.Empty);
+            if (returns.Count == 0) return new TypePack(new[] { _t.Never }, TypeId.None);
+            int n = 0;
+            bool tail = false;
+            foreach (TypePack p in returns)
+            {
+                if (p.Count > n) n = p.Count;
+                if (p.HasTail) tail = true;
+            }
+            var types = new TypeId[n];
+            for (int i = 0; i < n; i++)
+            {
+                var at = new List<TypeId>();
+                foreach (TypePack p in returns) at.Add(Widen(At(p, i)));
+                types[i] = _t.Union(at);
+            }
+            TypeId tailType = TypeId.None;
+            if (tail)
+            {
+                var tails = new List<TypeId>();
+                foreach (TypePack p in returns) if (p.HasTail) tails.Add(Widen(p.Tail));
+                tailType = _t.Union(tails);
+            }
+            if (n == 1 && !tail && _t.KindOf(types[0]) == TypeKind.Nil && returns.Count > 0)
+            {
+                bool allEmpty = true;
+                foreach (TypePack p in returns) if (p.Count > 0) allEmpty = false;
+                if (allEmpty) return TypePack.Empty;
+            }
+            return new TypePack(types, tailType);
+        }
+    }
+}

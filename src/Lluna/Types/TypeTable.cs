@@ -1,0 +1,589 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+
+namespace Lluna.Types
+{
+    public enum TypeKind : byte
+    {
+        Any,
+        Unknown,
+        Never,
+        /// <summary>Result of an expression that already has an error: fits everything, reports nothing more.</summary>
+        Error,
+        Nil,
+        Boolean,
+        Integer,
+        Float,
+        Number,
+        String,
+        /// <summary>Any table (escape hatch: fields are <c>any</c>).</summary>
+        Table,
+        /// <summary>Any function (escape hatch: calls take anything and return <c>any...</c>).</summary>
+        Function,
+        Thread,
+        Userdata,
+        BoolLiteral,
+        IntLiteral,
+        FloatLiteral,
+        StringLiteral,
+        Union,
+        Intersection,
+        Array,
+        Map,
+        Tuple,
+        Shape,
+        Func,
+        /// <summary>A named alias (needed for recursive aliases); always looked through.</summary>
+        Alias,
+    }
+
+    /// <summary>Handle of an interned type in a <see cref="TypeTable"/>.</summary>
+    public readonly struct TypeId : IEquatable<TypeId>
+    {
+        public TypeId(int index) => Index = index;
+
+        public readonly int Index;
+
+        public static readonly TypeId None = new TypeId(-1);
+
+        public bool IsNone => Index < 0;
+
+        public bool Equals(TypeId other) => Index == other.Index;
+
+        public override bool Equals(object? obj) => obj is TypeId t && t.Index == Index;
+
+        public override int GetHashCode() => Index;
+
+        public static bool operator ==(TypeId a, TypeId b) => a.Index == b.Index;
+
+        public static bool operator !=(TypeId a, TypeId b) => a.Index != b.Index;
+
+        public override string ToString() => "#" + Index.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>A field of a shape type.</summary>
+    public readonly struct ShapeField
+    {
+        public ShapeField(string name, TypeId type, bool optional, bool isReadonly)
+        {
+            Name = name;
+            Type = type;
+            Optional = optional;
+            Readonly = isReadonly;
+        }
+
+        public readonly string Name;
+        public readonly TypeId Type;
+        public readonly bool Optional;
+        public readonly bool Readonly;
+    }
+
+    /// <summary>A parameter of a function type.</summary>
+    public readonly struct FuncParam
+    {
+        public FuncParam(string? name, TypeId type, bool optional)
+        {
+            Name = name;
+            Type = type;
+            Optional = optional;
+        }
+
+        public readonly string? Name;
+        public readonly TypeId Type;
+        public readonly bool Optional;
+    }
+
+    /// <summary>A list of values (function results, call results): fixed types plus an optional variadic tail.</summary>
+    public readonly struct TypePack
+    {
+        public TypePack(TypeId[] types, TypeId tail)
+        {
+            Types = types;
+            Tail = tail;
+        }
+
+        public readonly TypeId[] Types;
+
+        /// <summary>Type of any further values (<c>...: T</c>); None when the pack has a fixed length.</summary>
+        public readonly TypeId Tail;
+
+        public static readonly TypePack Empty = new TypePack(System.Array.Empty<TypeId>(), TypeId.None);
+
+        public int Count => Types.Length;
+
+        public bool HasTail => !Tail.IsNone;
+    }
+
+    /// <summary>One interned type. Immutable except the target of an alias, set once while declarations resolve.</summary>
+    public sealed class TypeInfo
+    {
+        internal TypeInfo(TypeKind kind) => Kind = kind;
+
+        public TypeKind Kind { get; }
+        public long Int { get; internal set; }
+        public double Float { get; internal set; }
+        public string? Text { get; internal set; }
+        public bool Bool { get; internal set; }
+        public bool Readonly { get; internal set; }
+
+        /// <summary>Union/intersection members (sorted), tuple elements.</summary>
+        public TypeId[] Members { get; internal set; } = Array.Empty<TypeId>();
+
+        /// <summary>Array element, map value, alias target.</summary>
+        public TypeId Element { get; internal set; } = TypeId.None;
+
+        /// <summary>Map key; shape index-signature key.</summary>
+        public TypeId Key { get; internal set; } = TypeId.None;
+
+        /// <summary>Shape index-signature value.</summary>
+        public TypeId Value { get; internal set; } = TypeId.None;
+
+        /// <summary>Shape fields, sorted by name (ordinal).</summary>
+        public ShapeField[] Fields { get; internal set; } = Array.Empty<ShapeField>();
+
+        public FuncParam[] Params { get; internal set; } = Array.Empty<FuncParam>();
+
+        /// <summary>Type of extra arguments (<c>...: T</c>); None when the function takes no varargs.</summary>
+        public TypeId VarargParam { get; internal set; } = TypeId.None;
+
+        public TypePack Results { get; internal set; } = TypePack.Empty;
+    }
+
+    /// <summary>
+    /// Interns structural types so that equal types share one <see cref="TypeId"/>. Unions are normalised
+    /// (flattened, deduplicated, sorted, literals absorbed by their base, <c>true|false</c> = boolean,
+    /// <c>integer|float</c> = number). One table per compilation; not thread-safe.
+    /// </summary>
+    public sealed class TypeTable
+    {
+        private readonly List<TypeInfo> _types = new List<TypeInfo>();
+        private readonly Dictionary<string, TypeId> _interned = new Dictionary<string, TypeId>(StringComparer.Ordinal);
+
+        public TypeTable()
+        {
+            Any = Primitive(TypeKind.Any);
+            Unknown = Primitive(TypeKind.Unknown);
+            Never = Primitive(TypeKind.Never);
+            Error = Primitive(TypeKind.Error);
+            Nil = Primitive(TypeKind.Nil);
+            Boolean = Primitive(TypeKind.Boolean);
+            Integer = Primitive(TypeKind.Integer);
+            Float = Primitive(TypeKind.Float);
+            Number = Primitive(TypeKind.Number);
+            String = Primitive(TypeKind.String);
+            Table = Primitive(TypeKind.Table);
+            Function = Primitive(TypeKind.Function);
+            Thread = Primitive(TypeKind.Thread);
+            Userdata = Primitive(TypeKind.Userdata);
+            True = BoolLiteral(true);
+            False = BoolLiteral(false);
+            AnyPack = new TypePack(System.Array.Empty<TypeId>(), Any);
+        }
+
+        public TypeId Any { get; }
+        public TypeId Unknown { get; }
+        public TypeId Never { get; }
+        public TypeId Error { get; }
+        public TypeId Nil { get; }
+        public TypeId Boolean { get; }
+        public TypeId Integer { get; }
+        public TypeId Float { get; }
+        public TypeId Number { get; }
+        public TypeId String { get; }
+        public TypeId Table { get; }
+        public TypeId Function { get; }
+        public TypeId Thread { get; }
+        public TypeId Userdata { get; }
+        public TypeId True { get; }
+        public TypeId False { get; }
+
+        /// <summary><c>...: any</c>.</summary>
+        public TypePack AnyPack { get; }
+
+        public int Count => _types.Count;
+
+        public TypeInfo this[TypeId id] => _types[id.Index];
+
+        public TypeKind KindOf(TypeId id) => _types[id.Index].Kind;
+
+        /// <summary>Looks through aliases.</summary>
+        public TypeId Resolve(TypeId id)
+        {
+            for (int guard = 0; guard < 64 && !id.IsNone && _types[id.Index].Kind == TypeKind.Alias; guard++)
+            {
+                TypeId target = _types[id.Index].Element;
+                if (target.IsNone) return id; // not resolved yet (aliases referring to themselves while being declared)
+                id = target;
+            }
+            return id;
+        }
+
+        public TypeInfo Info(TypeId id) => _types[Resolve(id).Index];
+
+        // ------------------------------------------------------------------ constructors
+
+        private TypeId Primitive(TypeKind kind) => Add(new TypeInfo(kind), "p" + (int)kind);
+
+        private TypeId Add(TypeInfo info, string? key)
+        {
+            if (key != null && _interned.TryGetValue(key, out TypeId existing)) return existing;
+            var id = new TypeId(_types.Count);
+            _types.Add(info);
+            if (key != null) _interned.Add(key, id);
+            return id;
+        }
+
+        public TypeId BoolLiteral(bool value) => Add(new TypeInfo(TypeKind.BoolLiteral) { Bool = value }, value ? "bt" : "bf");
+
+        public TypeId IntLiteral(long value) =>
+            Add(new TypeInfo(TypeKind.IntLiteral) { Int = value }, "i" + value.ToString(CultureInfo.InvariantCulture));
+
+        public TypeId FloatLiteral(double value) =>
+            Add(new TypeInfo(TypeKind.FloatLiteral) { Float = value }, "f" + BitConverter.DoubleToInt64Bits(value).ToString(CultureInfo.InvariantCulture));
+
+        public TypeId StringLiteral(string value) => Add(new TypeInfo(TypeKind.StringLiteral) { Text = value }, "s" + value);
+
+        public TypeId Array(TypeId element, bool isReadonly = false) =>
+            Add(new TypeInfo(TypeKind.Array) { Element = element, Readonly = isReadonly }, (isReadonly ? "ra" : "a") + element.Index);
+
+        public TypeId Map(TypeId key, TypeId value, bool isReadonly = false) =>
+            Add(new TypeInfo(TypeKind.Map) { Key = key, Element = value, Readonly = isReadonly },
+                (isReadonly ? "rm" : "m") + key.Index + "," + value.Index);
+
+        public TypeId Tuple(TypeId[] elements, bool isReadonly = false) =>
+            Add(new TypeInfo(TypeKind.Tuple) { Members = elements, Readonly = isReadonly }, (isReadonly ? "rt" : "t") + Join(elements));
+
+        public TypeId Shape(ShapeField[] fields, TypeId indexKey, TypeId indexValue)
+        {
+            var sorted = (ShapeField[])fields.Clone();
+            System.Array.Sort(sorted, (a, b) => string.CompareOrdinal(a.Name, b.Name));
+            var key = new StringBuilder("h");
+            foreach (ShapeField f in sorted)
+                key.Append(f.Name).Append(f.Optional ? '?' : ':').Append(f.Readonly ? "r" : "").Append(f.Type.Index).Append(';');
+            key.Append('[').Append(indexKey.Index).Append(',').Append(indexValue.Index);
+            return Add(new TypeInfo(TypeKind.Shape) { Fields = sorted, Key = indexKey, Value = indexValue }, key.ToString());
+        }
+
+        public TypeId Func(FuncParam[] parameters, TypeId varargParam, TypePack results)
+        {
+            var key = new StringBuilder("F");
+            foreach (FuncParam p in parameters) key.Append(p.Name).Append(p.Optional ? '?' : ':').Append(p.Type.Index).Append(',');
+            key.Append("..").Append(varargParam.Index).Append("->").Append(Join(results.Types)).Append("..").Append(results.Tail.Index);
+            // parameter names only document (relations ignore them) but they are part of the key so messages show the right ones
+            return Add(new TypeInfo(TypeKind.Func) { Params = parameters, VarargParam = varargParam, Results = results }, key.ToString());
+        }
+
+        /// <summary>A fresh alias (never interned): <see cref="SetAliasTarget"/> completes it.</summary>
+        public TypeId NewAlias(string name) => Add(new TypeInfo(TypeKind.Alias) { Text = name }, null);
+
+        public void SetAliasTarget(TypeId alias, TypeId target) => _types[alias.Index].Element = target;
+
+        public TypeId Optional(TypeId t) => Union(t, Nil);
+
+        public TypeId Union(TypeId a, TypeId b) => Union(new[] { a, b });
+
+        public TypeId Union(IReadOnlyList<TypeId> members)
+        {
+            var flat = new List<TypeId>(members.Count);
+            foreach (TypeId m in members) Flatten(m, flat);
+            bool any = false, unknown = false, error = false;
+            bool hasString = false, hasInteger = false, hasFloat = false, hasNumber = false, hasBoolean = false, hasTrue = false, hasFalse = false;
+            foreach (TypeId m in flat)
+            {
+                switch (KindOf(m))
+                {
+                    case TypeKind.Any: any = true; break;
+                    case TypeKind.Unknown: unknown = true; break;
+                    case TypeKind.Error: error = true; break;
+                    case TypeKind.String: hasString = true; break;
+                    case TypeKind.Integer: hasInteger = true; break;
+                    case TypeKind.Float: hasFloat = true; break;
+                    case TypeKind.Number: hasNumber = true; break;
+                    case TypeKind.Boolean: hasBoolean = true; break;
+                    case TypeKind.BoolLiteral: if (this[m].Bool) hasTrue = true; else hasFalse = true; break;
+                }
+            }
+            if (error) return Error;
+            if (any) return Any;
+            if (unknown) return Unknown;
+            if (hasInteger && hasFloat) hasNumber = true;
+            if (hasTrue && hasFalse) hasBoolean = true;
+            var set = new SortedSet<int>();
+            foreach (TypeId m in flat)
+            {
+                TypeKind k = KindOf(m);
+                bool absorbed =
+                    k == TypeKind.Never ||
+                    (k == TypeKind.StringLiteral && hasString) ||
+                    ((k == TypeKind.IntLiteral || k == TypeKind.Integer) && (hasNumber || (k == TypeKind.IntLiteral && hasInteger))) ||
+                    ((k == TypeKind.FloatLiteral || k == TypeKind.Float) && (hasNumber || (k == TypeKind.FloatLiteral && hasFloat))) ||
+                    (k == TypeKind.BoolLiteral && hasBoolean);
+                if (!absorbed) set.Add(m.Index);
+            }
+            if (hasNumber) set.Add(Number.Index);
+            if (hasBoolean) set.Add(Boolean.Index);
+            if (set.Count == 0) return Never;
+            var sorted = new TypeId[set.Count];
+            int i = 0;
+            foreach (int index in set) sorted[i++] = new TypeId(index);
+            if (sorted.Length == 1) return sorted[0];
+            return Add(new TypeInfo(TypeKind.Union) { Members = sorted }, "U" + Join(sorted));
+        }
+
+        private void Flatten(TypeId t, List<TypeId> into)
+        {
+            TypeId r = Resolve(t);
+            TypeInfo info = _types[r.Index];
+            if (info.Kind == TypeKind.Union)
+                foreach (TypeId m in info.Members) Flatten(m, into);
+            else
+                into.Add(r);
+        }
+
+        public TypeId Intersection(IReadOnlyList<TypeId> members)
+        {
+            var set = new SortedSet<int>();
+            foreach (TypeId m in members)
+            {
+                TypeId r = Resolve(m);
+                TypeKind k = KindOf(r);
+                if (k == TypeKind.Never || k == TypeKind.Error) return r;
+                if (k == TypeKind.Any) return Any;
+                if (k == TypeKind.Unknown) continue;
+                if (k == TypeKind.Intersection) foreach (TypeId x in this[r].Members) set.Add(x.Index);
+                else set.Add(r.Index);
+            }
+            if (set.Count == 0) return Unknown;
+            var sorted = new TypeId[set.Count];
+            int i = 0;
+            foreach (int index in set) sorted[i++] = new TypeId(index);
+            if (sorted.Length == 1) return sorted[0];
+            return Add(new TypeInfo(TypeKind.Intersection) { Members = sorted }, "I" + Join(sorted));
+        }
+
+        private static string Join(TypeId[] ids)
+        {
+            var sb = new StringBuilder();
+            foreach (TypeId id in ids) sb.Append(id.Index).Append(',');
+            return sb.ToString();
+        }
+
+        // ------------------------------------------------------------------ queries used by the checker
+
+        /// <summary>Members of a union (the type itself otherwise), aliases resolved.</summary>
+        public IReadOnlyList<TypeId> MembersOf(TypeId t)
+        {
+            TypeId r = Resolve(t);
+            return KindOf(r) == TypeKind.Union ? this[r].Members : new[] { r };
+        }
+
+        public bool IsAnyLike(TypeId t)
+        {
+            TypeKind k = KindOf(Resolve(t));
+            return k == TypeKind.Any || k == TypeKind.Error;
+        }
+
+        public bool ContainsNil(TypeId t)
+        {
+            foreach (TypeId m in MembersOf(t))
+                if (KindOf(m) == TypeKind.Nil) return true;
+            return false;
+        }
+
+        /// <summary>The type without <c>nil</c>; with <paramref name="falsy"/> also without <c>false</c> (truthiness).</summary>
+        public TypeId RemoveNil(TypeId t, bool falsy = false)
+        {
+            TypeId r = Resolve(t);
+            TypeKind kind = KindOf(r);
+            if (kind == TypeKind.Nil) return Never;
+            if (falsy && kind == TypeKind.Boolean) return True;
+            if (falsy && kind == TypeKind.BoolLiteral && !this[r].Bool) return Never;
+            if (kind != TypeKind.Union) return r;
+            var kept = new List<TypeId>();
+            foreach (TypeId m in this[r].Members)
+            {
+                TypeKind k = KindOf(m);
+                if (k == TypeKind.Nil) continue;
+                if (falsy && k == TypeKind.Boolean) { kept.Add(True); continue; }
+                if (falsy && k == TypeKind.BoolLiteral && !this[m].Bool) continue;
+                kept.Add(m);
+            }
+            return Union(kept);
+        }
+
+        /// <summary>The falsy part of a type (<c>nil</c> and <c>false</c>), for the else branch of a truthiness test.</summary>
+        public TypeId FalsyPart(TypeId t)
+        {
+            var kept = new List<TypeId>();
+            foreach (TypeId m in MembersOf(t))
+            {
+                switch (KindOf(m))
+                {
+                    case TypeKind.Nil: kept.Add(Nil); break;
+                    case TypeKind.Boolean: kept.Add(False); break;
+                    case TypeKind.BoolLiteral when !this[m].Bool: kept.Add(m); break;
+                    case TypeKind.Any: case TypeKind.Unknown: case TypeKind.Error: return m;
+                }
+            }
+            return Union(kept);
+        }
+
+        /// <summary>Lua's <c>type(v)</c> name of the values of a (non-union) type; null when it can be several.</summary>
+        public string? LuaTypeName(TypeId t)
+        {
+            switch (Info(t).Kind)
+            {
+                case TypeKind.Nil: return "nil";
+                case TypeKind.Boolean: case TypeKind.BoolLiteral: return "boolean";
+                case TypeKind.Integer: case TypeKind.Float: case TypeKind.Number: case TypeKind.IntLiteral: case TypeKind.FloatLiteral: return "number";
+                case TypeKind.String: case TypeKind.StringLiteral: return "string";
+                case TypeKind.Table: case TypeKind.Array: case TypeKind.Map: case TypeKind.Tuple: case TypeKind.Shape: return "table";
+                case TypeKind.Function: case TypeKind.Func: return "function";
+                case TypeKind.Thread: return "thread";
+                case TypeKind.Userdata: return "userdata";
+                default: return null;
+            }
+        }
+
+        /// <summary>The primitive type that <c>type(v) == name</c> proves, for a value of unknown type.</summary>
+        public TypeId PrimitiveOf(string luaTypeName)
+        {
+            switch (luaTypeName)
+            {
+                case "nil": return Nil;
+                case "boolean": return Boolean;
+                case "number": return Number;
+                case "string": return String;
+                case "table": return Table;
+                case "function": return Function;
+                case "thread": return Thread;
+                case "userdata": return Userdata;
+                default: return Never;
+            }
+        }
+
+        // ------------------------------------------------------------------ display
+
+        public string Display(TypeId t) => Display(t, 0);
+
+        private string Display(TypeId t, int depth)
+        {
+            if (t.IsNone) return "?";
+            TypeInfo info = _types[t.Index];
+            if (depth > 6) return "…";
+            switch (info.Kind)
+            {
+                case TypeKind.Any: return "any";
+                case TypeKind.Unknown: return "unknown";
+                case TypeKind.Never: return "never";
+                case TypeKind.Error: return "error";
+                case TypeKind.Nil: return "nil";
+                case TypeKind.Boolean: return "boolean";
+                case TypeKind.Integer: return "integer";
+                case TypeKind.Float: return "float";
+                case TypeKind.Number: return "number";
+                case TypeKind.String: return "string";
+                case TypeKind.Table: return "table";
+                case TypeKind.Function: return "function";
+                case TypeKind.Thread: return "thread";
+                case TypeKind.Userdata: return "userdata";
+                case TypeKind.BoolLiteral: return info.Bool ? "true" : "false";
+                case TypeKind.IntLiteral: return info.Int.ToString(CultureInfo.InvariantCulture);
+                case TypeKind.FloatLiteral: return FormatFloat(info.Float);
+                case TypeKind.StringLiteral: return "\"" + info.Text + "\"";
+                case TypeKind.Alias: return info.Text ?? "?";
+                case TypeKind.Array:
+                    return (info.Readonly ? "readonly " : "") + Wrap(info.Element, depth) + "[]";
+                case TypeKind.Map:
+                    return (info.Readonly ? "readonly " : "") + "{[" + Display(info.Key, depth + 1) + "]: " + Display(info.Element, depth + 1) + "}";
+                case TypeKind.Tuple:
+                {
+                    var sb = new StringBuilder(info.Readonly ? "readonly [" : "[");
+                    for (int i = 0; i < info.Members.Length; i++)
+                        sb.Append(i > 0 ? ", " : "").Append(Display(info.Members[i], depth + 1));
+                    return sb.Append(']').ToString();
+                }
+                case TypeKind.Shape:
+                {
+                    var sb = new StringBuilder("{ ");
+                    for (int i = 0; i < info.Fields.Length; i++)
+                    {
+                        if (i == 5 && info.Fields.Length > 6)
+                        {
+                            sb.Append(", … ").Append(info.Fields.Length - 5).Append(" more");
+                            break;
+                        }
+                        ShapeField f = info.Fields[i];
+                        sb.Append(i > 0 ? ", " : "").Append(f.Readonly ? "readonly " : "").Append(f.Name).Append(f.Optional ? "?: " : ": ")
+                            .Append(Display(f.Type, depth + 1));
+                    }
+                    if (!info.Key.IsNone)
+                        sb.Append(info.Fields.Length > 0 ? ", " : "").Append('[').Append(Display(info.Key, depth + 1)).Append("]: ")
+                            .Append(Display(info.Value, depth + 1));
+                    return sb.Append(info.Fields.Length == 0 && info.Key.IsNone ? "}" : " }").ToString();
+                }
+                case TypeKind.Func:
+                {
+                    var sb = new StringBuilder("fun(");
+                    for (int i = 0; i < info.Params.Length; i++)
+                    {
+                        FuncParam p = info.Params[i];
+                        sb.Append(i > 0 ? ", " : "");
+                        if (p.Name != null) sb.Append(p.Name).Append(p.Optional ? "?: " : ": ");
+                        sb.Append(Display(p.Type, depth + 1));
+                    }
+                    if (!info.VarargParam.IsNone)
+                        sb.Append(info.Params.Length > 0 ? ", " : "").Append("...: ").Append(Display(info.VarargParam, depth + 1));
+                    return sb.Append("): ").Append(DisplayPack(info.Results, depth + 1)).ToString();
+                }
+                case TypeKind.Union:
+                case TypeKind.Intersection:
+                {
+                    var parts = new List<string>();
+                    bool optional = false;
+                    foreach (TypeId m in info.Members)
+                    {
+                        if (info.Kind == TypeKind.Union && _types[m.Index].Kind == TypeKind.Nil) { optional = true; continue; }
+                        parts.Add(Wrap(m, depth));
+                    }
+                    string body = string.Join(info.Kind == TypeKind.Union ? " | " : " & ", parts);
+                    if (!optional) return body;
+                    return parts.Count == 1 ? body + "?" : "(" + body + ")?";
+                }
+                default:
+                    return info.Kind.ToString();
+            }
+        }
+
+        private string Wrap(TypeId t, int depth)
+        {
+            TypeKind k = _types[t.Index].Kind;
+            string s = Display(t, depth + 1);
+            return k == TypeKind.Union || k == TypeKind.Intersection || k == TypeKind.Func ? "(" + s + ")" : s;
+        }
+
+        public string DisplayPack(TypePack pack) => DisplayPack(pack, 0);
+
+        private string DisplayPack(TypePack pack, int depth)
+        {
+            if (pack.Count == 0 && !pack.HasTail) return "()";
+            if (pack.Count == 1 && !pack.HasTail) return Display(pack.Types[0], depth);
+            var sb = new StringBuilder("(");
+            for (int i = 0; i < pack.Count; i++) sb.Append(i > 0 ? ", " : "").Append(Display(pack.Types[i], depth));
+            if (pack.HasTail) sb.Append(pack.Count > 0 ? ", " : "").Append("...: ").Append(Display(pack.Tail, depth));
+            return sb.Append(')').ToString();
+        }
+
+        public static string FormatFloat(double d)
+        {
+            if (double.IsPositiveInfinity(d)) return "math.huge";
+            if (double.IsNegativeInfinity(d)) return "-math.huge";
+            string s = d.ToString("R", CultureInfo.InvariantCulture);
+            return s.IndexOf('.') < 0 && s.IndexOf('E') < 0 && s.IndexOf("NaN", StringComparison.Ordinal) < 0 ? s + ".0" : s;
+        }
+    }
+}

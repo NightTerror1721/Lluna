@@ -1,0 +1,230 @@
+#nullable enable
+
+using System.Collections.Generic;
+
+namespace Lluna.Types
+{
+    /// <summary>
+    /// Assignability (plan §4.17), memoised per pair. Recursive types are handled by assuming a pair holds while it
+    /// is being checked (coinduction).
+    /// </summary>
+    public sealed class Relations
+    {
+        private readonly TypeTable _t;
+        private readonly Dictionary<long, bool> _cache = new Dictionary<long, bool>();
+        private readonly HashSet<long> _assumed = new HashSet<long>();
+
+        public Relations(TypeTable table) => _t = table;
+
+        /// <summary>When true (<c>--!nonstrict</c>), function parameters are compared bivariantly.</summary>
+        public bool BivariantParameters { get; set; }
+
+        /// <summary>When true (<c>--!nonstrict</c>), <c>nil</c> fits every type (no nil safety).</summary>
+        public bool NilAssignable { get; set; }
+
+        public bool IsAssignable(TypeId source, TypeId target)
+        {
+            source = _t.Resolve(source);
+            target = _t.Resolve(target);
+            if (source == target) return true;
+            long key = ((long)source.Index << 32) | (uint)target.Index;
+            if (_cache.TryGetValue(key, out bool known)) return known;
+            if (!_assumed.Add(key)) return true;
+            bool result = Compute(source, target);
+            _assumed.Remove(key);
+            if (_assumed.Count == 0) _cache[key] = result; // results that relied on assumptions are not stored
+            return result;
+        }
+
+        /// <summary>Both ways (used for invariant positions: mutable array elements, map keys and values).</summary>
+        public bool IsEquivalent(TypeId a, TypeId b) => IsAssignable(a, b) && IsAssignable(b, a);
+
+        private bool Compute(TypeId s, TypeId t)
+        {
+            TypeInfo si = _t[s], ti = _t[t];
+            TypeKind sk = si.Kind, tk = ti.Kind;
+            if (sk == TypeKind.Any || tk == TypeKind.Any || sk == TypeKind.Error || tk == TypeKind.Error) return true;
+            if (sk == TypeKind.Never || tk == TypeKind.Unknown) return true;
+            if (sk == TypeKind.Nil && NilAssignable) return true;
+            if (sk == TypeKind.Unknown) return false;
+            if (sk == TypeKind.Union)
+            {
+                foreach (TypeId m in si.Members)
+                    if (!IsAssignable(m, t)) return false;
+                return true;
+            }
+            if (tk == TypeKind.Union)
+            {
+                foreach (TypeId m in ti.Members)
+                    if (IsAssignable(s, m)) return true;
+                // boolean fits 'true | false' members spread over a union with other members, e.g. true | false | nil
+                if (sk == TypeKind.Boolean) return IsAssignable(_t.True, t) && IsAssignable(_t.False, t);
+                if (sk == TypeKind.Number) return IsAssignable(_t.Integer, t) && IsAssignable(_t.Float, t);
+                return false;
+            }
+            if (tk == TypeKind.Intersection)
+            {
+                foreach (TypeId m in ti.Members)
+                    if (!IsAssignable(s, m)) return false;
+                return true;
+            }
+            if (sk == TypeKind.Intersection)
+            {
+                foreach (TypeId m in si.Members)
+                    if (IsAssignable(m, t)) return true;
+                return false;
+            }
+            switch (tk)
+            {
+                case TypeKind.Boolean: return sk == TypeKind.BoolLiteral;
+                case TypeKind.Number: return sk == TypeKind.Integer || sk == TypeKind.Float || sk == TypeKind.IntLiteral || sk == TypeKind.FloatLiteral;
+                case TypeKind.Integer: return sk == TypeKind.IntLiteral;
+                case TypeKind.Float: return sk == TypeKind.FloatLiteral;
+                case TypeKind.String: return sk == TypeKind.StringLiteral;
+                case TypeKind.Table: return sk == TypeKind.Array || sk == TypeKind.Map || sk == TypeKind.Tuple || sk == TypeKind.Shape;
+                case TypeKind.Function: return sk == TypeKind.Func;
+                case TypeKind.Array: return ToArray(si, ti);
+                case TypeKind.Map: return ToMap(si, ti);
+                case TypeKind.Tuple: return ToTuple(si, ti);
+                case TypeKind.Shape: return ToShape(si, ti);
+                case TypeKind.Func: return sk == TypeKind.Func && ToFunc(si, ti);
+                default: return false; // distinct literals, primitives of other kinds
+            }
+        }
+
+        private bool Element(TypeId source, TypeId target, bool covariant) =>
+            covariant ? IsAssignable(source, target) : IsEquivalent(source, target);
+
+        private bool ToArray(TypeInfo s, TypeInfo t)
+        {
+            switch (s.Kind)
+            {
+                case TypeKind.Array:
+                    if (s.Readonly && !t.Readonly) return false;
+                    return Element(s.Element, t.Element, t.Readonly);
+                case TypeKind.Tuple:
+                    if (s.Readonly && !t.Readonly) return false;
+                    foreach (TypeId m in s.Members)
+                        if (!Element(m, t.Element, t.Readonly)) return false;
+                    return true;
+                case TypeKind.Shape:
+                    // the empty table literal {} fits any array
+                    return s.Fields.Length == 0 && s.Key.IsNone;
+                default:
+                    return false;
+            }
+        }
+
+        private bool ToMap(TypeInfo s, TypeInfo t)
+        {
+            switch (s.Kind)
+            {
+                case TypeKind.Map:
+                    if (s.Readonly && !t.Readonly) return false;
+                    return Element(s.Key, t.Key, t.Readonly) && Element(s.Element, t.Element, t.Readonly);
+                case TypeKind.Array:
+                    if (s.Readonly && !t.Readonly) return false;
+                    return Element(_t.Integer, t.Key, true) && Element(s.Element, t.Element, t.Readonly);
+                case TypeKind.Shape:
+                    // a record fits a string-keyed map when every field fits the value type
+                    if (s.Fields.Length > 0 && !IsAssignable(_t.String, t.Key)) return false;
+                    foreach (ShapeField f in s.Fields)
+                        if (!IsAssignable(f.Type, t.Element)) return false;
+                    if (!s.Key.IsNone)
+                        return Element(s.Key, t.Key, t.Readonly) && Element(s.Value, t.Element, t.Readonly);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private bool ToTuple(TypeInfo s, TypeInfo t)
+        {
+            if (s.Kind != TypeKind.Tuple) return false;
+            if (s.Readonly && !t.Readonly) return false;
+            if (s.Members.Length != t.Members.Length) return false;
+            for (int i = 0; i < s.Members.Length; i++)
+                if (!IsAssignable(s.Members[i], t.Members[i])) return false;
+            return true;
+        }
+
+        private bool ToShape(TypeInfo s, TypeInfo t)
+        {
+            if (s.Kind != TypeKind.Shape) return false;
+            foreach (ShapeField tf in t.Fields)
+            {
+                int i = FindField(s.Fields, tf.Name);
+                if (i < 0)
+                {
+                    if (tf.Optional) continue;
+                    return false;
+                }
+                ShapeField sf = s.Fields[i];
+                if (sf.Optional && !tf.Optional) return false;
+                if (sf.Readonly && !tf.Readonly) return false;
+                if (!IsAssignable(sf.Type, tf.Type)) return false;
+            }
+            if (!t.Key.IsNone)
+            {
+                foreach (ShapeField sf in s.Fields)
+                    if (FindField(t.Fields, sf.Name) < 0 &&
+                        (!IsAssignable(_t.String, t.Key) || !IsAssignable(sf.Type, t.Value))) return false;
+                if (!s.Key.IsNone && !(IsAssignable(s.Key, t.Key) && IsAssignable(s.Value, t.Value))) return false;
+            }
+            return true;
+        }
+
+        public static int FindField(ShapeField[] fields, string name)
+        {
+            int lo = 0, hi = fields.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) >> 1;
+                int c = string.CompareOrdinal(fields[mid].Name, name);
+                if (c == 0) return mid;
+                if (c < 0) lo = mid + 1;
+                else hi = mid - 1;
+            }
+            return -1;
+        }
+
+        private bool ToFunc(TypeInfo s, TypeInfo t)
+        {
+            // every parameter the source requires must be supplied by the target's callers
+            int sRequired = 0;
+            for (int i = 0; i < s.Params.Length; i++)
+                if (!s.Params[i].Optional && !_t.ContainsNil(s.Params[i].Type)) sRequired = i + 1;
+            if (sRequired > t.Params.Length && t.VarargParam.IsNone) return false;
+            int n = System.Math.Max(s.Params.Length, t.Params.Length);
+            for (int i = 0; i < n; i++)
+            {
+                TypeId sp = i < s.Params.Length ? s.Params[i].Type : s.VarargParam;
+                TypeId tp = i < t.Params.Length ? t.Params[i].Type : t.VarargParam;
+                if (sp.IsNone || tp.IsNone) continue; // the source ignores extra arguments / the target never passes it
+                if (i < t.Params.Length && t.Params[i].Optional) tp = _t.Optional(tp);
+                if (!Param(tp, sp)) return false;
+            }
+            // extra arguments the target's callers may pass: a source without varargs simply ignores them
+            if (!t.VarargParam.IsNone && !s.VarargParam.IsNone && !Param(t.VarargParam, s.VarargParam)) return false;
+            return IsPackAssignable(s.Results, t.Results);
+        }
+
+        private bool Param(TypeId targetParam, TypeId sourceParam) =>
+            IsAssignable(targetParam, sourceParam) || (BivariantParameters && IsAssignable(sourceParam, targetParam));
+
+        /// <summary>Results: value i of the source must fit slot i of the target; missing values are nil.</summary>
+        public bool IsPackAssignable(TypePack s, TypePack t)
+        {
+            int n = System.Math.Max(s.Count, t.Count);
+            for (int i = 0; i < n; i++)
+            {
+                TypeId tt = i < t.Count ? t.Types[i] : t.Tail;
+                if (tt.IsNone) break; // the target does not use more values
+                TypeId st = i < s.Count ? s.Types[i] : s.HasTail ? _t.Optional(s.Tail) : _t.Nil;
+                if (!IsAssignable(st, tt)) return false;
+            }
+            if (t.HasTail && s.HasTail && !IsAssignable(s.Tail, t.Tail)) return false;
+            return true;
+        }
+    }
+}

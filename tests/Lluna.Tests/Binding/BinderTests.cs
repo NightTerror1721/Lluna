@@ -79,7 +79,7 @@ namespace Lluna.Tests.Binding
         public void MatchesLua(string source, int expected)
         {
             Assert.That(FirstError(source), Is.EqualTo(expected));
-            Assert.That(FirstError(source, SourceKind.Lluna), Is.EqualTo(expected));
+            Assert.That(FirstError("--!nocheck\n" + source, SourceKind.Lluna), Is.EqualTo(expected)); // binder only
         }
 
         [Test]
@@ -105,7 +105,7 @@ namespace Lluna.Tests.Binding
         [Test]
         public void TypeofDoesNotReportLuaGlobalErrors()
         {
-            Assert.That(FirstError("global x\nlocal y: typeof z = x", SourceKind.Lluna), Is.EqualTo(0));
+            Assert.That(FirstError("--!nonstrict\nglobal x\nlocal y: typeof z = x", SourceKind.Lluna), Is.EqualTo(0));
         }
     }
 }

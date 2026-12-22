@@ -11,8 +11,9 @@ namespace Lluna.Binding
     public sealed class BindResult
     {
         internal BindResult(Dictionary<NameNode, Reference> references, Dictionary<NameNode, Symbol> declarations,
-            Dictionary<string, Symbol> freeGlobals, List<FunctionBody?> functions)
+            Dictionary<string, Symbol> freeGlobals, List<FunctionBody?> functions, Dictionary<FunctionBody, Symbol> selfParameters)
         {
+            SelfParameters = selfParameters;
             References = references;
             Declarations = declarations;
             FreeGlobals = freeGlobals;
@@ -27,6 +28,9 @@ namespace Lluna.Binding
 
         /// <summary>One shared symbol per free global name used in the file.</summary>
         public IReadOnlyDictionary<string, Symbol> FreeGlobals { get; }
+
+        /// <summary>The implicit <c>self</c> parameter of each method body (<c>function a:b()</c>).</summary>
+        public IReadOnlyDictionary<FunctionBody, Symbol> SelfParameters { get; }
 
         /// <summary>Function bodies by index; index 0 is the main chunk (null).</summary>
         public IReadOnlyList<FunctionBody?> Functions { get; }
@@ -55,6 +59,7 @@ namespace Lluna.Binding
         private readonly Dictionary<NameNode, Symbol> _declarations = new Dictionary<NameNode, Symbol>();
         private readonly Dictionary<string, Symbol> _free = new Dictionary<string, Symbol>();
         private readonly List<FunctionBody?> _functions = new List<FunctionBody?>();
+        private readonly Dictionary<FunctionBody, Symbol> _self = new Dictionary<FunctionBody, Symbol>();
         private Func _fs = null!;
 
         private Binder(SourceText source, DiagnosticBag diagnostics)
@@ -158,7 +163,7 @@ namespace Lluna.Binding
         {
             var b = new Binder(tree.Source, diagnostics);
             b.MainFunction(tree.Root);
-            return new BindResult(b._references, b._declarations, b._free, b._functions);
+            return new BindResult(b._references, b._declarations, b._free, b._functions, b._self);
         }
 
         // ------------------------------------------------------------------ functions and blocks
@@ -238,8 +243,11 @@ namespace Lluna.Binding
             _functions.Add(body);
             OpenFunction(index, span);
             if (isMethod)
-                Activate(new Entry("self", new Symbol("self", SymbolKind.Parameter, VarAttrib.Regular, null, index), false,
-                    VarAttrib.Regular));
+            {
+                var self = new Symbol("self", SymbolKind.Parameter, VarAttrib.Regular, null, index);
+                _self[body] = self;
+                Activate(new Entry("self", self, false, VarAttrib.Regular));
+            }
             foreach (Param p in body.Parameters)
             {
                 if (p.IsVararg)
@@ -317,7 +325,7 @@ namespace Lluna.Binding
                     return Use(name, new Reference(e.Symbol!, e.Symbol!.IsReadOnly));
                 }
             }
-            if (collective == -2)
+            if (collective == -2 && text != "_ENV") // _ENV is the chunk's upvalue: never a global name
             {
                 if (report) _diagnostics.Error(1029, name.Span, "Variable '" + text + "' is not declared (a 'global' declaration is in scope).");
                 return null;

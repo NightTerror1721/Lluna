@@ -1,4 +1,4 @@
---!strict
+--!nocheck
 -- Every kind of type syntax that L1 erases. Output keeps each line in place.
 type Cell = { x: integer, z: integer }
 type Handler<T> = fun(event: T): boolean
