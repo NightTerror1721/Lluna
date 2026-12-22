@@ -27,8 +27,8 @@ namespace Lluna.Checking
 
     /// <summary>
     /// Bidirectional type checker for one <c>.lluna</c> file (plan §4.1–§4.5, §4.11, §4.13, §5.4): built-in and
-    /// literal types, unions, functions, tables, aliases, nil safety and flow narrowing. Interfaces, generics and
-    /// distinct types arrive in L3, classes and enums in L4, modules in L5 (their names are <c>any</c> until then).
+    /// literal types, unions, functions, tables, aliases, nil safety and flow narrowing (L2); interfaces, generics and
+    /// distinct types (L3, §4.6, §4.7, §4.10). Classes and enums arrive in L4, modules in L5 (their names are <c>any</c> until then).
     /// </summary>
     public sealed partial class Checker
     {
@@ -37,7 +37,8 @@ namespace Lluna.Checking
         private readonly BindResult _bind;
         private readonly GlobalEnvironment _env;
         private readonly Dictionary<TypeAliasDecl, TypeId> _aliasOf = new Dictionary<TypeAliasDecl, TypeId>();
-        private List<Flow>? _breaks; // states at the 'break's of the innermost loop
+        private List<Flow>? _breaks;
+        private bool _inferResults; // the next function literal infers its results (generic call inference) // states at the 'break's of the innermost loop
         private readonly TypeTable _t;
         private readonly Relations _rel;
         private readonly TypeResolver _resolver;
@@ -212,12 +213,26 @@ namespace Lluna.Checking
                     _aliasOf[a] = alias;
                     if (!TypeResolver.ContainsTypeof(a.Type)) aliases.Add(alias); // 'typeof' aliases resolve at their statement
                 }
-                else if (s is InterfaceDecl || s is ClassDecl || s is EnumDecl)
+                else if (s is InterfaceDecl iface)
                 {
-                    _resolver.Names[name] = _t.Any; // L3/L4
+                    if (!declared.Add(name) || _resolver.IsBuiltin(name))
+                    {
+                        Error(3003, iface.Name.Span, "'" + name + "' is already declared in this scope.");
+                        continue;
+                    }
+                    TypeId alias = _t.NewAlias(name);
+                    _resolver.Names[name] = alias;
+                    _resolver.AddPending(alias, iface, _src);
+                    aliases.Add(alias);
+                }
+                else if (s is ClassDecl || s is EnumDecl)
+                {
+                    _resolver.Names[name] = _t.Any; // L4
                 }
             }
             _resolver.ResolvePending(aliases);
+            _resolver.CheckConstraints();
+            _resolver.DeferConstraints = false;
         }
 
         private TypeId ResolveTypeof(TypeofType t, SourceText source)

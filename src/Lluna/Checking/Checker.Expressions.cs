@@ -91,7 +91,7 @@ namespace Lluna.Checking
                 {
                     TypeId from = Expr(c.Operand);
                     TypeId to = _resolver.Resolve(c.Type);
-                    if (!_rel.IsAssignable(from, to) && !_rel.IsAssignable(to, from))
+                    if (!_rel.IsCastable(from, to))
                         Warning(2302, c.Span, "Cast from '" + Show(from) + "' to '" + Show(to) + "' is never valid at run time.");
                     return to;
                 }

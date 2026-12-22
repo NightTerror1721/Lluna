@@ -365,6 +365,155 @@ end", new[] { 2201 }).SetName("review_path_reset_by_index"),
 local function f(s: S)
   if s.kind == ""a"" and s.target then print(s.target.kind) end
 end", System.Array.Empty<int>()).SetName("review_discriminant_and_path"),
+            new TestCaseData(@"local function map<T, U>(xs: T[], f: fun(x: T): U): U[]
+  local out: U[] = {}
+  for i, x in ipairs(xs) do out[i] = f(x) end
+  return out
+end
+local nums: integer[] = { 1, 2, 3 }
+local strs: string[] = map(nums, function(n) return tostring(n) end)
+local bad: integer[] = map(nums, function(n) return tostring(n) end)
+local function first<T>(xs: T[]): T? return xs[1] end
+local f: integer? = first(nums)
+local g: string? = first(nums)
+local function id<T>(x: T): T return x end
+local s: string = id(""a"")
+local e = id::<integer>(1)
+local e2 = id::<integer>(""x"")", new[] { 2001, 2001, 2002 }).SetName("generic_map_infers_from_literal"),
+            new TestCaseData(@"type Pair<A, B> = [A, B]
+local p: Pair<integer, string> = { 1, ""a"" }
+local q: Pair<integer, string> = { ""a"", 1 }
+type Tree<T> = { value: T, children: Tree<T>[] }
+local t: Tree<integer> = { value = 1, children = { { value = 2, children = {} } } }
+local u: Tree<integer> = { value = 1, children = { { value = ""x"", children = {} } } }
+type Box<T = integer> = { v: T }
+local b: Box = { v = 1 }
+local c: Box<string> = { v = 1 }
+local d: Pair<integer> = { 1, 2 }
+type N<T: number> = { n: T }
+local n: N<string> = { n = ""x"" }", new[] { 2001, 2001, 2001, 2001, 4203, 4201 }).SetName("generic_aliases_defaults_constraints"),
+            new TestCaseData(@"interface Positioned
+  readonly x: integer
+  readonly z: integer
+end
+interface Damageable
+  hp: integer
+  damage(amount: integer): boolean
+end
+interface Unit extends Positioned, Damageable
+  name: string
+end
+local function hit(u: Unit): boolean
+  u.hp = u.hp - 1
+  u.x = 3
+  return u:damage(1)
+end
+local w = { x = 1, z = 2, hp = 10, name = ""w"", damage = function(self, amount: integer): boolean return true end }
+hit(w)
+hit({ x = 1, z = 2, hp = 1, name = ""n"" })
+interface Comparable<T>
+  compare(other: T): integer
+end
+local function max<T: Comparable<T>>(a: T, b: T): T
+  if a:compare(b) > 0 then return a end
+  return b
+end", new[] { 2006, 2301, 2008 }).SetName("interfaces_extends_readonly_methods"),
+            new TestCaseData(@"type UnitId = distinct integer
+type BuildingId = distinct integer
+type Key = distinct opaque string
+local function unit(id: UnitId): () end
+local u: UnitId = 5 as UnitId
+local b: BuildingId = 7 as BuildingId
+unit(u)
+unit(b)
+unit(5)
+local n: integer = u + 1
+local k: Key = ""a"" as Key
+local s: string = k
+local l = #k
+local m: {[Key]: integer} = {}
+m[k] = 1", new[] { 2002, 2002, 2001, 2009 }).SetName("distinct_and_opaque"),
+            new TestCaseData(@"type Cfg = { a: integer, b: string, c?: boolean }
+local p: Partial<Cfg> = { a = 1 }
+local r: Required<Cfg> = { a = 1, b = ""x"" }
+local k: Pick<Cfg, ""a""> = { a = 1 }
+local o: Omit<Cfg, ""a""> = { b = ""x"" }
+local ro: Readonly<Cfg> = { a = 1, b = ""x"" }
+ro.a = 2", new[] { 2008, 2006 }).SetName("utility_generics"),
+            new TestCaseData(@"local function bad<T>(x: T): integer return x end
+local function ok<T: number>(x: T): number return x + 1 end
+local function keys<K, V>(m: {[K]: V}): K[]
+  local out: K[] = {}
+  for k in pairs(m) do out[#out + 1] = k end
+  return out
+end
+local ks: string[] = keys({ a = 1, b = 2 })
+local ks2: string[] = keys({ [1] = true })
+interface Node
+  value: integer
+  next: Node?
+end
+local function len(n: Node?): integer
+  local c = 0
+  while n do c = c + 1; n = n.next end
+  return c
+end
+interface Stack<T>
+  push(v: T): ()
+  pop(): T?
+end
+local function drain<T>(s: Stack<T>): T[]
+  local out: T[] = {}
+  local v = s:pop()
+  while v ~= nil do out[#out + 1] = v; v = s:pop() end
+  return out
+end
+interface Fn
+  (x: integer): string
+  name: string
+end
+local function call(f: Fn): string return f(1) .. f.name end
+local apply: fun<T>(x: T): T = function(x) return x end
+local r: integer = apply(1)", new[] { 2001, 2001 }).SetName("generic_bodies_and_interfaces"),
+            new TestCaseData(@"--!nonstrict
+local function id<T>(x: T): T return x end
+local a = id(1) + 1
+local xs = {}
+table.insert(xs, 1)", System.Array.Empty<int>()).SetName("generic_nonstrict"),
+            new TestCaseData(@"type U = { hp: integer }
+local us: U[] = {}
+table.sort(us, function(a, b) return a.hp < b.hp end)
+table.sort(us, function(a, b) return a.mp < b.mp end)
+local m: {[string]: integer} = {}
+local v: integer? = rawget(m, ""a"")
+local w: string? = rawget(m, ""a"")", new[] { 2005, 2005, 2001 }).SetName("library_generics"),
+            new TestCaseData(@"type A<T> = { v: T, next: A<T[]>? }
+local a: A<integer> = { v = 1, next = { v = { 2 }, next = nil } }
+local b: A<integer> = a
+type L<T> = { head: T, tail: L<T>? }
+local l: L<string> = { head = ""a"", tail = { head = ""b"" } }
+local m: L<integer> = l
+type Id<T> = T
+type Self = Id<Self>", new[] { 2001 }).SetName("recursive_generic_aliases"),
+            new TestCaseData(@"local function id<T>(x: T): T return x end
+local a = id::<integer, string>(1)", new[] { 4203 }).SetName("generic_explicit_arity"),
+            new TestCaseData(@"local function make<T>(): T[] return {} end
+local xs = make()
+local ys = make::<integer>()", new[] { 4202 }).SetName("generic_cannot_infer"),
+            new TestCaseData(@"local function inc<T: number>(x: T): number return x + 1 end
+local a = inc(1)
+local b = inc(""x"")", new[] { 4201 }).SetName("generic_constraint_at_call"),
+            new TestCaseData(@"local function f<T>(x: T): T return 1 end", new[] { 2001 }).SetName("typeparam_is_rigid"),
+            new TestCaseData(@"interface F
+  (x: integer): string
+end
+local f: F = function(x: integer): string return tostring(x) end
+local s: string = f(1)", System.Array.Empty<int>()).SetName("interface_call_signature"),
+            new TestCaseData(@"type Id = distinct integer
+local a = ""x"" as Id", new[] { 2302 }).SetName("distinct_cast_warning"),
+            new TestCaseData(@"type Pred<T> = fun(v: T): boolean
+local p: Pred<integer> = function(v) return v > 1 end
+local q: Pred<string> = function(v) return v > 1 end", new[] { 2009 }).SetName("generic_function_type_alias"),
         };
 
         [TestCaseSource(nameof(Cases))]

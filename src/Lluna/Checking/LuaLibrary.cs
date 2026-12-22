@@ -28,7 +28,7 @@ declare function tonumber(v: any, base?: integer): number?
 declare function type(v: any): ""nil"" | ""number"" | ""string"" | ""boolean"" | ""table"" | ""function"" | ""thread"" | ""userdata""
 declare function print(...: any): ()
 declare function rawequal(a: any, b: any): boolean
-declare function rawget(t: table, k: any): any
+declare function rawget<K, V>(t: {[K]: V}, k: K): V?
 declare function rawset(t: table, k: any, v: any): table
 declare function rawlen(v: table | string): integer
 declare function pcall(f: function, ...: any): (boolean, ...: any)
@@ -62,10 +62,10 @@ declare function string.upper(s: string): string
 declare function table.create(nseq: integer, nrec?: integer): table
 declare function table.concat(t: table, sep?: string, i?: integer, j?: integer): string
 @intrinsic declare function table.insert(t: table, ...: any): ()
-declare function table.move(a1: table, f: integer, e: integer, t: integer, a2?: table): table
+declare function table.move<T>(a1: T[], f: integer, e: integer, t: integer, a2?: T[]): T[]
 declare function table.pack(...: any): { n: integer, [integer]: any }
 @intrinsic declare function table.remove(t: table, pos?: integer): any
-declare function table.sort(t: table, comp?: function): ()
+declare function table.sort<T>(t: T[], comp?: fun(a: T, b: T): boolean): ()
 @intrinsic declare function table.unpack(t: table, i?: integer, j?: integer): (...: any)
 
 declare global math: { readonly pi: float, readonly huge: float, readonly maxinteger: integer, readonly mininteger: integer }
