@@ -1,4 +1,4 @@
-# Lluna diagnostics catalogue (v0.1)
+# Lluna diagnostics catalogue (v0.2)
 
 Stable codes: never renumber or reuse a code; retire it instead. Text is English (Spanish table later, plan Q11).
 Severity: **E** error (no output for strict files), **W** warning, **I** info. `{0}` = argument.
@@ -38,12 +38,21 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN1014 | E | Syntax error near '{0}'. (generic fallback, as Lua) |
 | LN1015 | E | Unknown attribute '{0}' (Lua 5.5 has 'const' and 'close'). |
 | LN1016 | E | Global variables cannot be to-be-closed. |
+| LN1017 | E | 'break' outside a loop. |
+| LN1018 | E | No visible label '{0}' for goto at line {1}. |
+| LN1019 | E | Label '{0}' already defined on line {1}. |
 | LN1020 | E | Type syntax is not allowed in a .lua file. |
 | LN1021 | E | Attribute must come before the type: write 'local {0} <{1}>: T'. |
 | LN1022 | E | Expected a type, found {0}. |
 | LN1023 | E | Declarations ('{0}') are only allowed at the top level of a chunk. |
 | LN1024 | E | 'declare' is only allowed in .d.lluna files and for host-provided names. |
 | LN1025 | E | A .d.lluna file may only contain declarations. |
+| LN1026 | E | 'goto {0}' at line {1} jumps into the scope of local '{2}'. |
+| LN1027 | E | Multiple to-be-closed variables in local list. |
+| LN1028 | E | Attempt to assign to const variable '{0}'. (const/close locals, for-loop control variables, named varargs, `global<const>`) |
+| LN1029 | E | Variable '{0}' is not declared (a 'global' declaration is in scope). |
+
+LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports after parsing (lparser.c). The binder reports them in `.lua` and `.lluna` files alike, so they can never be suppressed (real Lua would reject the output).
 
 ## LN2xxx — types
 | Code | Sev | Message |
@@ -60,10 +69,14 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN2010 | E | Function returns '{0}' but is declared to return '{1}'. |
 | LN2011 | E | Not all code paths return a value. |
 | LN2012 | E | Wrong number of results: expected {0}, got {1}. |
+| LN2013 | E | No overload matches this call: ({0}). |
+| LN2014 | E | Value of type '{0}' cannot be indexed with '{1}'. |
+| LN2015 | E | Value of type '{0}' is not iterable (a for-in loop needs an iterator function). |
+| LN2016 | E | '{0}' takes no 'self': write '{1}.{0}(...)'. |
 | LN2101 | E | Integer literal {0} is not a member of enum '{1}'. |
 | LN2102 | E | String literal "{0}" is not assignable to '{1}'. |
 | LN2103 | E | 'float' value used where 'integer' is required (use math.tointeger or //). |
-| LN2104 | E | 'integer' is not assignable to 'float' (write {0}.0). |
+| LN2104 | E | 'integer' is not assignable to 'float' (write {0}). |
 | LN2201 | E | Value may be nil: '{0}' has type '{1}'. |
 | LN2202 | E | Variable '{0}' is used before being assigned. |
 | LN2203 | W | Non-nil assertion on a value that is never nil. |
@@ -72,6 +85,9 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN2302 | W | Cast from '{0}' to '{1}' is never valid at run time. |
 | LN2303 | E | 'unknown' must be narrowed before use. |
 | LN2304 | E | Type '{0}' is not a valid 'is' target (only classes and declared types). |
+| LN2305 | E | Variable '{0}' needs a type annotation or an initial value (strict mode). |
+
+L2 modes: `--!strict` (default in `.lluna`) reports LN2301, LN2305, LN3001 and nil safety (LN2201). `--!nonstrict` is Luau-like: unannotated locals and results are `any`, untyped parameters optional, `{}` is `table`, nil fits every type, strings allowed in arithmetic. `--!nocheck` and `.lua` files skip checking. `--!strictIndex` makes `a[i]`/`m[k]` reads `T?`. Library functions marked `@intrinsic` (assert, ipairs, pairs, next, select, setmetatable, table.insert/remove/unpack) are typed by the checker until generics (L3).
 
 ## LN3xxx — names and modules
 | Code | Sev | Message |
@@ -84,9 +100,10 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN3006 | E | '{0}' is not exported by module '{1}'. |
 | LN3007 | W | Local '{0}' shadows an outer '{0}'. |
 | LN3008 | W | Unused local '{0}'. |
-| LN3009 | E | Global '{0}' is not declared (Lua 5.5 'global' rules). |
+| LN3009 | — | *Retired before use* (became LN1029: a Lua compile error must not be suppressible). |
 | LN3010 | E | '{0}' is not a member of the expected table type '{1}' (did you mean '{2}'?). |
 | LN3011 | E | Conflicting declarations of '{0}': {1} and {2}. |
+| LN3012 | E | Type alias '{0}' circularly references itself. |
 
 ## LN4xxx — classes, interfaces, enums, generics
 | Code | Sev | Message |
@@ -122,4 +139,5 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN9002 | E | Nesting too deep (limit {0}). |
 | LN9003 | E | Type too complex to check (instantiation depth {0}). |
 | LN9004 | E | '{0}' is not supported yet by this compiler version. |
+| LN9005 | E | Too many local variables (limit is {0}) in function. (Lua MAXVARS; compile-time constants take no slot) |
 | LN9999 | E | Internal compiler error: {0}. Please report it. |

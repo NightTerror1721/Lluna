@@ -1,0 +1,439 @@
+using System.Collections.Generic;
+using System.Linq;
+using Lluna.Diagnostics;
+using Lluna.Text;
+using NUnit.Framework;
+
+namespace Lluna.Tests.Checking
+{
+    /// <summary>L2 checker: each case lists the error and warning codes it must report, in source order.</summary>
+    public sealed class CheckerTests
+    {
+        public static IEnumerable<TestCaseData> Cases() => new[]
+        {
+            new TestCaseData(@"local a: integer = 1
+local b = a + 2
+local f: float = 1.5
+local s = ""x"" .. a
+local t: integer[] = {1, 2, 3}
+local m: {[string]: integer} = { a = 1, b = 2 }
+local c: { x: integer, z: integer } = { x = 1, z = 2 }
+local n = #t + t[1]
+print(b, f, s, n, m.a, c.x)
+", System.Array.Empty<int>()).SetName("ok_basic"),
+            new TestCaseData(@"local function f(x: integer | string | nil): integer
+  if type(x) == ""string"" then
+    return #x
+  elseif x == nil then
+    return 0
+  end
+  return x + 1
+end
+local function g(x: number): integer
+  if math.type(x) == ""integer"" then return x end
+  return math.floor(x)
+end
+print(f(1), g(2))
+", System.Array.Empty<int>()).SetName("narrow_type"),
+            new TestCaseData(@"type Shape = { kind: ""circle"", r: number } | { kind: ""rect"", w: number, h: number }
+local function area(s: Shape): number
+  if s.kind == ""circle"" then
+    return 3.14 * s.r * s.r
+  end
+  return s.w * s.h
+end
+print(area({ kind = ""circle"", r = 2 }))
+", System.Array.Empty<int>()).SetName("discriminated"),
+            new TestCaseData(@"local M = {}
+function M.greet(name: string): string
+  return ""hi "" .. name .. M.suffix()
+end
+function M.suffix(): string return ""!"" end
+M.count = 0
+M.count = M.count + 1
+return M
+", System.Array.Empty<int>()).SetName("module"),
+            new TestCaseData(@"type Tree = { value: integer, children: Tree[] }
+local t: Tree = { value = 1, children = { { value = 2, children = {} } } }
+local function sum(n: Tree): integer
+  local s = n.value
+  for _, c in ipairs(n.children) do s = s + sum(c) end
+  return s
+end
+print(sum(t))
+", System.Array.Empty<int>()).SetName("recursive_alias"),
+            new TestCaseData(@"local function f(x: string?): string
+  assert(x, ""need x"")
+  return x
+end
+local function g(x: integer?): integer
+  local y = assert(x)
+  return y
+end
+", System.Array.Empty<int>()).SetName("assert_narrow"),
+            new TestCaseData(@"local function f(u: { hp: integer }?): integer
+  local hp = u and u.hp or 0
+  return hp
+end
+local t: integer = nil or 5
+", System.Array.Empty<int>()).SetName("and_or"),
+            new TestCaseData(@"local function f(x: integer?): integer
+  if not x then error(""no"") end
+  return x
+end
+", System.Array.Empty<int>()).SetName("error_never"),
+            new TestCaseData(@"--!nonstrict
+local function f(x) return x + 1 end
+print(undefinedThing)
+local u: string? = nil
+print(u:upper())
+", System.Array.Empty<int>()).SetName("nonstrict"),
+            new TestCaseData(@"--!strict
+type Cell = { x: integer, z: integer }
+type Unit = { id: integer, kind: ""brave"" | ""warrior"" | ""shaman"", hp: integer, cell: Cell, target: Unit? }
+type Squad = { name: string, units: Unit[], leader: Unit? }
+
+local M = {}
+
+local squads: {[string]: Squad} = {}
+local nextId = 1
+
+function M.newUnit(kind: ""brave"" | ""warrior"" | ""shaman"", x: integer, z: integer): Unit
+  local u: Unit = { id = nextId, kind = kind, hp = 100, cell = { x = x, z = z } }
+  nextId = nextId + 1
+  return u
+end
+
+function M.squad(name: string): Squad
+  local s = squads[name]
+  if s == nil then
+    s = { name = name, units = {} }
+    squads[name] = s
+  end
+  return s
+end
+
+function M.add(name: string, u: Unit)
+  local s = M.squad(name)
+  table.insert(s.units, u)
+  if not s.leader or u.kind == ""shaman"" then
+    s.leader = u
+  end
+end
+
+local function distance(a: Cell, b: Cell): integer
+  local dx, dz = a.x - b.x, a.z - b.z
+  return math.abs(dx) + math.abs(dz)
+end
+
+function M.closest(s: Squad, to: Cell): Unit?
+  local best: Unit? = nil
+  local bestD = math.maxinteger
+  for _, u in ipairs(s.units) do
+    local d = distance(u.cell, to)
+    if d < bestD then
+      best, bestD = u, d
+    end
+  end
+  return best
+end
+
+function M.report(s: Squad): string
+  local parts: string[] = {}
+  for i, u in ipairs(s.units) do
+    parts[#parts + 1] = string.format(""%d:%s(%d)"", i, u.kind, u.hp)
+  end
+  local leader = s.leader
+  local head = leader and (""leader "" .. leader.id) or ""no leader""
+  return head .. "" "" .. table.concat(parts, "","")
+end
+
+function M.damage(u: Unit, amount: integer): boolean
+  u.hp = math.max(0, u.hp - amount)
+  if u.target then
+    u.target.hp = u.target.hp - 1
+  end
+  return u.hp == 0
+end
+
+local counts: {[string]: integer} = {}
+for _, s in pairs(squads) do
+  for _, u in ipairs(s.units) do
+    counts[u.kind] = (counts[u.kind] or 0) + 1
+  end
+end
+
+local function onTick(tick: integer, ...: any)
+  if tick % 10 ~= 0 then return end
+  local s = squads[""main""]
+  if not s then return end
+  local u = M.closest(s, { x = 0, z = 0 })
+  if u then print(u.id, M.report(s)) end
+end
+
+M.onTick = onTick
+return M
+", System.Array.Empty<int>()).SetName("game"),
+            new TestCaseData(@"type U = { hp: integer, target: U? }
+local function f(u: U)
+  if u.target then u.target.hp = u.target.hp - 1 end
+  if u.target ~= nil then u.target = nil end
+end", System.Array.Empty<int>()).SetName("path_narrowing"),
+            new TestCaseData(@"type U = { hp: integer, target: U? }
+local function f(u: U, v: U)
+  if u.target then
+    u = v
+    print(u.target.hp)
+  end
+end", new[] { 2201 }).SetName("path_reset"),
+            new TestCaseData(@"local M = {}
+function M.a(): integer return M.b() end
+function M.b(): integer return 1 end
+return M", System.Array.Empty<int>()).SetName("expando_reads_later_fields"),
+            new TestCaseData(@"local M = { n = 1 }
+M.n = ""x""", new[] { 2001 }).SetName("expando_wrong_type"),
+            new TestCaseData(@"local s = ""abc""
+local n: integer = s:len()
+local u: string = s:upper():lower()
+local bad: integer = s:upper()", new[] { 2001 }).SetName("string_methods"),
+            new TestCaseData(@"local a: integer = math.abs(-3)
+local b: float = math.abs(1.5)
+local c = math.abs(""x"")", new[] { 2013 }).SetName("overloads"),
+            new TestCaseData(@"local xs: string[] = {}
+for i, v in ipairs(xs) do local n: string = i end", new[] { 2001 }).SetName("ipairs_types"),
+            new TestCaseData(@"local t = { a = 1, b = 2 }
+for k, v in pairs(t) do local s: string = k; local n: integer = v end", System.Array.Empty<int>()).SetName("pairs_shape"),
+            new TestCaseData(@"local xs: integer[] = {}
+table.insert(xs, 1)
+table.insert(xs, ""a"")
+local last: integer? = table.remove(xs)", new[] { 2001 }).SetName("table_insert"),
+            new TestCaseData(@"print(nope)", new[] { 3001 }).SetName("unknown_name"),
+            new TestCaseData(@"local x: Nope = 1", new[] { 3002 }).SetName("unknown_type"),
+            new TestCaseData(@"local function f(x: unknown): integer
+  if type(x) == ""number"" then return math.floor(x) end
+  return x.y
+end", new[] { 2303 }).SetName("unknown_must_narrow"),
+            new TestCaseData(@"local a: integer = 7 // 2
+local b: float = 7 / 2
+local c: integer = 7 / 2", new[] { 2103 }).SetName("integer_division"),
+            new TestCaseData(@"local a: integer = 1 << 4 | 2
+local s: string = ""n="" .. 1
+local bad = {} .. ""x""", new[] { 2009 }).SetName("bitwise_and_concat"),
+            new TestCaseData(@"local n = 1
+n()", new[] { 2004 }).SetName("not_callable"),
+            new TestCaseData(@"local t = { f = function(): integer return 1 end }
+t:f()", new[] { 2016 }).SetName("method_without_self"),
+            new TestCaseData(@"local a: integer = (""x"" as any)", System.Array.Empty<int>()).SetName("cast"),
+            new TestCaseData(@"local m: {[string]: integer} = {}
+local v: integer = m.a!
+local w = (1)!", new[] { 2203 }).SetName("non_nil_assert"),
+            new TestCaseData(@"local m: {[string]: integer} = {}
+local v: integer = m[""a""]", new[] { 2001 }).SetName("map_index_is_optional"),
+            new TestCaseData(@"local x: integer | string = 1
+x = ""a""
+x = true", new[] { 2001 }).SetName("union_assign"),
+            new TestCaseData(@"local mode: ""attack"" | ""defend"" = ""attack""
+mode = ""flee""", new[] { 2001 }).SetName("literal_union"),
+            new TestCaseData(@"local k <const> = ""attack""
+local m: ""attack"" | ""defend"" = k
+local j = ""attack""
+local n: ""attack"" | ""defend"" = j", new[] { 2001 }).SetName("const_keeps_literal"),
+            new TestCaseData(@"local function f(...: integer): integer
+  local a, b = ...
+  return a + b + select(""#"", ...)
+end", System.Array.Empty<int>()).SetName("vararg_types"),
+            new TestCaseData(@"local xs: (integer?)[] = {}
+for _, x in ipairs(xs) do
+  if not x then goto continue end
+  print(x + 1)
+  ::continue::
+end", System.Array.Empty<int>()).SetName("goto_continue_narrowing"),
+            new TestCaseData(@"local x: integer? = 1
+while x do
+  x = nil
+end", System.Array.Empty<int>()).SetName("while_narrowing_reset"),
+            new TestCaseData(@"local n = 0
+repeat n = n + 1 until n > 3", System.Array.Empty<int>()).SetName("repeat_until"),
+            new TestCaseData(@"for i = 0.5, 2 do local q: float = i end", System.Array.Empty<int>()).SetName("numeric_for_float"),
+            new TestCaseData(@"type F = fun(a: integer, b: integer): boolean
+local f: F = function(a, b) return a < b end
+local g: F = function(a, b) return a .. b end", new[] { 2001 }).SetName("function_type_contextual"),
+            new TestCaseData(@"local defaults = { hp = 100, name = ""x"" }
+local copy: typeof defaults = { hp = 1, name = ""y"" }
+local bad: typeof defaults = { hp = ""no"", name = ""y"" }", new[] { 2001 }).SetName("typeof"),
+            new TestCaseData(@"type C = { x: integer, z: integer }
+local k: keyof C = ""x""
+local bad: keyof C = ""y""", new[] { 2001 }).SetName("keyof"),
+            new TestCaseData(@"type C = { x: integer, z: integer }
+local v: C[""x""] = 1
+local bad: C[""x""] = ""a""", new[] { 2001 }).SetName("indexed_access"),
+            new TestCaseData(@"type A = { id: integer }
+local xs: { id: integer, hp: integer }[] = {}
+local ro: readonly A[] = xs
+local rw: A[] = xs", new[] { 2001 }).SetName("readonly_covariance"),
+            new TestCaseData(@"local f: fun(x: integer): () = function(x: number) end
+local g: fun(x: number): () = function(x: integer) end", new[] { 2001 }).SetName("function_variance"),
+            new TestCaseData(@"--!nocheck
+local x: integer = ""not checked""", System.Array.Empty<int>()).SetName("nocheck"),
+            new TestCaseData(@"--@lluna-ignore LN2001
+local x: integer = ""silenced""", System.Array.Empty<int>()).SetName("ignore"),            new TestCaseData(@"type T = T?
+local x: T | string = nil", new[] { 3012 }).SetName("review_self_alias_union"),
+            new TestCaseData(@"type A = B | nil
+type B = A | string
+local x: A = ""s""", new[] { 3012 }).SetName("review_mutual_alias_union"),
+            new TestCaseData(@"type Shape = { kind: ""circle"", r: number } | { kind: ""rect"", w: number, h: number }
+local s: Shape = { kind = ""rect"", w = 1, h = 2 }", System.Array.Empty<int>()).SetName("review_union_table_target"),
+            new TestCaseData(@"type U = { hp: integer, target: U? }
+local function f(u: U) if u.target ~= nil then u.target.hp = 1 end end", System.Array.Empty<int>()).SetName("review_path_not_nil"),
+            new TestCaseData(@"type U = { hp: integer, target?: U }
+local function f(u: U, x: U) if u.target == nil then u.target = x end end", System.Array.Empty<int>()).SetName("review_optional_discriminant"),
+            new TestCaseData(@"type U = { speed: float }
+local function f(u: U) if u.speed == 0 then u.speed = 1.5 end end
+local function g(v: float) if v == 0 then v = 1.5 end return v end", System.Array.Empty<int>()).SetName("review_int_literal_vs_float"),
+            new TestCaseData(@"local function f(): integer
+  while true do break end
+end
+local y: integer
+while true do y = 1; break end
+print(y)
+local x: integer? = nil
+while not x do break end
+local z: integer = x", new[] { 2011, 2001 }).SetName("review_while_break"),
+            new TestCaseData(@"local function read(): string? return nil end
+local line: string?
+repeat line = read() until line
+local s: string = line
+local function g(): integer
+  repeat return 1 until false
+end", System.Array.Empty<int>()).SetName("review_repeat_until"),
+            new TestCaseData(@"local s = ""abc""
+local n = s:byte(1) + 1
+local function f(): integer return s:byte(1) end", System.Array.Empty<int>()).SetName("review_tail_single_value"),
+            new TestCaseData(@"type A = B | integer
+type B = string?
+local function f(a: A) print(a + 1) end
+local r: readonly Cell = { x = 1 }
+r.x = 2
+type Cell = { x: integer }
+local k: keyof Cell = ""y""
+local v: Cell[""x""] = 1", new[] { 2009, 2006, 2001 }).SetName("review_forward_alias"),
+            new TestCaseData(@"local M = {}
+function M.f(x) return x end
+return M", new[] { 2301 }).SetName("review_expando_function_strict"),
+            new TestCaseData(@"local M = { current = nil }
+M.current = 5", System.Array.Empty<int>()).SetName("review_nil_field_is_unknown"),
+            new TestCaseData(@"local defaults = { hp = 1 }
+type D = typeof defaults
+local d: D = { hp = ""no"" }", new[] { 2001 }).SetName("review_typeof_alias"),
+            new TestCaseData(@"type A = { f: fun(self: A): integer, k: ""a"" } | { f: fun(self: any): string, k: ""b"" }
+local function g(x: A): integer | string return x:f() end
+local function h(x: A): integer return x:f() end", new[] { 2001 }).SetName("review_union_of_functions"),
+            new TestCaseData(@"type A = { a: integer }
+type B = { b: integer }
+local function f(x: A & B) local y: { a: integer, b: integer } = x end
+local z: A & B = { a = 1, b = 2 }", System.Array.Empty<int>()).SetName("review_intersection_shapes"),
+            new TestCaseData(@"local x = 0x1p99999999999", System.Array.Empty<int>()).SetName("review_huge_hex_exponent"),
+            new TestCaseData(@"local xs: integer[] = { [1] = ""a"" }", new[] { 2001 }).SetName("review_keyed_array_value"),
+            new TestCaseData(@"local t: { n: integer, [string]: integer } = { n = 1 }
+t.k = nil
+t[""k""] = nil", System.Array.Empty<int>()).SetName("review_index_signature_delete"),
+            new TestCaseData(@"local count = 3
+local f: float = count", new[] { 2104 }).SetName("review_integer_to_float_hint"),
+            new TestCaseData(@"type X = integer
+type X = string", new[] { 3003 }).SetName("review_duplicate_alias"),
+            new TestCaseData(@"local a: any = 1
+for i = a, 10 do local q: integer = i end", new[] { 2103 }).SetName("review_for_any_start"),
+            new TestCaseData(@"local Class = {}
+Class.__index = Class
+function Class.new()
+  local self = setmetatable({}, Class)
+  self.x = 1
+  self:hello()
+  return self
+end
+function Class:hello(): () print(""hi"") end
+return Class", System.Array.Empty<int>()).SetName("review_class_idiom"),
+            new TestCaseData(@"type U = { hp: integer, target: U? }
+local function f(u: U)
+  if u.target then
+    u[""target""] = nil
+    print(u.target.hp)
+  end
+end", new[] { 2201 }).SetName("review_path_reset_by_index"),
+            new TestCaseData(@"local function f(u: userdata) u.x = 1; print(u.y) end", System.Array.Empty<int>()).SetName("review_userdata_write"),
+            new TestCaseData(@"type S = { kind: ""a"", target: S? } | { kind: ""b"" }
+local function f(s: S)
+  if s.kind == ""a"" and s.target then print(s.target.kind) end
+end", System.Array.Empty<int>()).SetName("review_discriminant_and_path"),
+        };
+
+        [TestCaseSource(nameof(Cases))]
+        public void Reports(string source, int[] expected)
+        {
+            CompileResult r = new LlunaCompiler().Compile(SourceText.FromString("t.lluna", source), SourceKind.Lluna);
+            int[] codes = r.Diagnostics.Items.Where(d => d.Severity != Severity.Info).Select(d => d.Code).ToArray();
+            Assert.That(codes, Is.EqualTo(expected), string.Join("\n", r.Diagnostics.Items.Select(d => d.ToString())));
+            Assert.That(r.Output == null, Is.EqualTo(r.Diagnostics.HasErrors));
+        }
+
+        [Test]
+        public void InfersLocalTypes()
+        {
+            CompileResult r = new LlunaCompiler().Compile(SourceText.FromString("t.lluna",
+                "local a = 1\nlocal b = 1.5\nlocal c = 'x'\nlocal d <const> = 'k'\nlocal e = { 1, 2 }\nlocal f = { x = 1, y = 'a' }\n" +
+                "local function g(n: integer) return n * 2, 'ok' end\nlocal h = a / 2\n"), SourceKind.Lluna);
+            var types = r.Check!.Symbols.ToDictionary(p => p.Key.Name, p => r.Check.Table.Display(p.Value));
+            Assert.That(types["a"], Is.EqualTo("integer"));
+            Assert.That(types["b"], Is.EqualTo("float"));
+            Assert.That(types["c"], Is.EqualTo("string"));
+            Assert.That(types["d"], Is.EqualTo("\"k\""));
+            Assert.That(types["e"], Is.EqualTo("integer[]"));
+            Assert.That(types["f"], Is.EqualTo("{ x: integer, y: string }"));
+            Assert.That(types["g"], Is.EqualTo("fun(n: integer): (integer, string)"));
+            Assert.That(types["h"], Is.EqualTo("float"));
+        }
+
+        [Test]
+        public void HostDeclarations()
+        {
+            var api = SourceText.FromString("pop.d.lluna",
+                "declare type UnitId = integer\ndeclare global pop: { version: string }\ndeclare function pop.unit(id: UnitId): { hp: integer }?\n");
+            var compiler = new LlunaCompiler(new[] { api });
+            CompileResult ok = compiler.Compile(SourceText.FromString("a.lluna",
+                "local id: UnitId = 3\nlocal u = pop.unit(id)\nif u then print(u.hp, pop.version) end"), SourceKind.Lluna);
+            Assert.That(ok.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+            CompileResult bad = compiler.Compile(SourceText.FromString("b.lluna", "print(pop.unit('x').hp)"), SourceKind.Lluna);
+            Assert.That(bad.Diagnostics.Items.Select(d => d.Code), Is.EqualTo(new[] { 2002, 2201 }));
+            Assert.That(compiler.DeclarationDiagnostics.Count, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void OverloadsAreTriedInDeclarationOrder()
+        {
+            var api = SourceText.FromString("o.d.lluna", "declare type Big = { n: integer }\ndeclare function f(x: number): string\ndeclare function f(x: integer): integer\n" +
+                "declare function g(x: integer): integer\ndeclare function g(x: number): string\n");
+            CompileResult r = new LlunaCompiler(new[] { api }).Compile(SourceText.FromString("a.lluna",
+                "local a: string = f(1)\nlocal b: integer = g(1)"), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+        }
+
+        [Test]
+        public void NestedOverloadedCallsStayLinear()
+        {
+            string e = "1";
+            for (int i = 0; i < 40; i++) e = "math.max(" + e + ", " + i + ")";
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            CompileResult r = new LlunaCompiler().Compile(SourceText.FromString("t.lluna", "local m: integer = " + e), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+            Assert.That(sw.ElapsedMilliseconds, Is.LessThan(2000));
+        }
+
+        [Test]
+        public void PlainLuaIsNeverTypeChecked()
+        {
+            CompileResult r = new LlunaCompiler().Compile(SourceText.FromString("t.lua", "local x = 1 + {}"), SourceKind.Lua);
+            Assert.That(r.Check, Is.Null);
+            Assert.That(r.Diagnostics.Count, Is.EqualTo(0));
+        }
+    }
+}

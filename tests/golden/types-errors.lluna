@@ -1,0 +1,98 @@
+--!strict
+-- L2 checker errors: each block is independent (do ... end keeps names apart).
+-- err_assign
+do
+  local a: integer = "x"
+  local f: float = 1
+  local i: integer = 1.5
+  local c: { x: integer, z: integer } = { x = 1 }
+  local d: { x: integer } = { x = 1, y = 2 }
+end
+-- calls
+do
+  local function add(a: integer, b: integer): integer return a + b end
+  add(1)
+  add(1, 2, 3)
+  add("a", 2)
+  local r: string = add(1, 2)
+  local x = string.format("%d", 1)
+  local y: integer = ("abc"):len()
+  local z = math.max(1, 2)
+  local w: integer = math.max(1, 2.5)
+end
+-- nil_safety
+do
+  local function find(id: integer): string?
+    if id > 0 then return "u" end
+    return nil
+  end
+  local u = find(1)
+  print(u:upper())
+  if u then print(u:upper()) end
+  if not u then return end
+  print(u:upper())
+end
+-- returns
+do
+  local function f(x: integer): integer
+    if x > 0 then return 1 end
+  end
+  local function g(): (integer, string)
+    return 1
+  end
+  local function h(): integer
+    return "x"
+  end
+  local function k() return 1, "a" end
+  local a: integer, b: string = k()
+end
+-- readonly
+do
+  local p: { readonly x: integer } = { x = 1 }
+  p.x = 2
+  local r: readonly integer[] = {1}
+  r[1] = 2
+end
+-- tuple
+do
+  local p: [integer, string] = { 1, "a" }
+  local a: integer = p[1]
+  local b: string = p[2]
+  local q: [integer, string] = { 1 }
+end
+-- strict_params
+do
+  local function f(x) return x end
+  local g = function(a, b) return a end
+  table.sort({3, 1}, function(a, b) return a < b end)
+end
+-- unassigned
+do
+  local x: integer
+  print(x)
+  local y: integer
+  if true then y = 1 else y = 2 end
+  print(y)
+end
+-- globals
+do
+  local score: integer = 0
+  score = score + 1
+  score = "x"
+  local pop
+end
+-- loops
+do
+  local xs: string[] = { "a", "b" }
+  for i, v in ipairs(xs) do
+    local n: integer = i
+    local s: string = v
+  end
+  local m: {[string]: integer} = {}
+  for k, v in pairs(m) do
+    local s: string = k
+    local n: integer = v
+  end
+  for i = 1, 10 do local q: integer = i end
+  for i = 1.0, 10 do local q: integer = i end
+end

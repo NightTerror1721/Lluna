@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | **Approved** (Marc, 2026-12-21) — L0 done (PR #2), L1 in progress |
-| Revision | 3 |
-| Last updated | 2026-12-21 |
+| Status | **Approved** (Marc, 2026-12-21) — L0 done (PR #2), L1 done (PR #3, v0.1.0), L2 in review (PR #4) |
+| Revision | 4 |
+| Last updated | 2026-12-22 |
 | Repository | **github.com/NightTerror1721/Lluna** (own repo, Marc 2026-12-21); consumed by Populous: New Beginning as a Unity package (UPM, git URL pinned to a tag) |
 | Game roadmap | Before F15.15 (bindings generator emits Lluna declarations) and F19.3 (mods) |
 | Depends on | Lua 5.5 runtime (PR #379). Soft: F15.13–F15.17 (host, loader, `require`) |
@@ -13,6 +13,7 @@
 ## Revision log
 | Rev | Date | Change |
 | --- | --- | --- |
+| 4 | 2026-12-22 | **L1 merged** (PR #3), tagged v0.1.0. L2 in PR #4 (v0.2.0): binder follows lparser.c 5.5.1 (differential fuzz vs real Lua: 0 mismatches), new codes LN1017–1019, LN1026–1029, LN9005, LN2013–2016, LN2305. Type aliases resolve on demand (forward references; LN3012 for an alias that is its own union member); aliases using `typeof` resolve at their statement; a table field first set to `nil` is `unknown`; `setmetatable({}, C)` with `C.__index = C` gets C's fields; loops join their `break` states. Nonstrict is Luau-like (nil fits all, `{}` is `table`, unannotated = `any`); `@intrinsic` library functions typed by the checker until generics; field-path narrowing (`if u.target then u.target.hp`); expando module locals (`local M = {}` + `function M.f`). Declarations read once per compiler, shared through a frozen type table. §5.8 probe (cloud, Lua test suite, nonstrict): parse 0.8–1 ms, full compile 6–9 ms per 1,000 lines — check-time tuning left for L7. |
 | 3 | 2026-12-21 | **L0 merged** (PR #2: repo, package, CI, Grammar.md, Diagnostics.md; review fixes R10, R11, `!` on prefixexp, `declare` lookahead). For L1: `global` is a contextual name, not a reserved word (stock Lua 5.5 defines `LUA_COMPAT_GLOBAL`); erasure = source with type-syntax spans blanked (byte-identical for plain Lua); new code LN9004 for constructs a version does not lower yet. |
 | 2 | 2026-12-21 | **Approved by Marc**: Q1–Q12 take the recommended option. From the grammar work of L0 (`docs/Grammar.md`): the variable attribute goes **before** the type (`local x <const>: integer`, because `T <const>` would read as generic arguments); Lua 5.5 named varargs typed as `...args: T`; precedence of `as`/`is` fixed; diagnostics catalogue in `docs/Diagnostics.md`. |
 | 1.1 | 2026-12-21 | Lluna lives in its own repository and reaches the game as a Unity package (Marc's choice). §5.1 rewritten (repo layout, package, versioning; MIT licence); game-specific parts (API declarations, game lints, loader adapter) stay in the game repo. |

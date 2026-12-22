@@ -1,0 +1,389 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using Lluna.Binding;
+using Lluna.Diagnostics;
+using Lluna.Syntax;
+using Lluna.Text;
+using Lluna.Types;
+
+namespace Lluna.Checking
+{
+    /// <summary>Types the checker found (for tests and tools).</summary>
+    public sealed class CheckResult
+    {
+        internal CheckResult(TypeTable table, Dictionary<Symbol, TypeId> symbols)
+        {
+            Table = table;
+            Symbols = symbols;
+        }
+
+        public TypeTable Table { get; }
+
+        /// <summary>Declared or inferred type of every local, parameter and declared global.</summary>
+        public IReadOnlyDictionary<Symbol, TypeId> Symbols { get; }
+    }
+
+    /// <summary>
+    /// Bidirectional type checker for one <c>.lluna</c> file (plan §4.1–§4.5, §4.11, §4.13, §5.4): built-in and
+    /// literal types, unions, functions, tables, aliases, nil safety and flow narrowing. Interfaces, generics and
+    /// distinct types arrive in L3, classes and enums in L4, modules in L5 (their names are <c>any</c> until then).
+    /// </summary>
+    public sealed partial class Checker
+    {
+        private readonly SyntaxTree _tree;
+        private readonly SourceText _src;
+        private readonly BindResult _bind;
+        private readonly GlobalEnvironment _env;
+        private readonly Dictionary<TypeAliasDecl, TypeId> _aliasOf = new Dictionary<TypeAliasDecl, TypeId>();
+        private List<Flow>? _breaks; // states at the 'break's of the innermost loop
+        private readonly TypeTable _t;
+        private readonly Relations _rel;
+        private readonly TypeResolver _resolver;
+        private readonly bool _strict;
+        private readonly bool _strictIndex;
+        private readonly Dictionary<Symbol, TypeId> _types = new Dictionary<Symbol, TypeId>();
+        private readonly HashSet<Symbol> _reassigned = new HashSet<Symbol>();
+        private readonly HashSet<Symbol> _expando = new HashSet<Symbol>();
+        private readonly Dictionary<(Symbol, string), Symbol> _paths = new Dictionary<(Symbol, string), Symbol>();
+        private readonly Dictionary<Symbol, Symbol> _pathRoots = new Dictionary<Symbol, Symbol>();
+        private readonly HashSet<string> _reportedUnknown = new HashSet<string>(StringComparer.Ordinal);
+        private readonly TypeId _unassigned;
+        private DiagnosticBag _bag;
+
+        private DiagnosticBag _diagnostics
+        {
+            get => _bag;
+            set
+            {
+                _bag = value;
+                if (_resolver != null) _resolver.Diagnostics = value; // speculation captures type errors too
+            }
+        }
+        private Flow _flow = new Flow();
+        private FuncCtx _fn;
+        private (Block Block, int Index) _position;
+
+        private sealed class FuncCtx
+        {
+            public FuncCtx(FuncCtx? outer, TypePack? declared, TypeId vararg)
+            {
+                Outer = outer;
+                Declared = declared;
+                Vararg = vararg;
+            }
+
+            public readonly FuncCtx? Outer;
+
+            /// <summary>Annotated (or contextual) results; null = infer from the returns.</summary>
+            public readonly TypePack? Declared;
+
+            public readonly TypeId Vararg;
+            public readonly List<TypePack> Returns = new List<TypePack>();
+        }
+
+        private Checker(SyntaxTree tree, BindResult bind, GlobalEnvironment env, Strictness strictness, bool strictIndex,
+            DiagnosticBag diagnostics)
+        {
+            _tree = tree;
+            _src = tree.Source;
+            _bind = bind;
+            _env = env;
+            _t = env.Table;
+            _rel = new Relations(_t) { BivariantParameters = strictness != Strictness.Strict, NilAssignable = strictness != Strictness.Strict,
+                OptionalTails = strictIndex };
+            _resolver = new TypeResolver(_t, diagnostics) { Source = _src, Typeof = ResolveTypeof };
+            foreach (var pair in env.Types) _resolver.Names[pair.Key] = pair.Value;
+            _strict = strictness == Strictness.Strict;
+            _strictIndex = strictIndex;
+            _bag = diagnostics;
+            _unassigned = _t.NewAlias("<unassigned>");
+            _fn = new FuncCtx(null, null, _t.Any);
+        }
+
+        public static CheckResult Check(SyntaxTree tree, BindResult bind, GlobalEnvironment env, Strictness strictness,
+            bool strictIndex, DiagnosticBag diagnostics)
+        {
+            var c = new Checker(tree, bind, env, strictness, strictIndex, diagnostics);
+            c.Run();
+            return new CheckResult(c._t, c._types);
+        }
+
+        private void Run()
+        {
+            DeclareTypes(_tree.Root.Body);
+            CollectAssigned(_tree.Root.Body, _reassigned);
+            Block(_tree.Root.Body);
+        }
+
+        // ------------------------------------------------------------------ reporting
+
+        private void Error(int code, TextSpan span, string message) => _diagnostics.Error(code, span, message);
+
+        private void Warning(int code, TextSpan span, string message) => _diagnostics.Report(code, Severity.Warning, span, message);
+
+        private string Show(TypeId t) => _t.Display(t);
+
+        private string Text(NameNode n) => _src.ToString(n.Span);
+
+        /// <summary>Runs <paramref name="action"/> with diagnostics captured; returns how many errors it would report.</summary>
+        private int Speculate(Action action)
+        {
+            DiagnosticBag saved = _diagnostics;
+            Flow flow = _flow.Clone();
+            var scratch = new DiagnosticBag();
+            _diagnostics = scratch;
+            try
+            {
+                action();
+            }
+            finally
+            {
+                _diagnostics = saved;
+                _flow = flow;
+            }
+            int errors = 0;
+            foreach (Diagnostic d in scratch.Items)
+                if (d.Severity == Severity.Error) errors++;
+            return errors;
+        }
+
+        private static bool IsDecimalDigits(string text)
+        {
+            if (text.Length == 0) return false;
+            foreach (char c in text) if (c < '0' || c > '9') return false;
+            return true;
+        }
+
+        /// <summary>Reports that <paramref name="source"/> does not fit <paramref name="target"/> (LN2001 or a more precise code).</summary>
+        private void NotAssignable(TypeId source, TypeId target, TextSpan span, string? prefix = null)
+        {
+            TypeKind sk = _t.Info(source).Kind, tk = _t.Info(target).Kind;
+            if ((sk == TypeKind.Integer || sk == TypeKind.IntLiteral) && tk == TypeKind.Float)
+            {
+                string text = _src.ToString(span);
+                string fix = sk == TypeKind.IntLiteral && IsDecimalDigits(text) ? text + ".0" : "(" + text + ") + 0.0";
+                Error(2104, span, "'integer' is not assignable to 'float' (write " + fix + ").");
+                return;
+            }
+            if ((sk == TypeKind.Float || sk == TypeKind.FloatLiteral || sk == TypeKind.Number) && tk == TypeKind.Integer)
+            {
+                Error(2103, span, "'" + Show(source) + "' value used where 'integer' is required (use math.tointeger or //).");
+                return;
+            }
+            if (prefix != null)
+                Error(2002, span, prefix + "type '" + Show(source) + "' is not assignable to parameter of type '" + Show(target) + "'.");
+            else
+                Error(2001, span, "Type '" + Show(source) + "' is not assignable to type '" + Show(target) + "'.");
+        }
+
+        private void CheckAssignable(TypeId source, TypeId target, TextSpan span)
+        {
+            if (!_rel.IsAssignable(source, target)) NotAssignable(source, target, span);
+        }
+
+        // ------------------------------------------------------------------ type declarations of the file
+
+        private void DeclareTypes(Block root)
+        {
+            var aliases = new List<TypeId>();
+            var declared = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Stat s in root.Statements)
+            {
+                if (!(s is DeclStat d)) continue;
+                string name = Text(d.Name);
+                if (s is TypeAliasDecl a)
+                {
+                    if (_resolver.IsBuiltin(name))
+                    {
+                        Error(3003, a.Name.Span, "'" + name + "' is already declared in this scope.");
+                        continue;
+                    }
+                    if (declared.Contains(name))
+                    {
+                        Error(3003, a.Name.Span, "'" + name + "' is already declared in this scope.");
+                        continue;
+                    }
+                    declared.Add(name);
+                    TypeId alias = _t.NewAlias(name);
+                    _resolver.Names[name] = alias;
+                    _resolver.AddPending(alias, a, _src);
+                    _aliasOf[a] = alias;
+                    if (!TypeResolver.ContainsTypeof(a.Type)) aliases.Add(alias); // 'typeof' aliases resolve at their statement
+                }
+                else if (s is InterfaceDecl || s is ClassDecl || s is EnumDecl)
+                {
+                    _resolver.Names[name] = _t.Any; // L3/L4
+                }
+            }
+            _resolver.ResolvePending(aliases);
+        }
+
+        private TypeId ResolveTypeof(TypeofType t, SourceText source)
+        {
+            TypeId type;
+            if (!_bind.References.TryGetValue(t.Path[0], out Reference r)) return _t.Error;
+            if (r.Symbol.Kind == SymbolKind.FreeGlobal)
+                type = GlobalType(t.Path[0], report: true);
+            else if (_types.ContainsKey(r.Symbol))
+                type = DeclaredType(r.Symbol);
+            else
+            {
+                Error(2202, t.Path[0].Span, "Variable '" + r.Symbol.Name + "' is used before being assigned.");
+                return _t.Error;
+            }
+            for (int i = 1; i < t.Path.Count; i++)
+                type = Member(type, Text(t.Path[i]), t.Path[i].Span);
+            return type;
+        }
+
+        // ------------------------------------------------------------------ symbols
+
+        private TypeId DeclaredType(Symbol s)
+        {
+            if (_types.TryGetValue(s, out TypeId t)) return t;
+            if (s.Kind == SymbolKind.FreeGlobal)
+                return _env.Globals.TryGetValue(s.Name, out TypeId g) ? g : _t.Any;
+            return _t.Any;
+        }
+
+        private TypeId Current(Symbol s, TextSpan use)
+        {
+            if (_flow.TryGet(s, out TypeId narrowed))
+            {
+                if (narrowed != _unassigned) return narrowed;
+                Error(2202, use, "Variable '" + s.Name + "' is used before being assigned.");
+                _flow.Reset(s);
+            }
+            return DeclaredType(s);
+        }
+
+        private TypeId GlobalType(NameNode name, bool report)
+        {
+            string text = Text(name);
+            if (_env.Globals.TryGetValue(text, out TypeId t)) return t;
+            if (text == "_ENV") return _t.Table;
+            if (!_strict) return _t.Any;
+            if (report) Error(3001, name.Span, "Unknown name '" + text + "'.");
+            return _t.Error;
+        }
+
+        private TypeId Widen(TypeId t)
+        {
+            TypeId r = _t.Resolve(t);
+            TypeInfo info = _t[r];
+            switch (info.Kind)
+            {
+                case TypeKind.BoolLiteral: return _t.Boolean;
+                case TypeKind.IntLiteral: return _t.Integer;
+                case TypeKind.FloatLiteral: return _t.Float;
+                case TypeKind.StringLiteral: return _t.String;
+                case TypeKind.Union:
+                {
+                    var members = new TypeId[info.Members.Length];
+                    for (int i = 0; i < members.Length; i++) members[i] = Widen(info.Members[i]);
+                    return _t.Union(members);
+                }
+                default:
+                    return r;
+            }
+        }
+
+        /// <summary>The declared type narrowed by an assigned value: the union members the value can be.</summary>
+        private TypeId NarrowByAssignment(TypeId declared, TypeId value)
+        {
+            TypeId d = _t.Resolve(declared);
+            if (_t.KindOf(d) != TypeKind.Union || _t.IsAnyLike(value)) return declared;
+            var kept = new List<TypeId>();
+            foreach (TypeId m in _t[d].Members)
+                foreach (TypeId v in _t.MembersOf(value))
+                    if (_rel.IsAssignable(v, m))
+                    {
+                        kept.Add(m);
+                        break;
+                    }
+            return kept.Count == 0 ? declared : _t.Union(kept);
+        }
+
+        // ------------------------------------------------------------------ pre-scans
+
+        /// <summary>Symbols assigned anywhere in a block (assignments and <c>function name()</c>), nested functions included.</summary>
+        private void CollectAssigned(Block block, HashSet<Symbol> into)
+        {
+            foreach (Stat s in block.Statements) CollectAssigned(s, into);
+            if (block.Return != null) CollectAssignedExprs(block.Return.Values, into);
+        }
+
+        private void CollectAssigned(Stat stat, HashSet<Symbol> into)
+        {
+            switch (stat)
+            {
+                case AssignStat s:
+                    foreach (Expr target in s.Targets)
+                    {
+                        if (target is NameExpr n && _bind.References.TryGetValue(n.Name, out Reference r)) into.Add(r.Symbol);
+                        else CollectAssignedExpr(target, into);
+                    }
+                    CollectAssignedExprs(s.Values, into);
+                    break;
+                case CallStat s: CollectAssignedExpr(s.Call, into); break;
+                case DoStat s: CollectAssigned(s.Body, into); break;
+                case WhileStat s: CollectAssignedExpr(s.Condition, into); CollectAssigned(s.Body, into); break;
+                case RepeatStat s: CollectAssigned(s.Body, into); CollectAssignedExpr(s.Condition, into); break;
+                case IfStat s:
+                    foreach (IfClause c in s.Clauses)
+                    {
+                        CollectAssignedExpr(c.Condition, into);
+                        CollectAssigned(c.Body, into);
+                    }
+                    if (s.Else != null) CollectAssigned(s.Else, into);
+                    break;
+                case NumericForStat s:
+                    CollectAssignedExpr(s.Start, into);
+                    CollectAssignedExpr(s.Limit, into);
+                    if (s.Step != null) CollectAssignedExpr(s.Step, into);
+                    CollectAssigned(s.Body, into);
+                    break;
+                case GenericForStat s: CollectAssignedExprs(s.Values, into); CollectAssigned(s.Body, into); break;
+                case FunctionStat s:
+                    if (s.Path.Count == 1 && s.Method == null && _bind.References.TryGetValue(s.Path[0], out Reference fr))
+                        into.Add(fr.Symbol);
+                    CollectAssigned(s.Body.Body, into);
+                    break;
+                case NamedFunctionStat s: CollectAssigned(s.Body.Body, into); break;
+                case VarDeclStat s: CollectAssignedExprs(s.Values, into); break;
+                case ReturnStat s: CollectAssignedExprs(s.Values, into); break;
+            }
+        }
+
+        private void CollectAssignedExprs(IReadOnlyList<Expr> exprs, HashSet<Symbol> into)
+        {
+            foreach (Expr e in exprs) CollectAssignedExpr(e, into);
+        }
+
+        private void CollectAssignedExpr(Expr e, HashSet<Symbol> into)
+        {
+            switch (e)
+            {
+                case FunctionExpr f: CollectAssigned(f.Body.Body, into); break;
+                case CallExpr c: CollectAssignedExpr(c.Callee, into); CollectAssignedExprs(c.Arguments, into); break;
+                case IndexExpr x: CollectAssignedExpr(x.Target, into); CollectAssignedExpr(x.Key, into); break;
+                case FieldExpr f: CollectAssignedExpr(f.Target, into); break;
+                case BinaryExpr b: CollectAssignedExpr(b.Left, into); CollectAssignedExpr(b.Right, into); break;
+                case UnaryExpr u: CollectAssignedExpr(u.Operand, into); break;
+                case ParenExpr p: CollectAssignedExpr(p.Inner, into); break;
+                case CastExpr c: CollectAssignedExpr(c.Operand, into); break;
+                case IsExpr i: CollectAssignedExpr(i.Operand, into); break;
+                case NonNilExpr n: CollectAssignedExpr(n.Operand, into); break;
+                case TableExpr t:
+                    foreach (TableField f in t.Fields)
+                    {
+                        if (f.Key != null) CollectAssignedExpr(f.Key, into);
+                        CollectAssignedExpr(f.Value, into);
+                    }
+                    break;
+            }
+        }
+    }
+}

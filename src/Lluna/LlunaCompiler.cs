@@ -1,6 +1,9 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
+using Lluna.Binding;
+using Lluna.Checking;
 using Lluna.Diagnostics;
 using Lluna.Emit;
 using Lluna.Syntax;
@@ -11,8 +14,11 @@ namespace Lluna
     /// <summary>Output of compiling one file.</summary>
     public sealed class CompileResult
     {
-        public CompileResult(SyntaxTree tree, Directives directives, byte[]? output, DiagnosticBag diagnostics)
+        public CompileResult(SyntaxTree tree, Directives directives, BindResult? binding, CheckResult? check, byte[]? output,
+            DiagnosticBag diagnostics)
         {
+            Check = check;
+            Binding = binding;
             Tree = tree;
             Directives = directives;
             Output = output;
@@ -23,6 +29,12 @@ namespace Lluna
 
         public Directives Directives { get; }
 
+        /// <summary>Name resolution; null for declaration files and when the file has syntax errors.</summary>
+        public BindResult? Binding { get; }
+
+        /// <summary>Types; null when the file was not type-checked (plain Lua, <c>--!nocheck</c>, syntax errors).</summary>
+        public CheckResult? Check { get; }
+
         /// <summary>Lua 5.5 text; null for declaration files or when there are errors.</summary>
         public byte[]? Output { get; }
 
@@ -30,22 +42,53 @@ namespace Lluna
     }
 
     /// <summary>
-    /// Compiler entry point. L1: parse and erase (no type checking yet); the binder and checker plug in here in L2+.
+    /// Compiler entry point: parse, bind, type check (L2) and erase. Declarations are read once per compiler and shared;
+    /// <see cref="Compile"/> may run on several threads at once.
     /// </summary>
     public sealed class LlunaCompiler
     {
+        private readonly List<SyntaxTree> _declarations = new List<SyntaxTree>();
+
+        public LlunaCompiler()
+            : this(Array.Empty<SourceText>())
+        {
+        }
+
+        /// <param name="declarations">Host declaration files (<c>.d.lluna</c>), e.g. the game API.</param>
+        public LlunaCompiler(IEnumerable<SourceText> declarations)
+        {
+            foreach (SourceText d in declarations)
+            {
+                SyntaxTree tree = Parser.Parse(d, SourceKind.Declarations, DeclarationDiagnostics);
+                _declarations.Add(tree);
+            }
+            _environment = GlobalEnvironment.Build(new Types.TypeTable(), new[] { LuaLibrary.Tree }, _declarations, DeclarationDiagnostics);
+            _environment.Table.Freeze(); // shared read-only by every compilation
+        }
+
+        private readonly GlobalEnvironment _environment;
+
+        /// <summary>Problems found in the declaration files given to the constructor.</summary>
+        public DiagnosticBag DeclarationDiagnostics { get; } = new DiagnosticBag();
+
         public CompileResult Compile(SourceText source, SourceKind kind)
         {
             var diagnostics = new DiagnosticBag();
             SyntaxTree tree = Parser.Parse(source, kind, diagnostics);
             Directives directives = Directives.Read(tree, diagnostics);
+            BindResult? binding = diagnostics.HasErrors || kind == SourceKind.Declarations ? null : Binder.Bind(tree, diagnostics);
+            CheckResult? check = null;
+            Strictness strictness = kind == SourceKind.Lluna ? directives.Strictness ?? Strictness.Strict : Strictness.NoCheck;
+            if (binding != null && !diagnostics.HasErrors && strictness != Strictness.NoCheck)
+            {
+                check = Checker.Check(tree, binding, _environment.Fork(), strictness, directives.StrictIndex, diagnostics);
+            }
             byte[]? output = Emitter.Emit(tree, diagnostics);
             directives.ApplySuppressions(source, diagnostics);
             diagnostics.SortByPosition();
-            return new CompileResult(tree, directives, diagnostics.HasErrors ? null : output, diagnostics);
+            return new CompileResult(tree, directives, binding, check, diagnostics.HasErrors ? null : output, diagnostics);
         }
 
-        /// <summary>Kind from the file name: <c>.d.lluna</c>, <c>.lluna</c>, anything else is Lua.</summary>
         public static SourceKind KindOf(string path)
         {
             if (path.EndsWith(".d.lluna", StringComparison.OrdinalIgnoreCase)) return SourceKind.Declarations;

@@ -1,0 +1,24 @@
+types-errors.lluna:5:22: error LN2001: Type '"x"' is not assignable to type 'integer'.
+types-errors.lluna:6:20: error LN2104: 'integer' is not assignable to 'float' (write 1.0).
+types-errors.lluna:7:22: error LN2103: '1.5' value used where 'integer' is required (use math.tointeger or //).
+types-errors.lluna:8:41: error LN2008: Missing required property 'z' of type '{ x: integer, z: integer }'.
+types-errors.lluna:9:38: error LN2007: Object literal may only specify known properties: 'y' is not in type '{ x: integer }'.
+types-errors.lluna:14:3: error LN2003: Expected 2 arguments, got 1.
+types-errors.lluna:15:3: error LN2003: Expected 2 arguments, got 3.
+types-errors.lluna:16:7: error LN2002: Argument 1: type '"a"' is not assignable to parameter of type 'integer'.
+types-errors.lluna:17:21: error LN2001: Type 'integer' is not assignable to type 'string'.
+types-errors.lluna:21:22: error LN2103: 'number' value used where 'integer' is required (use math.tointeger or //).
+types-errors.lluna:30:11: error LN2201: Value may be nil: cannot read 'upper' of type 'string?'.
+types-errors.lluna:37:3: error LN2011: Not all code paths return a value.
+types-errors.lluna:41:5: error LN2012: Wrong number of results: expected 2, got 1.
+types-errors.lluna:44:12: error LN2001: Type '"x"' is not assignable to type 'integer'.
+types-errors.lluna:52:5: error LN2006: Property 'x' is read-only.
+types-errors.lluna:54:3: error LN2006: Elements of 'readonly integer[]' are read-only.
+types-errors.lluna:61:32: error LN2001: Tuple literal has 1 values but type '[integer, string]' needs 2.
+types-errors.lluna:65:20: error LN2301: Implicit 'any' for parameter 'x' (strict mode).
+types-errors.lluna:66:22: error LN2301: Implicit 'any' for parameter 'a' (strict mode).
+types-errors.lluna:66:25: error LN2301: Implicit 'any' for parameter 'b' (strict mode).
+types-errors.lluna:72:9: error LN2202: Variable 'x' is used before being assigned.
+types-errors.lluna:81:11: error LN2001: Type '"x"' is not assignable to type 'integer'.
+types-errors.lluna:82:9: error LN2305: Variable 'pop' needs a type annotation or an initial value (strict mode).
+types-errors.lluna:97:41: error LN2103: 'float' value used where 'integer' is required (use math.tointeger or //).
