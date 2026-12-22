@@ -128,6 +128,7 @@ namespace Lluna.Checking
 
         private TypeId Name(NameNode name)
         {
+            if (SuperType(name) is TypeId super) return super;
             if (!_bind.References.TryGetValue(name, out Reference r)) return _t.Error; // the binder reported it
             Symbol s = r.Symbol;
             if (s.Kind == SymbolKind.FreeGlobal)
@@ -151,6 +152,7 @@ namespace Lluna.Checking
         private TypeId Member(TypeId target, string name, TextSpan nameSpan, TextSpan targetSpan = default)
         {
             if (targetSpan.Length == 0) targetSpan = nameSpan;
+            if (_classes.Count > 0) CheckAccess(target, name, nameSpan);
             var results = new List<TypeId>();
             bool missing = false;
             IReadOnlyList<TypeId> operands = _t.Operands(target);
@@ -378,6 +380,12 @@ namespace Lluna.Checking
         private TypeId MemberSlot(TypeId container, string name, TextSpan span, Expr targetExpr)
         {
             var slots = new List<TypeId>();
+            bool constructing = false;
+            if (_classes.Count > 0)
+            {
+                CheckAccess(container, name, span);
+                constructing = WritesReadonlyInConstructor(container, name, targetExpr);
+            }
             foreach (TypeId m in _t.Operands(container))
             {
                 TypeInfo info = _t.Info(m);
@@ -391,7 +399,7 @@ namespace Lluna.Checking
                         int i = Relations.FindField(info.Fields, name);
                         if (i >= 0)
                         {
-                            if (info.Fields[i].Readonly) Error(2006, span, "Property '" + name + "' is read-only.");
+                            if (info.Fields[i].Readonly && !constructing) Error(2006, span, "Property '" + name + "' is read-only.");
                             slots.Add(info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type);
                             continue;
                         }
@@ -502,6 +510,7 @@ namespace Lluna.Checking
             // 'table' may carry metamethods (__add, __concat, __lt...): operators on it are unchecked
             bool anyLike = _t.IsAnyLike(l) || _t.IsAnyLike(r) || _t.KindOf(_t.Resolve(l)) == TypeKind.Table || _t.KindOf(_t.Resolve(r)) == TypeKind.Table;
             if (!anyLike && EnumOperator(b, l, r) is TypeId enumResult) return enumResult;
+            if (!anyLike && ClassOperator(b, l, r) is TypeId classResult) return classResult;
             switch (b.Op)
             {
                 case TokenKind.Plus: case TokenKind.Minus: case TokenKind.Star: case TokenKind.Percent: case TokenKind.SlashSlash:
@@ -583,6 +592,7 @@ namespace Lluna.Checking
             TypeId t = Expr(u.Operand);
             if (!_strict && u.Op != TokenKind.Not) t = _t.RemoveNil(t);
             if (u.Op != TokenKind.Not && _t.KindOf(_t.Resolve(t)) == TypeKind.Table) return u.Op == TokenKind.Hash ? _t.Integer : _t.Any;
+            if (u.Op != TokenKind.Not && ClassUnary(u, t) is TypeId classResult) return classResult;
             switch (u.Op)
             {
                 case TokenKind.Not:

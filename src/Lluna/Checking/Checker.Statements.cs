@@ -161,6 +161,9 @@ namespace Lluna.Checking
                 case InterfaceDecl _:
                     if (_aliasOf.TryGetValue((DeclStat)stat, out TypeId alias)) _resolver.ResolveIfPending(alias); // aliases using 'typeof'
                     break;
+                case ClassDecl s:
+                    CheckClass(s);
+                    break;
                 case DeclStat _:
                     break; // type declarations were read before the statements
             }

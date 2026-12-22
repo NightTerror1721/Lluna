@@ -16,6 +16,7 @@ namespace Lluna.Checking
         {
             string? intrinsic = IntrinsicPath(c);
             if (intrinsic != null) return Intrinsic(intrinsic, c);
+            if (ClassCall(c, expected, out TypePack classResult)) return classResult;
             TypeId fn;
             TypeId self = TypeId.None;
             if (c.Method != null)
@@ -748,7 +749,8 @@ namespace Lluna.Checking
             Flow outerFlow = _flow;
             List<Flow>? outerBreaks = _breaks;
             _breaks = null;
-            _fn = new FuncCtx(outerFn, declared, vararg.IsNone ? _t.Nil : vararg);
+            _fn = new FuncCtx(outerFn, declared, vararg.IsNone ? _t.Nil : vararg) { Constructor = _ctorPending };
+            _ctorPending = null;
             _flow = new Flow();
             foreach (var pair in outerFlow.Narrowings)
                 if (!_reassigned.Contains(pair.Key) && pair.Value != _unassigned && pair.Key.Kind != SymbolKind.Hidden)

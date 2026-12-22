@@ -209,6 +209,9 @@ namespace Lluna.Types
                 case TypeKind.TypeParam:
                     if (map.TryGetValue(t.Index, out TypeId mapped)) result = mapped;
                     break;
+                case TypeKind.Distinct when info.Int == ClassMarker:
+                    result = SubstituteClass(t, info, map, memo);
+                    break;
                 case TypeKind.Distinct:
                 {
                     TypeId b = Substitute(info.Element, map, memo);

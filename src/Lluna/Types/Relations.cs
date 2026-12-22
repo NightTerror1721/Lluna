@@ -86,6 +86,9 @@ namespace Lluna.Types
                     if (!IsAssignable(s, m)) return false;
                 return true;
             }
+            // classes are nominal: an instance fits its own class and its bases (generic classes are invariant)
+            if (tk == TypeKind.Distinct && ti.Int == TypeTable.ClassMarker)
+                return sk == TypeKind.Distinct && si.Int == TypeTable.ClassMarker && _t.DerivesFrom(s, t);
             // nominal and generic types: a type parameter fits where its constraint fits; only T itself fits T
             if (tk == TypeKind.TypeParam || tk == TypeKind.Distinct || tk == TypeKind.Deferred || sk == TypeKind.Deferred) return false;
             if (sk == TypeKind.TypeParam) return IsAssignable(si.Element.IsNone ? _t.Unknown : si.Element, t);

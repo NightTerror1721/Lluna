@@ -108,10 +108,10 @@ namespace Lluna.Emit
             {
                 if (m.Kind != MemberKind.Field || m.DefaultValue == null || (m.Modifiers & Modifiers.Static) != 0) continue;
                 string value = Erased(m.DefaultValue.Span);
-                if (value.IndexOf('\n') >= 0 || value.IndexOf('\r') >= 0 || value.Contains("--"))
+                if (value.IndexOf('\n') >= 0 || value.IndexOf('\r') >= 0)
                 {
-                    _diagnostics.Error(4014, m.DefaultValue.Span,
-                        "The default of field '" + Text(m.Name!) + "' must fit on one line without comments (it is copied into 'new').");
+                    _diagnostics.Error(4016, m.DefaultValue.Span,
+                        "The default of field '" + Text(m.Name!) + "' must fit on one line (it is copied into 'new').");
                     continue;
                 }
                 sb.Append(" self.").Append(Text(m.Name!)).Append(" = ").Append(value.Trim());

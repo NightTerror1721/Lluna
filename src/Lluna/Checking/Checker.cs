@@ -82,6 +82,9 @@ namespace Lluna.Checking
 
             public readonly TypeId Vararg;
             public readonly List<TypePack> Returns = new List<TypePack>();
+
+            /// <summary>The class whose constructor this is (its read-only fields are assignable here).</summary>
+            public ClassInfo? Constructor;
         }
 
         private Checker(SyntaxTree tree, BindResult bind, GlobalEnvironment env, Strictness strictness, bool strictIndex,
@@ -235,11 +238,18 @@ namespace Lluna.Checking
                     }
                     DeclareEnum(en);
                 }
-                else if (s is ClassDecl)
+                else if (s is ClassDecl cd)
                 {
-                    _resolver.Names[name] = _t.Any; // L4
+                    if (!declared.Add(name) || _resolver.IsBuiltin(name))
+                    {
+                        Error(3003, cd.Name.Span, "'" + name + "' is already declared in this scope.");
+                        continue;
+                    }
+                    if (cd.IsDeclared) continue; // 'declare class' arrives with declaration files
+                    DeclareClass(cd, name);
                 }
             }
+            ResolveClasses();
             _resolver.ResolvePending(aliases);
             _resolver.CheckConstraints();
             _resolver.DeferConstraints = false;
