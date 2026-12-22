@@ -38,12 +38,21 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN1014 | E | Syntax error near '{0}'. (generic fallback, as Lua) |
 | LN1015 | E | Unknown attribute '{0}' (Lua 5.5 has 'const' and 'close'). |
 | LN1016 | E | Global variables cannot be to-be-closed. |
+| LN1017 | E | 'break' outside a loop. |
+| LN1018 | E | No visible label '{0}' for goto at line {1}. |
+| LN1019 | E | Label '{0}' already defined on line {1}. |
 | LN1020 | E | Type syntax is not allowed in a .lua file. |
 | LN1021 | E | Attribute must come before the type: write 'local {0} <{1}>: T'. |
 | LN1022 | E | Expected a type, found {0}. |
 | LN1023 | E | Declarations ('{0}') are only allowed at the top level of a chunk. |
 | LN1024 | E | 'declare' is only allowed in .d.lluna files and for host-provided names. |
 | LN1025 | E | A .d.lluna file may only contain declarations. |
+| LN1026 | E | 'goto {0}' at line {1} jumps into the scope of local '{2}'. |
+| LN1027 | E | Multiple to-be-closed variables in local list. |
+| LN1028 | E | Attempt to assign to const variable '{0}'. (const/close locals, for-loop control variables, named varargs, `global<const>`) |
+| LN1029 | E | Variable '{0}' is not declared (a 'global' declaration is in scope). |
+
+LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports after parsing (lparser.c). The binder reports them in `.lua` and `.lluna` files alike, so they can never be suppressed (real Lua would reject the output).
 
 ## LN2xxx — types
 | Code | Sev | Message |
@@ -84,7 +93,7 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN3006 | E | '{0}' is not exported by module '{1}'. |
 | LN3007 | W | Local '{0}' shadows an outer '{0}'. |
 | LN3008 | W | Unused local '{0}'. |
-| LN3009 | E | Global '{0}' is not declared (Lua 5.5 'global' rules). |
+| LN3009 | — | *Retired before use* (became LN1029: a Lua compile error must not be suppressible). |
 | LN3010 | E | '{0}' is not a member of the expected table type '{1}' (did you mean '{2}'?). |
 | LN3011 | E | Conflicting declarations of '{0}': {1} and {2}. |
 
@@ -122,4 +131,5 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN9002 | E | Nesting too deep (limit {0}). |
 | LN9003 | E | Type too complex to check (instantiation depth {0}). |
 | LN9004 | E | '{0}' is not supported yet by this compiler version. |
+| LN9005 | E | Too many local variables (limit is {0}) in function. (Lua MAXVARS; compile-time constants take no slot) |
 | LN9999 | E | Internal compiler error: {0}. Please report it. |
