@@ -1,0 +1,35 @@
+--!strict
+-- Every kind of type syntax that L1 erases. Output keeps each line in place.
+type Cell = { x: integer, z: integer }
+type Handler<T> = fun(event: T): boolean
+interface Damageable
+  hp: integer
+  readonly maxHp: integer
+  takeDamage(amount: integer): ()
+end
+declare function pop.log.info(message: string): ()
+
+local count: integer = 0
+local k <const>: string = "x"
+local ok: boolean, why: string? = true, nil
+global pop: Pop; global *
+
+local function first<T>(xs: T[]): T?
+  return xs[1]
+end
+
+local function sum(a: integer, b?: integer, ...: integer): integer
+  local total: integer = a + (b or 0)
+  for _, v: integer in ipairs({ ... }) do
+    total = total + v
+  end
+  return total
+end
+
+local m = Map.new::<UnitId, integer>()
+local u = byId[id]!
+local n = (raw as integer) + 1
+for i: integer = 1, 3 do
+  count = count + i
+end
+return first::<integer>({ sum(1, 2, 3) })

@@ -1,0 +1,891 @@
+#nullable enable
+
+using System.Collections.Generic;
+using Lluna.Text;
+
+namespace Lluna.Syntax
+{
+    // AST of a Lluna/Lua 5.5 chunk. Nodes are immutable; lists are never null (empty when absent).
+    // Names keep their span: text is read back from the SourceText (no strings in the tree).
+
+    /// <summary>Base of every node.</summary>
+    public abstract class Node
+    {
+        protected Node(TextSpan span) => Span = span;
+
+        /// <summary>Bytes the node covers in the source.</summary>
+        public TextSpan Span { get; }
+    }
+
+    /// <summary>A name occurrence (identifier).</summary>
+    public sealed class NameNode : Node
+    {
+        public NameNode(TextSpan span) : base(span) { }
+    }
+
+    /// <summary>A whole file.</summary>
+    public sealed class Chunk : Node
+    {
+        public Chunk(TextSpan span, Block body) : base(span) => Body = body;
+        public Block Body { get; }
+    }
+
+    /// <summary><c>{stat} [retstat]</c>.</summary>
+    public sealed class Block : Node
+    {
+        public Block(TextSpan span, IReadOnlyList<Stat> statements, ReturnStat? ret) : base(span)
+        {
+            Statements = statements;
+            Return = ret;
+        }
+
+        public IReadOnlyList<Stat> Statements { get; }
+        public ReturnStat? Return { get; }
+    }
+
+    // ---------------------------------------------------------------- statements
+
+    public abstract class Stat : Node
+    {
+        protected Stat(TextSpan span) : base(span) { }
+    }
+
+    public sealed class EmptyStat : Stat
+    {
+        public EmptyStat(TextSpan span) : base(span) { }
+    }
+
+    public sealed class AssignStat : Stat
+    {
+        public AssignStat(TextSpan span, IReadOnlyList<Expr> targets, IReadOnlyList<Expr> values) : base(span)
+        {
+            Targets = targets;
+            Values = values;
+        }
+
+        public IReadOnlyList<Expr> Targets { get; }
+        public IReadOnlyList<Expr> Values { get; }
+    }
+
+    public sealed class CallStat : Stat
+    {
+        public CallStat(TextSpan span, Expr call) : base(span) => Call = call;
+        public Expr Call { get; }
+    }
+
+    public sealed class LabelStat : Stat
+    {
+        public LabelStat(TextSpan span, NameNode name) : base(span) => Name = name;
+        public NameNode Name { get; }
+    }
+
+    public sealed class BreakStat : Stat
+    {
+        public BreakStat(TextSpan span) : base(span) { }
+    }
+
+    public sealed class GotoStat : Stat
+    {
+        public GotoStat(TextSpan span, NameNode label) : base(span) => Label = label;
+        public NameNode Label { get; }
+    }
+
+    public sealed class DoStat : Stat
+    {
+        public DoStat(TextSpan span, Block body) : base(span) => Body = body;
+        public Block Body { get; }
+    }
+
+    public sealed class WhileStat : Stat
+    {
+        public WhileStat(TextSpan span, Expr condition, Block body) : base(span)
+        {
+            Condition = condition;
+            Body = body;
+        }
+
+        public Expr Condition { get; }
+        public Block Body { get; }
+    }
+
+    public sealed class RepeatStat : Stat
+    {
+        public RepeatStat(TextSpan span, Block body, Expr condition) : base(span)
+        {
+            Body = body;
+            Condition = condition;
+        }
+
+        public Block Body { get; }
+        public Expr Condition { get; }
+    }
+
+    /// <summary>One <c>if</c>/<c>elseif</c> arm.</summary>
+    public sealed class IfClause : Node
+    {
+        public IfClause(TextSpan span, Expr condition, Block body) : base(span)
+        {
+            Condition = condition;
+            Body = body;
+        }
+
+        public Expr Condition { get; }
+        public Block Body { get; }
+    }
+
+    public sealed class IfStat : Stat
+    {
+        public IfStat(TextSpan span, IReadOnlyList<IfClause> clauses, Block? elseBody) : base(span)
+        {
+            Clauses = clauses;
+            Else = elseBody;
+        }
+
+        public IReadOnlyList<IfClause> Clauses { get; }
+        public Block? Else { get; }
+    }
+
+    /// <summary>A name with an optional type (for loops, typed name lists).</summary>
+    public sealed class TypedName : Node
+    {
+        public TypedName(TextSpan span, NameNode name, TypeNode? type) : base(span)
+        {
+            Name = name;
+            Type = type;
+        }
+
+        public NameNode Name { get; }
+        public TypeNode? Type { get; }
+    }
+
+    public sealed class NumericForStat : Stat
+    {
+        public NumericForStat(TextSpan span, TypedName variable, Expr start, Expr limit, Expr? step, Block body) : base(span)
+        {
+            Variable = variable;
+            Start = start;
+            Limit = limit;
+            Step = step;
+            Body = body;
+        }
+
+        public TypedName Variable { get; }
+        public Expr Start { get; }
+        public Expr Limit { get; }
+        public Expr? Step { get; }
+        public Block Body { get; }
+    }
+
+    public sealed class GenericForStat : Stat
+    {
+        public GenericForStat(TextSpan span, IReadOnlyList<TypedName> variables, IReadOnlyList<Expr> values, Block body) : base(span)
+        {
+            Variables = variables;
+            Values = values;
+            Body = body;
+        }
+
+        public IReadOnlyList<TypedName> Variables { get; }
+        public IReadOnlyList<Expr> Values { get; }
+        public Block Body { get; }
+    }
+
+    /// <summary><c>function a.b.c:m() … end</c>.</summary>
+    public sealed class FunctionStat : Stat
+    {
+        public FunctionStat(TextSpan span, IReadOnlyList<NameNode> path, NameNode? method, FunctionBody body) : base(span)
+        {
+            Path = path;
+            Method = method;
+            Body = body;
+        }
+
+        public IReadOnlyList<NameNode> Path { get; }
+        public NameNode? Method { get; }
+        public FunctionBody Body { get; }
+    }
+
+    /// <summary><c>local function f</c> or <c>global function f</c>.</summary>
+    public sealed class NamedFunctionStat : Stat
+    {
+        public NamedFunctionStat(TextSpan span, bool isGlobal, NameNode name, FunctionBody body) : base(span)
+        {
+            IsGlobal = isGlobal;
+            Name = name;
+            Body = body;
+        }
+
+        public bool IsGlobal { get; }
+        public NameNode Name { get; }
+        public FunctionBody Body { get; }
+    }
+
+    /// <summary><c>&lt;const&gt;</c> / <c>&lt;close&gt;</c>.</summary>
+    public sealed class AttribNode : Node
+    {
+        public AttribNode(TextSpan span, NameNode name) : base(span) => Name = name;
+        public NameNode Name { get; }
+    }
+
+    /// <summary>One name of a <c>local</c>/<c>global</c> list: <c>name [&lt;attrib&gt;] [: type]</c>.</summary>
+    public sealed class AttName : Node
+    {
+        public AttName(TextSpan span, NameNode name, AttribNode? attrib, TypeNode? type) : base(span)
+        {
+            Name = name;
+            Attrib = attrib;
+            Type = type;
+        }
+
+        public NameNode Name { get; }
+        public AttribNode? Attrib { get; }
+        public TypeNode? Type { get; }
+    }
+
+    /// <summary><c>local</c> or <c>global</c> variable declaration; <see cref="DefaultAttrib"/> is the prefix attribute.</summary>
+    public sealed class VarDeclStat : Stat
+    {
+        public VarDeclStat(TextSpan span, bool isGlobal, AttribNode? defaultAttrib, IReadOnlyList<AttName> names,
+            IReadOnlyList<Expr> values, bool hasAssign) : base(span)
+        {
+            IsGlobal = isGlobal;
+            DefaultAttrib = defaultAttrib;
+            Names = names;
+            Values = values;
+            HasAssign = hasAssign;
+        }
+
+        public bool IsGlobal { get; }
+        public AttribNode? DefaultAttrib { get; }
+        public IReadOnlyList<AttName> Names { get; }
+        public IReadOnlyList<Expr> Values { get; }
+        public bool HasAssign { get; }
+    }
+
+    /// <summary><c>global [attrib] *</c>.</summary>
+    public sealed class GlobalAllStat : Stat
+    {
+        public GlobalAllStat(TextSpan span, AttribNode? attrib) : base(span) => Attrib = attrib;
+        public AttribNode? Attrib { get; }
+    }
+
+    public sealed class ReturnStat : Stat
+    {
+        public ReturnStat(TextSpan span, IReadOnlyList<Expr> values) : base(span) => Values = values;
+        public IReadOnlyList<Expr> Values { get; }
+    }
+
+    // ---------------------------------------------------------------- Lluna declarations
+
+    /// <summary><c>@name(args)</c>.</summary>
+    public sealed class AttributeNode : Node
+    {
+        public AttributeNode(TextSpan span, NameNode name, IReadOnlyList<Expr> arguments) : base(span)
+        {
+            Name = name;
+            Arguments = arguments;
+        }
+
+        public NameNode Name { get; }
+        public IReadOnlyList<Expr> Arguments { get; }
+    }
+
+    public enum ExportMode : byte
+    {
+        Default = 0,
+        Local = 1,
+        Export = 2,
+    }
+
+    /// <summary>Base of Lluna declarations (type, interface, class, enum, declare).</summary>
+    public abstract class DeclStat : Stat
+    {
+        protected DeclStat(TextSpan span, IReadOnlyList<AttributeNode> attributes, ExportMode export, NameNode name) : base(span)
+        {
+            Attributes = attributes;
+            Export = export;
+            Name = name;
+        }
+
+        public IReadOnlyList<AttributeNode> Attributes { get; }
+        public ExportMode Export { get; }
+        public NameNode Name { get; }
+    }
+
+    public sealed class TypeParam : Node
+    {
+        public TypeParam(TextSpan span, NameNode name, Variance variance, TypeNode? constraint, TypeNode? defaultType) : base(span)
+        {
+            Name = name;
+            Variance = variance;
+            Constraint = constraint;
+            Default = defaultType;
+        }
+
+        public NameNode Name { get; }
+        public Variance Variance { get; }
+        public TypeNode? Constraint { get; }
+        public TypeNode? Default { get; }
+    }
+
+    public enum Variance : byte
+    {
+        Inferred = 0,
+        In = 1,
+        Out = 2,
+    }
+
+    public sealed class TypeAliasDecl : DeclStat
+    {
+        public TypeAliasDecl(TextSpan span, IReadOnlyList<AttributeNode> attributes, ExportMode export, NameNode name,
+            IReadOnlyList<TypeParam> typeParams, TypeNode type) : base(span, attributes, export, name)
+        {
+            TypeParams = typeParams;
+            Type = type;
+        }
+
+        public IReadOnlyList<TypeParam> TypeParams { get; }
+        public TypeNode Type { get; }
+    }
+
+    public enum MemberKind : byte
+    {
+        Field,
+        Method,
+        CallSignature,
+        IndexSignature,
+        Constructor,
+        Getter,
+        Setter,
+    }
+
+    [System.Flags]
+    public enum Modifiers : ushort
+    {
+        None = 0,
+        Private = 1,
+        Protected = 2,
+        Public = 4,
+        Static = 8,
+        Readonly = 16,
+        Override = 32,
+        Abstract = 64,
+    }
+
+    /// <summary>Member of an interface, class or declared class.</summary>
+    public sealed class MemberNode : Node
+    {
+        public MemberNode(TextSpan span, MemberKind kind, Modifiers modifiers, NameNode? name, bool optional,
+            IReadOnlyList<TypeParam> typeParams, IReadOnlyList<Param> parameters, TypeNode? type, TypeNode? key,
+            Expr? defaultValue, Block? body, ReturnType? returns = null) : base(span)
+        {
+            Returns = returns;
+            Kind = kind;
+            Modifiers = modifiers;
+            Name = name;
+            Optional = optional;
+            TypeParams = typeParams;
+            Parameters = parameters;
+            Type = type;
+            Key = key;
+            DefaultValue = defaultValue;
+            Body = body;
+        }
+
+        public MemberKind Kind { get; }
+        public Modifiers Modifiers { get; }
+        public NameNode? Name { get; }
+        public bool Optional { get; }
+        public IReadOnlyList<TypeParam> TypeParams { get; }
+        public IReadOnlyList<Param> Parameters { get; }
+        /// <summary>Field type; for a class getter its type; for a signature member its <see cref="FunctionType"/>.</summary>
+        public TypeNode? Type { get; }
+
+        /// <summary>Declared results of a class method or constructor (null when not written).</summary>
+        public ReturnType? Returns { get; }
+        /// <summary>Key type of an index signature.</summary>
+        public TypeNode? Key { get; }
+        public Expr? DefaultValue { get; }
+        public Block? Body { get; }
+    }
+
+    public sealed class InterfaceDecl : DeclStat
+    {
+        public InterfaceDecl(TextSpan span, IReadOnlyList<AttributeNode> attributes, ExportMode export, NameNode name,
+            IReadOnlyList<TypeParam> typeParams, IReadOnlyList<TypeNode> extends, IReadOnlyList<MemberNode> members)
+            : base(span, attributes, export, name)
+        {
+            TypeParams = typeParams;
+            Extends = extends;
+            Members = members;
+        }
+
+        public IReadOnlyList<TypeParam> TypeParams { get; }
+        public IReadOnlyList<TypeNode> Extends { get; }
+        public IReadOnlyList<MemberNode> Members { get; }
+    }
+
+    public sealed class ClassDecl : DeclStat
+    {
+        public ClassDecl(TextSpan span, IReadOnlyList<AttributeNode> attributes, ExportMode export, NameNode name,
+            bool isAbstract, bool isDeclared, IReadOnlyList<TypeParam> typeParams, TypeNode? extends,
+            IReadOnlyList<TypeNode> implements, IReadOnlyList<MemberNode> members) : base(span, attributes, export, name)
+        {
+            IsAbstract = isAbstract;
+            IsDeclared = isDeclared;
+            TypeParams = typeParams;
+            Extends = extends;
+            Implements = implements;
+            Members = members;
+        }
+
+        public bool IsAbstract { get; }
+        /// <summary><c>declare class</c>: a host type, no code.</summary>
+        public bool IsDeclared { get; }
+        public IReadOnlyList<TypeParam> TypeParams { get; }
+        public TypeNode? Extends { get; }
+        public IReadOnlyList<TypeNode> Implements { get; }
+        public IReadOnlyList<MemberNode> Members { get; }
+    }
+
+    public sealed class EnumItem : Node
+    {
+        public EnumItem(TextSpan span, NameNode name, Expr? value) : base(span)
+        {
+            Name = name;
+            Value = value;
+        }
+
+        public NameNode Name { get; }
+        public Expr? Value { get; }
+    }
+
+    public sealed class EnumDecl : DeclStat
+    {
+        public EnumDecl(TextSpan span, IReadOnlyList<AttributeNode> attributes, ExportMode export, NameNode name,
+            bool isDeclared, NameNode? baseType, IReadOnlyList<EnumItem> items) : base(span, attributes, export, name)
+        {
+            IsDeclared = isDeclared;
+            BaseType = baseType;
+            Items = items;
+        }
+
+        public bool IsDeclared { get; }
+        public NameNode? BaseType { get; }
+        public IReadOnlyList<EnumItem> Items { get; }
+    }
+
+    /// <summary><c>declare global name: T</c>.</summary>
+    public sealed class DeclareGlobalDecl : DeclStat
+    {
+        public DeclareGlobalDecl(TextSpan span, IReadOnlyList<AttributeNode> attributes, NameNode name, TypeNode type)
+            : base(span, attributes, ExportMode.Default, name) => Type = type;
+
+        public TypeNode Type { get; }
+    }
+
+    /// <summary><c>declare function a.b:c&lt;T&gt;(…): R</c>; <see cref="DeclStat.Name"/> is the last name.</summary>
+    public sealed class DeclareFunctionDecl : DeclStat
+    {
+        public DeclareFunctionDecl(TextSpan span, IReadOnlyList<AttributeNode> attributes, IReadOnlyList<NameNode> path,
+            NameNode? method, FunctionType signature)
+            : base(span, attributes, ExportMode.Default, method ?? path[path.Count - 1])
+        {
+            Path = path;
+            Method = method;
+            Signature = signature;
+        }
+
+        public IReadOnlyList<NameNode> Path { get; }
+        public NameNode? Method { get; }
+        public FunctionType Signature { get; }
+    }
+
+    /// <summary><c>declare extension T … end</c>; <see cref="DeclStat.Name"/> is the first name of the target.</summary>
+    public sealed class DeclareExtensionDecl : DeclStat
+    {
+        public DeclareExtensionDecl(TextSpan span, IReadOnlyList<AttributeNode> attributes, NamedType target,
+            IReadOnlyList<MemberNode> members) : base(span, attributes, ExportMode.Default, target.Path[0])
+        {
+            Target = target;
+            Members = members;
+        }
+
+        public NamedType Target { get; }
+        public IReadOnlyList<MemberNode> Members { get; }
+    }
+
+    /// <summary><c>declare module "name" … end</c>; <see cref="DeclStat.Name"/> spans the string.</summary>
+    public sealed class DeclareModuleDecl : DeclStat
+    {
+        public DeclareModuleDecl(TextSpan span, IReadOnlyList<AttributeNode> attributes, NameNode name,
+            IReadOnlyList<Stat> declarations) : base(span, attributes, ExportMode.Default, name) => Declarations = declarations;
+
+        public IReadOnlyList<Stat> Declarations { get; }
+    }
+
+    // ---------------------------------------------------------------- functions
+
+    public sealed class Param : Node
+    {
+        public Param(TextSpan span, NameNode? name, bool isVararg, bool optional, TypeNode? type) : base(span)
+        {
+            Name = name;
+            IsVararg = isVararg;
+            Optional = optional;
+            Type = type;
+        }
+
+        /// <summary>Null for an anonymous <c>...</c>.</summary>
+        public NameNode? Name { get; }
+        public bool IsVararg { get; }
+        public bool Optional { get; }
+        public TypeNode? Type { get; }
+    }
+
+    public sealed class FunctionBody : Node
+    {
+        public FunctionBody(TextSpan span, IReadOnlyList<TypeParam> typeParams, IReadOnlyList<Param> parameters,
+            ReturnType? returns, Block body) : base(span)
+        {
+            TypeParams = typeParams;
+            Parameters = parameters;
+            Returns = returns;
+            Body = body;
+        }
+
+        public IReadOnlyList<TypeParam> TypeParams { get; }
+        public IReadOnlyList<Param> Parameters { get; }
+        public ReturnType? Returns { get; }
+        public Block Body { get; }
+        public bool IsVararg => Parameters.Count > 0 && Parameters[Parameters.Count - 1].IsVararg;
+    }
+
+    // ---------------------------------------------------------------- expressions
+
+    public abstract class Expr : Node
+    {
+        protected Expr(TextSpan span) : base(span) { }
+    }
+
+    public enum LiteralKind : byte
+    {
+        Nil,
+        True,
+        False,
+        Number,
+        String,
+        Vararg,
+    }
+
+    public sealed class LiteralExpr : Expr
+    {
+        public LiteralExpr(TextSpan span, LiteralKind kind) : base(span) => Kind = kind;
+        public LiteralKind Kind { get; }
+    }
+
+    public sealed class NameExpr : Expr
+    {
+        public NameExpr(NameNode name) : base(name.Span) => Name = name;
+        public NameNode Name { get; }
+    }
+
+    /// <summary><c>obj[key]</c>.</summary>
+    public sealed class IndexExpr : Expr
+    {
+        public IndexExpr(TextSpan span, Expr target, Expr key) : base(span)
+        {
+            Target = target;
+            Key = key;
+        }
+
+        public Expr Target { get; }
+        public Expr Key { get; }
+    }
+
+    /// <summary><c>obj.name</c>.</summary>
+    public sealed class FieldExpr : Expr
+    {
+        public FieldExpr(TextSpan span, Expr target, NameNode name) : base(span)
+        {
+            Target = target;
+            Name = name;
+        }
+
+        public Expr Target { get; }
+        public NameNode Name { get; }
+    }
+
+    /// <summary><c>f::&lt;T&gt;(args)</c> or <c>obj:m::&lt;T&gt;(args)</c> (<see cref="Method"/> set).</summary>
+    public sealed class CallExpr : Expr
+    {
+        public CallExpr(TextSpan span, Expr callee, NameNode? method, IReadOnlyList<TypeNode> typeArgs,
+            IReadOnlyList<Expr> arguments) : base(span)
+        {
+            Callee = callee;
+            Method = method;
+            TypeArgs = typeArgs;
+            Arguments = arguments;
+        }
+
+        public Expr Callee { get; }
+        public NameNode? Method { get; }
+        public IReadOnlyList<TypeNode> TypeArgs { get; }
+        public IReadOnlyList<Expr> Arguments { get; }
+    }
+
+    public sealed class FunctionExpr : Expr
+    {
+        public FunctionExpr(TextSpan span, FunctionBody body) : base(span) => Body = body;
+        public FunctionBody Body { get; }
+    }
+
+    public enum TableFieldKind : byte
+    {
+        /// <summary><c>[k] = v</c></summary>
+        Keyed,
+        /// <summary><c>name = v</c></summary>
+        Named,
+        /// <summary><c>v</c></summary>
+        Positional,
+    }
+
+    public sealed class TableField : Node
+    {
+        public TableField(TextSpan span, TableFieldKind kind, Expr? key, NameNode? name, Expr value) : base(span)
+        {
+            Kind = kind;
+            Key = key;
+            Name = name;
+            Value = value;
+        }
+
+        public TableFieldKind Kind { get; }
+        public Expr? Key { get; }
+        public NameNode? Name { get; }
+        public Expr Value { get; }
+    }
+
+    public sealed class TableExpr : Expr
+    {
+        public TableExpr(TextSpan span, IReadOnlyList<TableField> fields) : base(span) => Fields = fields;
+        public IReadOnlyList<TableField> Fields { get; }
+    }
+
+    public sealed class BinaryExpr : Expr
+    {
+        public BinaryExpr(TextSpan span, TokenKind op, Expr left, Expr right) : base(span)
+        {
+            Op = op;
+            Left = left;
+            Right = right;
+        }
+
+        public TokenKind Op { get; }
+        public Expr Left { get; }
+        public Expr Right { get; }
+    }
+
+    public sealed class UnaryExpr : Expr
+    {
+        public UnaryExpr(TextSpan span, TokenKind op, Expr operand) : base(span)
+        {
+            Op = op;
+            Operand = operand;
+        }
+
+        public TokenKind Op { get; }
+        public Expr Operand { get; }
+    }
+
+    public sealed class ParenExpr : Expr
+    {
+        public ParenExpr(TextSpan span, Expr inner) : base(span) => Inner = inner;
+        public Expr Inner { get; }
+    }
+
+    /// <summary><c>e as T</c> (erased).</summary>
+    public sealed class CastExpr : Expr
+    {
+        public CastExpr(TextSpan span, Expr operand, TypeNode type) : base(span)
+        {
+            Operand = operand;
+            Type = type;
+        }
+
+        public Expr Operand { get; }
+        public TypeNode Type { get; }
+    }
+
+    /// <summary><c>e is T</c> (lowered to a runtime test).</summary>
+    public sealed class IsExpr : Expr
+    {
+        public IsExpr(TextSpan span, Expr operand, TypeNode type) : base(span)
+        {
+            Operand = operand;
+            Type = type;
+        }
+
+        public Expr Operand { get; }
+        public TypeNode Type { get; }
+    }
+
+    /// <summary><c>e!</c> (erased).</summary>
+    public sealed class NonNilExpr : Expr
+    {
+        public NonNilExpr(TextSpan span, Expr operand) : base(span) => Operand = operand;
+        public Expr Operand { get; }
+    }
+
+    /// <summary>Placeholder after a syntax error, so later stages always get a tree.</summary>
+    public sealed class ErrorExpr : Expr
+    {
+        public ErrorExpr(TextSpan span) : base(span) { }
+    }
+
+    // ---------------------------------------------------------------- types
+
+    public abstract class TypeNode : Node
+    {
+        protected TypeNode(TextSpan span) : base(span) { }
+    }
+
+    /// <summary><c>a.b.C&lt;Args&gt;</c>; also the built-ins (<c>integer</c>, <c>any</c>…), resolved by the binder.</summary>
+    public sealed class NamedType : TypeNode
+    {
+        public NamedType(TextSpan span, IReadOnlyList<NameNode> path, IReadOnlyList<TypeNode> typeArgs) : base(span)
+        {
+            Path = path;
+            TypeArgs = typeArgs;
+        }
+
+        public IReadOnlyList<NameNode> Path { get; }
+        public IReadOnlyList<TypeNode> TypeArgs { get; }
+    }
+
+    /// <summary><c>nil</c>, <c>true</c>, <c>false</c>, a number (maybe negative) or a string.</summary>
+    public sealed class LiteralType : TypeNode
+    {
+        public LiteralType(TextSpan span, LiteralKind kind) : base(span) => Kind = kind;
+        public LiteralKind Kind { get; }
+    }
+
+    public sealed class ArrayType : TypeNode
+    {
+        public ArrayType(TextSpan span, TypeNode element) : base(span) => Element = element;
+        public TypeNode Element { get; }
+    }
+
+    public sealed class OptionalType : TypeNode
+    {
+        public OptionalType(TextSpan span, TypeNode inner) : base(span) => Inner = inner;
+        public TypeNode Inner { get; }
+    }
+
+    public sealed class IndexedAccessType : TypeNode
+    {
+        public IndexedAccessType(TextSpan span, TypeNode target, TypeNode key) : base(span)
+        {
+            Target = target;
+            Key = key;
+        }
+
+        public TypeNode Target { get; }
+        public TypeNode Key { get; }
+    }
+
+    public sealed class UnionType : TypeNode
+    {
+        public UnionType(TextSpan span, IReadOnlyList<TypeNode> members) : base(span) => Members = members;
+        public IReadOnlyList<TypeNode> Members { get; }
+    }
+
+    public sealed class IntersectionType : TypeNode
+    {
+        public IntersectionType(TextSpan span, IReadOnlyList<TypeNode> members) : base(span) => Members = members;
+        public IReadOnlyList<TypeNode> Members { get; }
+    }
+
+    public enum TypeOperator : byte
+    {
+        Readonly,
+        Distinct,
+        DistinctOpaque,
+        Keyof,
+    }
+
+    public sealed class OperatorType : TypeNode
+    {
+        public OperatorType(TextSpan span, TypeOperator op, TypeNode operand) : base(span)
+        {
+            Op = op;
+            Operand = operand;
+        }
+
+        public TypeOperator Op { get; }
+        public TypeNode Operand { get; }
+    }
+
+    /// <summary><c>typeof a.b</c>.</summary>
+    public sealed class TypeofType : TypeNode
+    {
+        public TypeofType(TextSpan span, IReadOnlyList<NameNode> path) : base(span) => Path = path;
+        public IReadOnlyList<NameNode> Path { get; }
+    }
+
+    /// <summary>Returned values: one type, or a list in parentheses (<c>()</c> = none), with an optional variadic tail.</summary>
+    public sealed class ReturnType : Node
+    {
+        public ReturnType(TextSpan span, IReadOnlyList<TypeNode> types, TypeNode? varargType, bool hasVararg) : base(span)
+        {
+            Types = types;
+            VarargType = varargType;
+            HasVararg = hasVararg;
+        }
+
+        public IReadOnlyList<TypeNode> Types { get; }
+        public TypeNode? VarargType { get; }
+        public bool HasVararg { get; }
+    }
+
+    /// <summary><c>fun&lt;T&gt;(a: A, ...: B): R</c>.</summary>
+    public sealed class FunctionType : TypeNode
+    {
+        public FunctionType(TextSpan span, IReadOnlyList<TypeParam> typeParams, IReadOnlyList<Param> parameters,
+            ReturnType? returns) : base(span)
+        {
+            TypeParams = typeParams;
+            Parameters = parameters;
+            Returns = returns;
+        }
+
+        public IReadOnlyList<TypeParam> TypeParams { get; }
+        public IReadOnlyList<Param> Parameters { get; }
+        public ReturnType? Returns { get; }
+    }
+
+    /// <summary><c>{ a: T, [K]: V }</c>.</summary>
+    public sealed class ShapeType : TypeNode
+    {
+        public ShapeType(TextSpan span, IReadOnlyList<MemberNode> members) : base(span) => Members = members;
+        public IReadOnlyList<MemberNode> Members { get; }
+    }
+
+    public sealed class TupleType : TypeNode
+    {
+        public TupleType(TextSpan span, IReadOnlyList<TypeNode> elements) : base(span) => Elements = elements;
+        public IReadOnlyList<TypeNode> Elements { get; }
+    }
+
+    /// <summary><c>( T )</c> or <c>()</c> (<see cref="Inner"/> null: no values).</summary>
+    public sealed class ParenType : TypeNode
+    {
+        public ParenType(TextSpan span, TypeNode? inner) : base(span) => Inner = inner;
+        public TypeNode? Inner { get; }
+    }
+
+    public sealed class ErrorType : TypeNode
+    {
+        public ErrorType(TextSpan span) : base(span) { }
+    }
+}

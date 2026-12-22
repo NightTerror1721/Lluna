@@ -10,6 +10,8 @@
     <RootNamespace>Lluna</RootNamespace>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Doc comments where they add something; not required on every enum member. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../src/Lluna/**/*.cs" />

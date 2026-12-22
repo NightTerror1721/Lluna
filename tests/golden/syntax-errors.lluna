@@ -1,0 +1,13 @@
+local x: = 1
+local y: Foo <const> = 2
+x = = 3
+do
+  type T = integer
+end
+local ok = 1
+--@lluna-ignore LN1012
+x = = 4
+--@lluna-ignore LN2001
+local fine = 5
+--@lluna-ignore
+local z = 6
