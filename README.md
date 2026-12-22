@@ -12,7 +12,11 @@ L2 (core types): binder with Lua 5.5's own scope rules, type checker (built-ins,
 nil safety, flow narrowing, `--!strict`/`--!nonstrict`/`--!nocheck`) and the Lua 5.5 library declarations.
 L3: structural interfaces (`extends`, methods, call signatures), generic functions and types (inference, `f::<T>()`,
 constraints, defaults, `Partial`/`Required`/`Readonly`/`Pick`/`Omit`) and `distinct`/`distinct opaque` ids.
-Modules, classes and enums come in L4–L5 (their names are `any` until then; `class`/`enum` report LN9004).
+L4: classes (fields, `new`, methods, statics, single inheritance with `super`, `private`/`protected`, `readonly`,
+`abstract`, `override`, `implements`, `get`/`set` properties, generic classes, typed metamethod operators) lowered to the
+plain Lua metatable idiom on the same lines; enums (inlined constants, auto-numbering, `@flags`, `E:values()`/`E:name(v)`,
+`assertNever`) and `x is T` (class, primitive or literal tests, with narrowing).
+Modules come in L5 (`export class` reports LN9004 until then).
 
 ## CLI
 ```

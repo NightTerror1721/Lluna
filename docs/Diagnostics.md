@@ -1,4 +1,4 @@
-# Lluna diagnostics catalogue (v0.3)
+# Lluna diagnostics catalogue (v0.4)
 
 Stable codes: never renumber or reuse a code; retire it instead. Text is English (Spanish table later, plan Q11).
 Severity: **E** error (no output for strict files), **W** warning, **I** info. `{0}` = argument.
@@ -117,11 +117,23 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4006 | E | '{0}' is private to class '{1}'. |
 | LN4007 | E | '{0}' is protected: only '{1}' and its subclasses can use it. |
 | LN4008 | E | Metamethod '{0}' is not allowed (host rule). |
-| LN4009 | E | Method called with '.': write '{0}:{1}(...)' or pass self. |
+| LN4009 | E | Method called with '.': write '{0}:{1}(...)' or pass self. (Reported when an instance method is called with '.' and no arguments.) |
+| LN4010 | E | Class '{0}' can only extend a class, not '{1}'. (Also: "cannot extend itself (circular inheritance)".) |
+| LN4011 | E | Abstract method '{0}' in class '{1}': make the class abstract or give the method a body. |
+| LN4012 | E | Method '{0}' of '{1}' is not compatible with '{2}.{0}': '{3}' is not assignable to '{4}'. (Compared without `self`.) |
+| LN4013 | E | Class '{0}' incorrectly implements '{1}': '{2}' has type '{3}', not '{4}'. |
+| LN4014 | E | 'new' cannot return a value: it returns the instance. |
+| LN4015 | E | The constructor of '{0}' must start with 'super.new(...)' (class '{1}' builds the instance). |
+| LN4016 | E | The default of field '{0}' must fit on one line (it is copied into 'new'). |
+| LN4017 | E | 'is' cannot test '{0}' at run time: test a class, a primitive type or a literal. (Generic classes: "cannot test the type arguments of …"; unchecked files: "'is' needs the type checker for this type".) |
+| LN4018 | E | 'is' with a union type tests its operand several times: use a local variable or a field. |
+| LN4019 | E | Class '{0}' must be declared before '{1}', which extends it (the base table is used when '{1}' is built). |
 | LN4101 | E | Duplicate enum value {0} in '{1}'. |
 | LN4102 | E | Enum '{0}' mixes integer and string values. |
 | LN4103 | E | Operator '{0}' on enum '{1}' requires '@flags'. |
 | LN4104 | E | assertNever: '{0}' is not exhaustive, missing {1}. |
+| LN4105 | E | '{0}' cannot name an enum member: it is the enum's own method ('{1}:{0}(...)'). (Reserved: `values`, `name`.) |
+| LN4106 | E | The value of enum member '{0}' must be an integer or a string. (Also: "A '@flags' enum must have integer values.") |
 | LN4201 | E | Type argument '{0}' does not satisfy the constraint '{1}'. |
 | LN4202 | E | Cannot infer type argument '{0}': give it with '::<...>'. |
 | LN4203 | E | Generic type '{0}' expects {1} type arguments, got {2}. (Calls: "Generic function '{0}' …"; a non-generic function given `::<...>`: "Function '{0}' is not generic: …".) |
@@ -142,6 +154,6 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN9001 | E | File too large ({0} bytes; limit {1}). |
 | LN9002 | E | Nesting too deep (limit {0}). |
 | LN9003 | E | Type too complex to check (instantiation depth {0}). |
-| LN9004 | E | '{0}' is not supported yet by this compiler version. |
+| LN9004 | E | '{0}' is not supported yet by this compiler version. (Since v0.4 only `export class`, until modules in L5.) |
 | LN9005 | E | Too many local variables (limit is {0}) in function. (Lua MAXVARS; compile-time constants take no slot) |
 | LN9999 | E | Internal compiler error: {0}. Please report it. |
