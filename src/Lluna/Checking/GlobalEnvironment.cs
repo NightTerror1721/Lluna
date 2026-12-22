@@ -72,7 +72,7 @@ namespace Lluna.Checking
             var order = new List<string>();
             var all = new List<SyntaxTree>(library);
             all.AddRange(declarations);
-            var aliases = new List<(TypeAliasDecl Decl, TypeId Alias, SyntaxTree Tree)>();
+            var aliases = new List<TypeId>();
             foreach (SyntaxTree tree in all)
             {
                 foreach (Stat s in tree.Root.Body.Statements)
@@ -84,7 +84,8 @@ namespace Lluna.Checking
                             string name = tree.Source.ToString(a.Name.Span);
                             TypeId alias = table.NewAlias(name);
                             resolver.Names[name] = alias;
-                            aliases.Add((a, alias, tree));
+                            resolver.AddPending(alias, a, tree.Source);
+                            aliases.Add(alias);
                             break;
                         }
                         case InterfaceDecl _: case ClassDecl _: case EnumDecl _:
@@ -93,13 +94,7 @@ namespace Lluna.Checking
                     }
                 }
             }
-            foreach (var (decl, alias, tree) in aliases)
-            {
-                resolver.Source = tree.Source;
-                resolver.PushTypeParams(decl.TypeParams);
-                table.SetAliasTarget(alias, resolver.Resolve(decl.Type));
-                resolver.PopTypeParams();
-            }
+            resolver.ResolvePending(aliases);
             foreach (SyntaxTree tree in all)
             {
                 resolver.Source = tree.Source;

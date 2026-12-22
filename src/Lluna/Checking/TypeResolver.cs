@@ -13,14 +13,23 @@ namespace Lluna.Checking
     public sealed class TypeResolver
     {
         private readonly TypeTable _t;
-        private readonly DiagnosticBag _diagnostics;
         private readonly Dictionary<string, TypeId> _builtins;
         private readonly List<HashSet<string>> _typeParams = new List<HashSet<string>>();
+        private readonly Dictionary<int, PendingAlias> _pending = new Dictionary<int, PendingAlias>();
+        private int _guard; // > 0 inside a table, array or function type: a recursive alias there is fine (lazy)
+
+        private sealed class PendingAlias
+        {
+            public PendingAlias(TypeAliasDecl decl, SourceText source) { Decl = decl; Source = source; }
+            public TypeAliasDecl Decl { get; }
+            public SourceText Source { get; }
+            public bool InProgress;
+        }
 
         public TypeResolver(TypeTable table, DiagnosticBag diagnostics)
         {
             _t = table;
-            _diagnostics = diagnostics;
+            Diagnostics = diagnostics;
             _builtins = new Dictionary<string, TypeId>(StringComparer.Ordinal)
             {
                 ["any"] = table.Any, ["unknown"] = table.Unknown, ["never"] = table.Never, ["boolean"] = table.Boolean,
@@ -28,6 +37,9 @@ namespace Lluna.Checking
                 ["table"] = table.Table, ["function"] = table.Function, ["thread"] = table.Thread, ["userdata"] = table.Userdata,
             };
         }
+
+        /// <summary>Where problems go (the checker swaps it while it speculates).</summary>
+        public DiagnosticBag Diagnostics { get; set; }
 
         /// <summary>Type names of the current file and environment (aliases, and L3/L4 names that resolve to <c>any</c>).</summary>
         public Dictionary<string, TypeId> Names { get; } = new Dictionary<string, TypeId>(StringComparer.Ordinal);
@@ -48,6 +60,87 @@ namespace Lluna.Checking
 
         public bool IsBuiltin(string name) => _builtins.ContainsKey(name);
 
+        /// <summary>
+        /// Registers an alias whose target is resolved later by <see cref="ResolvePending"/>, or on demand when another
+        /// type uses it first: aliases may refer to aliases declared after them.
+        /// </summary>
+        public void AddPending(TypeId alias, TypeAliasDecl decl, SourceText source) => _pending[alias.Index] = new PendingAlias(decl, source);
+
+        /// <summary>Resolves the alias now if it is still pending (aliases using <c>typeof</c> wait for their statement).</summary>
+        public void ResolveIfPending(TypeId alias) => ResolveAlias(alias);
+
+        /// <summary>True when the type mentions <c>typeof</c> (it depends on value types known only in statement order).</summary>
+        public static bool ContainsTypeof(TypeNode? node)
+        {
+            switch (node)
+            {
+                case null: return false;
+                case TypeofType _: return true;
+                case NamedType n: foreach (TypeNode a in n.TypeArgs) if (ContainsTypeof(a)) return true; return false;
+                case ArrayType a: return ContainsTypeof(a.Element);
+                case OptionalType o: return ContainsTypeof(o.Inner);
+                case UnionType u: foreach (TypeNode m in u.Members) if (ContainsTypeof(m)) return true; return false;
+                case IntersectionType x: foreach (TypeNode m in x.Members) if (ContainsTypeof(m)) return true; return false;
+                case TupleType t: foreach (TypeNode m in t.Elements) if (ContainsTypeof(m)) return true; return false;
+                case ParenType p: return ContainsTypeof(p.Inner);
+                case ShapeType sh:
+                    foreach (MemberNode m in sh.Members) if (ContainsTypeof(m.Type) || ContainsTypeof(m.Key)) return true;
+                    return false;
+                case FunctionType f:
+                    foreach (Param p in f.Parameters) if (ContainsTypeof(p.Type)) return true;
+                    if (f.Returns != null)
+                    {
+                        foreach (TypeNode r in f.Returns.Types) if (ContainsTypeof(r)) return true;
+                        if (ContainsTypeof(f.Returns.VarargType)) return true;
+                    }
+                    return false;
+                case OperatorType o: return ContainsTypeof(o.Operand);
+                case IndexedAccessType ia: return ContainsTypeof(ia.Target) || ContainsTypeof(ia.Key);
+                default: return false;
+            }
+        }
+
+        /// <summary>Resolves every pending alias (in registration order, dependencies first).</summary>
+        public void ResolvePending(IReadOnlyList<TypeId> aliases)
+        {
+            foreach (TypeId alias in aliases) ResolveAlias(alias);
+        }
+
+        private TypeId ResolveAlias(TypeId alias)
+        {
+            if (!_pending.TryGetValue(alias.Index, out PendingAlias? p)) return alias;
+            if (p.InProgress)
+            {
+                if (_guard > 0) return alias; // recursion through a table/array/function: resolved lazily
+                _pending.Remove(alias.Index);
+                Diagnostics.Error(3012, p.Decl.Name.Span, "Type alias '" + p.Source.ToString(p.Decl.Name.Span) + "' circularly references itself.");
+                _t.SetAliasTarget(alias, _t.Error);
+                return alias;
+            }
+            p.InProgress = true;
+            SourceText saved = Source;
+            int savedGuard = _guard;
+            List<HashSet<string>> savedParams = new List<HashSet<string>>(_typeParams);
+            _typeParams.Clear();
+            Source = p.Source;
+            _guard = 0;
+            PushTypeParams(p.Decl.TypeParams);
+            TypeId target = Resolve(p.Decl.Type);
+            _typeParams.Clear();
+            _typeParams.AddRange(savedParams);
+            Source = saved;
+            _guard = savedGuard;
+            if (_pending.Remove(alias.Index)) _t.SetAliasTarget(alias, target);
+            return alias;
+        }
+
+        private TypeId Guarded(TypeNode? node)
+        {
+            _guard++;
+            try { return Resolve(node); }
+            finally { _guard--; }
+        }
+
         public TypeId Resolve(TypeNode? node)
         {
             switch (node)
@@ -59,7 +152,7 @@ namespace Lluna.Checking
                 case LiteralType l:
                     return Literal(l.Kind, l.Span);
                 case ArrayType a:
-                    return _t.Array(Resolve(a.Element));
+                    return _t.Array(Guarded(a.Element));
                 case OptionalType o:
                     return _t.Optional(Resolve(o.Inner));
                 case UnionType u:
@@ -77,15 +170,19 @@ namespace Lluna.Checking
                 case TupleType tu:
                 {
                     var members = new TypeId[tu.Elements.Count];
-                    for (int i = 0; i < members.Length; i++) members[i] = Resolve(tu.Elements[i]);
+                    for (int i = 0; i < members.Length; i++) members[i] = Guarded(tu.Elements[i]);
                     return _t.Tuple(members);
                 }
                 case ParenType p:
                     return p.Inner == null ? _t.Nil : Resolve(p.Inner);
                 case ShapeType s:
-                    return Shape(s.Members, s.Span);
+                    _guard++;
+                    try { return Shape(s.Members, s.Span); }
+                    finally { _guard--; }
                 case FunctionType f:
-                    return Function(f);
+                    _guard++;
+                    try { return Function(f); }
+                    finally { _guard--; }
                 case OperatorType o:
                     return Operator(o);
                 case TypeofType t:
@@ -103,9 +200,9 @@ namespace Lluna.Checking
             if (n.Path.Count > 1) return _t.Any; // module-qualified types arrive with modules (L5)
             foreach (HashSet<string> scope in _typeParams)
                 if (scope.Contains(name)) return _t.Any; // generics arrive in L3: a type parameter is 'any' for now
-            if (_builtins.TryGetValue(name, out TypeId builtin) || Names.TryGetValue(name, out builtin))
-                return builtin;
-            _diagnostics.Error(3002, n.Span, "Unknown type '" + name + "'.");
+            if (_builtins.TryGetValue(name, out TypeId builtin)) return builtin;
+            if (Names.TryGetValue(name, out TypeId named)) return _pending.Count == 0 ? named : ResolveAlias(named);
+            Diagnostics.Error(3002, n.Span, "Unknown type '" + name + "'.");
             return _t.Error;
         }
 
@@ -149,7 +246,7 @@ namespace Lluna.Checking
                         string name = Source.ToString(m.Name!.Span);
                         if (!seen.Add(name))
                         {
-                            _diagnostics.Error(3003, m.Name.Span, "'" + name + "' is already declared in this scope.");
+                            Diagnostics.Error(3003, m.Name.Span, "'" + name + "' is already declared in this scope.");
                             continue;
                         }
                         fields.Add(new ShapeField(name, Resolve(m.Type), m.Optional, (m.Modifiers & Modifiers.Readonly) != 0));
@@ -264,7 +361,7 @@ namespace Lluna.Checking
             if (info.Kind == TypeKind.Map) return info.Element;
             if (info.Kind == TypeKind.Tuple && k.Kind == TypeKind.IntLiteral && k.Int >= 1 && k.Int <= info.Members.Length)
                 return info.Members[k.Int - 1];
-            _diagnostics.Error(2005, ia.Key.Span, "Property '" + _t.Display(key) + "' does not exist on type '" + _t.Display(target) + "'.");
+            Diagnostics.Error(2005, ia.Key.Span, "Property '" + _t.Display(key) + "' does not exist on type '" + _t.Display(target) + "'.");
             return _t.Error;
         }
     }

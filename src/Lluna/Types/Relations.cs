@@ -22,6 +22,9 @@ namespace Lluna.Types
         /// <summary>When true (<c>--!nonstrict</c>), <c>nil</c> fits every type (no nil safety).</summary>
         public bool NilAssignable { get; set; }
 
+        /// <summary>When true (<c>--!strictIndex</c>), values of a variadic tail may be missing (<c>T?</c>); else they are <c>T</c>.</summary>
+        public bool OptionalTails { get; set; }
+
         public bool IsAssignable(TypeId source, TypeId target)
         {
             source = _t.Resolve(source);
@@ -32,7 +35,8 @@ namespace Lluna.Types
             if (!_assumed.Add(key)) return true;
             bool result = Compute(source, target);
             _assumed.Remove(key);
-            if (_assumed.Count == 0) _cache[key] = result; // results that relied on assumptions are not stored
+            // assumptions only ever make a relation hold: a 'false' is final, a 'true' only without pending assumptions
+            if (!result || _assumed.Count == 0) _cache[key] = result;
             return result;
         }
 
@@ -72,7 +76,9 @@ namespace Lluna.Types
             {
                 foreach (TypeId m in si.Members)
                     if (IsAssignable(m, t)) return true;
-                return false;
+                // { a } & { b } fits { a, b }: the members together provide the fields
+                TypeId merged = tk == TypeKind.Shape ? _t.MergedShape(s) : s;
+                return merged != s && IsAssignable(merged, t);
             }
             switch (tk)
             {
@@ -212,7 +218,7 @@ namespace Lluna.Types
         private bool Param(TypeId targetParam, TypeId sourceParam) =>
             IsAssignable(targetParam, sourceParam) || (BivariantParameters && IsAssignable(sourceParam, targetParam));
 
-        /// <summary>Results: value i of the source must fit slot i of the target; missing values are nil.</summary>
+        /// <summary>Results: value i of the source must fit slot i of the target; missing values are nil, tail values its type.</summary>
         public bool IsPackAssignable(TypePack s, TypePack t)
         {
             int n = System.Math.Max(s.Count, t.Count);
@@ -220,7 +226,7 @@ namespace Lluna.Types
             {
                 TypeId tt = i < t.Count ? t.Types[i] : t.Tail;
                 if (tt.IsNone) break; // the target does not use more values
-                TypeId st = i < s.Count ? s.Types[i] : s.HasTail ? _t.Optional(s.Tail) : _t.Nil;
+                TypeId st = i < s.Count ? s.Types[i] : s.HasTail ? (OptionalTails ? _t.Optional(s.Tail) : s.Tail) : _t.Nil;
                 if (!IsAssignable(st, tt)) return false;
             }
             if (t.HasTail && s.HasTail && !IsAssignable(s.Tail, t.Tail)) return false;

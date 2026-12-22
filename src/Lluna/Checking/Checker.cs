@@ -36,6 +36,8 @@ namespace Lluna.Checking
         private readonly SourceText _src;
         private readonly BindResult _bind;
         private readonly GlobalEnvironment _env;
+        private readonly Dictionary<TypeAliasDecl, TypeId> _aliasOf = new Dictionary<TypeAliasDecl, TypeId>();
+        private List<Flow>? _breaks; // states at the 'break's of the innermost loop
         private readonly TypeTable _t;
         private readonly Relations _rel;
         private readonly TypeResolver _resolver;
@@ -48,7 +50,17 @@ namespace Lluna.Checking
         private readonly Dictionary<Symbol, Symbol> _pathRoots = new Dictionary<Symbol, Symbol>();
         private readonly HashSet<string> _reportedUnknown = new HashSet<string>(StringComparer.Ordinal);
         private readonly TypeId _unassigned;
-        private DiagnosticBag _diagnostics;
+        private DiagnosticBag _bag;
+
+        private DiagnosticBag _diagnostics
+        {
+            get => _bag;
+            set
+            {
+                _bag = value;
+                if (_resolver != null) _resolver.Diagnostics = value; // speculation captures type errors too
+            }
+        }
         private Flow _flow = new Flow();
         private FuncCtx _fn;
         private (Block Block, int Index) _position;
@@ -79,12 +91,13 @@ namespace Lluna.Checking
             _bind = bind;
             _env = env;
             _t = env.Table;
-            _rel = new Relations(_t) { BivariantParameters = strictness != Strictness.Strict, NilAssignable = strictness != Strictness.Strict };
+            _rel = new Relations(_t) { BivariantParameters = strictness != Strictness.Strict, NilAssignable = strictness != Strictness.Strict,
+                OptionalTails = strictIndex };
             _resolver = new TypeResolver(_t, diagnostics) { Source = _src, Typeof = ResolveTypeof };
             foreach (var pair in env.Types) _resolver.Names[pair.Key] = pair.Value;
             _strict = strictness == Strictness.Strict;
             _strictIndex = strictIndex;
-            _diagnostics = diagnostics;
+            _bag = diagnostics;
             _unassigned = _t.NewAlias("<unassigned>");
             _fn = new FuncCtx(null, null, _t.Any);
         }
@@ -136,13 +149,22 @@ namespace Lluna.Checking
             return errors;
         }
 
+        private static bool IsDecimalDigits(string text)
+        {
+            if (text.Length == 0) return false;
+            foreach (char c in text) if (c < '0' || c > '9') return false;
+            return true;
+        }
+
         /// <summary>Reports that <paramref name="source"/> does not fit <paramref name="target"/> (LN2001 or a more precise code).</summary>
         private void NotAssignable(TypeId source, TypeId target, TextSpan span, string? prefix = null)
         {
             TypeKind sk = _t.Info(source).Kind, tk = _t.Info(target).Kind;
             if ((sk == TypeKind.Integer || sk == TypeKind.IntLiteral) && tk == TypeKind.Float)
             {
-                Error(2104, span, "'integer' is not assignable to 'float' (write " + _src.ToString(span) + ".0).");
+                string text = _src.ToString(span);
+                string fix = sk == TypeKind.IntLiteral && IsDecimalDigits(text) ? text + ".0" : "(" + text + ") + 0.0";
+                Error(2104, span, "'integer' is not assignable to 'float' (write " + fix + ").");
                 return;
             }
             if ((sk == TypeKind.Float || sk == TypeKind.FloatLiteral || sk == TypeKind.Number) && tk == TypeKind.Integer)
@@ -165,7 +187,8 @@ namespace Lluna.Checking
 
         private void DeclareTypes(Block root)
         {
-            var aliases = new List<(TypeAliasDecl Decl, TypeId Alias)>();
+            var aliases = new List<TypeId>();
+            var declared = new HashSet<string>(StringComparer.Ordinal);
             foreach (Stat s in root.Statements)
             {
                 if (!(s is DeclStat d)) continue;
@@ -177,31 +200,39 @@ namespace Lluna.Checking
                         Error(3003, a.Name.Span, "'" + name + "' is already declared in this scope.");
                         continue;
                     }
+                    if (declared.Contains(name))
+                    {
+                        Error(3003, a.Name.Span, "'" + name + "' is already declared in this scope.");
+                        continue;
+                    }
+                    declared.Add(name);
                     TypeId alias = _t.NewAlias(name);
                     _resolver.Names[name] = alias;
-                    aliases.Add((a, alias));
+                    _resolver.AddPending(alias, a, _src);
+                    _aliasOf[a] = alias;
+                    if (!TypeResolver.ContainsTypeof(a.Type)) aliases.Add(alias); // 'typeof' aliases resolve at their statement
                 }
                 else if (s is InterfaceDecl || s is ClassDecl || s is EnumDecl)
                 {
                     _resolver.Names[name] = _t.Any; // L3/L4
                 }
             }
-            foreach (var (decl, alias) in aliases)
-            {
-                _resolver.PushTypeParams(decl.TypeParams);
-                TypeId target = _resolver.Resolve(decl.Type);
-                _resolver.PopTypeParams();
-                _t.SetAliasTarget(alias, _t.Resolve(target) == alias ? _t.Error : target);
-            }
+            _resolver.ResolvePending(aliases);
         }
 
         private TypeId ResolveTypeof(TypeofType t, SourceText source)
         {
             TypeId type;
-            if (_bind.References.TryGetValue(t.Path[0], out Reference r))
-                type = r.Symbol.Kind == SymbolKind.FreeGlobal ? GlobalType(t.Path[0], report: true) : DeclaredType(r.Symbol);
+            if (!_bind.References.TryGetValue(t.Path[0], out Reference r)) return _t.Error;
+            if (r.Symbol.Kind == SymbolKind.FreeGlobal)
+                type = GlobalType(t.Path[0], report: true);
+            else if (_types.ContainsKey(r.Symbol))
+                type = DeclaredType(r.Symbol);
             else
+            {
+                Error(2202, t.Path[0].Span, "Variable '" + r.Symbol.Name + "' is used before being assigned.");
                 return _t.Error;
+            }
             for (int i = 1; i < t.Path.Count; i++)
                 type = Member(type, Text(t.Path[i]), t.Path[i].Span);
             return type;

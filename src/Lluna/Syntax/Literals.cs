@@ -31,7 +31,7 @@ namespace Lluna.Syntax
                     return true;
                 }
                 string mantissa = p < 0 ? body : body.Substring(0, p);
-                int exponent = p < 0 ? 0 : int.Parse(body.Substring(p + 1), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+                int exponent = p < 0 ? 0 : HexExponent(body.Substring(p + 1));
                 double m = 0;
                 int scale = 0;
                 bool dot = false;
@@ -41,7 +41,7 @@ namespace Lluna.Syntax
                     m = m * 16 + HexDigit(c);
                     if (dot) scale -= 4;
                 }
-                number = m * Math.Pow(2, exponent + scale);
+                number = m == 0 ? 0 : m * Math.Pow(2, Math.Max(-4000, Math.Min(4000, (long)exponent + scale)));
                 return true;
             }
             if (text.IndexOf('.') < 0 && text.IndexOf('e') < 0 && text.IndexOf('E') < 0 &&
@@ -51,6 +51,16 @@ namespace Lluna.Syntax
                 return true; // a decimal integer that overflows reads as a float (l_str2d)
             }
             return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out number);
+        }
+
+        /// <summary>The binary exponent after 'p', saturated (huge exponents only mean 0 or infinity).</summary>
+        private static int HexExponent(string digits)
+        {
+            int i = 0, sign = 1;
+            if (i < digits.Length && (digits[i] == '+' || digits[i] == '-')) sign = digits[i++] == '-' ? -1 : 1;
+            long e = 0;
+            for (; i < digits.Length; i++) e = Math.Min(100000, e * 10 + (digits[i] - '0'));
+            return (int)(sign * e);
         }
 
         private static int HexDigit(char c) => c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;

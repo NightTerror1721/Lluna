@@ -101,9 +101,10 @@ namespace Lluna.Checking
                     Flow entry = LoopEntry(_flow, assigned);
                     _flow = entry;
                     Expr(s.Condition);
+                    List<Flow>? outer = EnterLoop();
                     _flow = Narrow(s.Condition, true, entry);
                     Block(s.Body);
-                    _flow = Narrow(s.Condition, false, entry);
+                    _flow = ExitLoop(Narrow(s.Condition, false, entry), outer);
                     break;
                 }
                 case RepeatStat s:
@@ -112,10 +113,11 @@ namespace Lluna.Checking
                     CollectAssigned(s.Body, assigned);
                     Flow entry = LoopEntry(_flow, assigned);
                     _flow = entry.Clone();
+                    List<Flow>? outer = EnterLoop();
                     Block(s.Body);
                     Expr(s.Condition);
-                    Flow exit = Narrow(s.Condition, true, _flow);
-                    _flow = LoopEntry(exit.Unreachable ? entry : exit, assigned);
+                    // the body ran from the widened entry, so its narrowings (and the condition's) hold at the exit
+                    _flow = ExitLoop(Narrow(s.Condition, true, _flow), outer);
                     break;
                 }
                 case NumericForStat s:
@@ -144,6 +146,9 @@ namespace Lluna.Checking
                     Return(s);
                     break;
                 case BreakStat _:
+                    if (!_flow.Unreachable) _breaks?.Add(_flow.Clone());
+                    _flow.Unreachable = true;
+                    break;
                 case GotoStat _:
                     _flow.Unreachable = true;
                     break;
@@ -151,6 +156,9 @@ namespace Lluna.Checking
                     // gotos may arrive from anywhere in the function: forget what was narrowed
                     _flow = LoopEntry(_flow, null);
                     _flow.Unreachable = false;
+                    break;
+                case TypeAliasDecl s:
+                    if (_aliasOf.TryGetValue(s, out TypeId alias)) _resolver.ResolveIfPending(alias); // aliases using 'typeof'
                     break;
                 case DeclStat _:
                     break; // type declarations were read before the statements
@@ -205,10 +213,14 @@ namespace Lluna.Checking
                 TypeId inferred = !_strict ? _t.Any : isConst ? value : Widen(value); // --!nonstrict: unannotated locals are 'any'
                 _types[sym] = inferred;
                 _flow.Reset(sym);
-                if (i < s.Values.Count && s.Values[i] is TableExpr && _t.Info(inferred).Kind == TypeKind.Shape)
+                if (i < s.Values.Count && IsTableConstruction(s.Values[i]) && _t.Info(inferred).Kind == TypeKind.Shape)
                     MarkExpando(sym);
             }
         }
+
+        /// <summary><c>{...}</c> or <c>setmetatable({...}, mt)</c>: a new table whose fields the following code may add.</summary>
+        private bool IsTableConstruction(Expr e) =>
+            e is TableExpr || (e is CallExpr c && c.Arguments.Count >= 1 && c.Arguments[0] is TableExpr && IntrinsicPath(c) == "setmetatable");
 
         private void MarkExpando(Symbol sym)
         {
@@ -266,6 +278,10 @@ namespace Lluna.Checking
                         else _flow.Reset(path);
                     }
                 }
+                else if (target is IndexExpr ix && Target(ix.Target) is Symbol owner)
+                {
+                    ResetPaths(owner); // u["target"] = nil (or any key): forget what was narrowed under u
+                }
             }
         }
 
@@ -295,7 +311,7 @@ namespace Lluna.Checking
             if (NumericKind(start) == TypeKind.Integer && NumericKind(step) == TypeKind.Integer) var = _t.Integer;
             else if (NumericKind(start) == TypeKind.Float || NumericKind(step) == TypeKind.Float) var = _t.Float;
             else var = _t.Number;
-            if (_t.IsAnyLike(start) && _t.IsAnyLike(step)) var = _t.Number;
+            if ((_t.IsAnyLike(start) || _t.IsAnyLike(step)) && var == _t.Integer) var = _t.Number; // unknown at compile time
             if (s.Variable.Type != null)
             {
                 TypeId annotated = _resolver.Resolve(s.Variable.Type);
@@ -343,8 +359,33 @@ namespace Lluna.Checking
             CollectAssigned(body, assigned);
             Flow entry = LoopEntry(_flow, assigned);
             _flow = entry.Clone();
+            List<Flow>? outer = EnterLoop();
             Block(body);
-            _flow = entry;
+            _flow = ExitLoop(entry, outer);
+        }
+
+        private bool IsPendingExpando(Expr containerExpr, string name)
+        {
+            if (!(containerExpr is NameExpr n) || !_bind.References.TryGetValue(n.Name, out Reference r) || !_expando.Contains(r.Symbol))
+                return false;
+            TypeInfo info = _t.Info(DeclaredType(r.Symbol));
+            int i = info.Kind == TypeKind.Shape ? Relations.FindField(info.Fields, name) : -1;
+            return i >= 0 && _t.IsAnyLike(info.Fields[i].Type);
+        }
+
+        private List<Flow>? EnterLoop()
+        {
+            List<Flow>? outer = _breaks;
+            _breaks = new List<Flow>();
+            return outer;
+        }
+
+        /// <summary>The state after a loop: its normal exit joined with every <c>break</c>.</summary>
+        private Flow ExitLoop(Flow exit, List<Flow>? outer)
+        {
+            foreach (Flow b in _breaks!) exit = Merge(exit, b);
+            _breaks = outer;
+            return exit;
         }
 
         private void FunctionStatement(FunctionStat s)
@@ -370,7 +411,9 @@ namespace Lluna.Checking
             NameNode field = s.Method ?? s.Path[s.Path.Count - 1];
             expected = MemberSlot(container, Text(field), field.Span, containerExpr);
             if (s.Method != null) self = container;
-            TypeId fnType = Function(s.Body, expected, self, s.Span);
+            // a new field of a module table ('function M.f(x)') gives no context: strict still wants typed parameters
+            TypeId context = IsPendingExpando(containerExpr, Text(field)) ? TypeId.None : expected;
+            TypeId fnType = Function(s.Body, context, self, s.Span);
             CheckAssignable(fnType, expected, field.Span);
             RefineField(containerExpr, Text(field), fnType);
         }
@@ -442,7 +485,7 @@ namespace Lluna.Checking
                 }
                 default:
                 {
-                    Symbol? s = Target(cond);
+                    Symbol? s = Target(cond, input);
                     if (s == null) return input.Clone();
                     TypeId t = CurrentOf(s, input);
                     if (t == _unassigned) return input.Clone();
@@ -454,11 +497,14 @@ namespace Lluna.Checking
         }
 
         /// <summary>A narrowable reference: a name (local, parameter, global).</summary>
-        private Symbol? Target(Expr e)
+        private Symbol? Target(Expr e) => Target(e, _flow);
+
+        /// <summary>A narrowable reference; a field path's type is read in <paramref name="flow"/> (a condition's input).</summary>
+        private Symbol? Target(Expr e, Flow flow)
         {
             while (e is ParenExpr p) e = p.Inner;
             if (e is NameExpr n && _bind.References.TryGetValue(n.Name, out Reference r)) return r.Symbol;
-            if (e is FieldExpr f && Target(f.Target) is Symbol owner) return PathSymbol(owner, Text(f.Name), f);
+            if (e is FieldExpr f && Target(f.Target, flow) is Symbol owner) return PathSymbol(owner, Text(f.Name), f, flow);
             return null;
         }
 
@@ -466,7 +512,7 @@ namespace Lluna.Checking
         /// A field path (<c>u.target</c>, <c>a.b.c</c>) narrowed like a variable. Its declared type is the field's type
         /// when first seen; assignments to the root or the path reset it.
         /// </summary>
-        private Symbol PathSymbol(Symbol owner, string field, FieldExpr expr)
+        private Symbol PathSymbol(Symbol owner, string field, FieldExpr expr, Flow flow)
         {
             var key = (owner, field);
             if (!_paths.TryGetValue(key, out Symbol? path))
@@ -475,9 +521,9 @@ namespace Lluna.Checking
                 _paths.Add(key, path);
                 _pathRoots[path] = owner;
             }
-            if (!_flow.TryGet(path, out _))
+            if (!flow.TryGet(path, out _))
             {
-                DiagnosticBagSwap(() => _types[path] = Member(CurrentOf(owner, _flow), field, expr.Name.Span));
+                DiagnosticBagSwap(() => _types[path] = Member(CurrentOf(owner, flow), field, expr.Name.Span));
             }
             return path;
         }
@@ -522,7 +568,7 @@ namespace Lluna.Checking
                 string? path = call.Callee is NameExpr cn && IsFreeGlobalIn(cn.Name, input) ? Text(cn.Name)
                     : call.Callee is FieldExpr cf && cf.Target is NameExpr root && IsFreeGlobalIn(root.Name, input) ? Text(root.Name) + "." + Text(cf.Name)
                     : null;
-                Symbol? arg = Target(call.Arguments[0]);
+                Symbol? arg = Target(call.Arguments[0], input);
                 TypeInfo li = _t.Info(literal);
                 if (arg == null || li.Kind != TypeKind.StringLiteral) return false;
                 if (path == "type") result = Apply(input, arg, t => ByLuaType(t, li.Text!, equal));
@@ -530,13 +576,16 @@ namespace Lluna.Checking
                 return result != null;
             }
             // x.kind == "warrior" on a union of shapes (discriminated union)
-            if (subject is FieldExpr field && Target(field.Target) is Symbol owner)
+            if (subject is FieldExpr field && Target(field.Target, input) is Symbol owner)
             {
                 string name = Text(field.Name);
                 result = Apply(input, owner, t => ByDiscriminant(t, name, literal, equal));
+                // and the path itself: 'u.target ~= nil' makes u.target non-nil
+                Symbol path = PathSymbol(owner, name, field, result);
+                result = Apply(result, path, t => ByLiteral(t, literal, equal));
                 return true;
             }
-            Symbol? s = Target(subject);
+            Symbol? s = Target(subject, input);
             if (s == null) return false;
             result = Apply(input, s, t => ByLiteral(t, literal, equal));
             return true;
@@ -570,13 +619,15 @@ namespace Lluna.Checking
         private TypeId ByLiteral(TypeId t, TypeId literal, bool equal)
         {
             var kept = new List<TypeId>();
+            TypeId alternate = NumericTwin(literal);
             foreach (TypeId m in _t.MembersOf(t))
             {
-                bool same = m == literal;
+                bool same = m == literal || m == alternate;
                 if (equal)
                 {
                     if (same) kept.Add(m);
                     else if (_rel.IsAssignable(literal, m) && !IsUnit(m)) kept.Add(literal);
+                    else if (!alternate.IsNone && _rel.IsAssignable(alternate, m) && !IsUnit(m)) kept.Add(alternate); // 0 == 0.0
                     else if (_t.KindOf(m) == TypeKind.Unknown) kept.Add(literal);
                 }
                 else if (!same)
@@ -585,6 +636,17 @@ namespace Lluna.Checking
                 }
             }
             return _t.Union(kept);
+        }
+
+        /// <summary>The same number as the other subtype (<c>0</c> ↔ <c>0.0</c>): Lua's == compares numbers by value.</summary>
+        private TypeId NumericTwin(TypeId literal)
+        {
+            TypeInfo info = _t.Info(literal);
+            if (info.Kind == TypeKind.IntLiteral) return _t.FloatLiteral(info.Int);
+            if (info.Kind == TypeKind.FloatLiteral && info.Float >= -9.2233720368547758e18 && info.Float < 9.2233720368547758e18 &&
+                System.Math.Floor(info.Float) == info.Float)
+                return _t.IntLiteral((long)info.Float);
+            return TypeId.None;
         }
 
         private bool IsUnit(TypeId t)
@@ -644,13 +706,16 @@ namespace Lluna.Checking
                     continue;
                 }
                 int i = Relations.FindField(info.Fields, field);
+                bool isNil = _t.KindOf(literal) == TypeKind.Nil;
                 if (i < 0)
                 {
-                    if (!equal) kept.Add(m);
+                    if (!equal || isNil) kept.Add(m); // a missing field reads as nil
                     continue;
                 }
-                TypeId ft = info.Fields[i].Type;
-                bool canEqual = _rel.IsAssignable(literal, ft);
+                TypeId ft = info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type;
+                TypeId twin = NumericTwin(literal);
+                bool canEqual = _rel.IsAssignable(literal, ft) || (!twin.IsNone && _rel.IsAssignable(twin, ft)) || _t.IsAnyLike(ft) ||
+                    _t.KindOf(_t.Resolve(ft)) == TypeKind.Unknown;
                 bool alwaysEqual = _t.Resolve(ft) == literal;
                 if (equal ? canEqual : !alwaysEqual) kept.Add(m);
             }

@@ -476,8 +476,11 @@ namespace Lluna.Binding
                 case ReturnStat s:
                     Exprs(s.Values);
                     break;
+                case TypeAliasDecl s:
+                    BindType(s.Type); // 'typeof x' in an alias refers to the values visible here
+                    break;
                 case DeclStat _:
-                    break; // type-level declarations: the checker reads them
+                    break; // other type-level declarations: the checker reads them (L3+)
             }
         }
 

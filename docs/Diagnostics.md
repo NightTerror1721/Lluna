@@ -1,4 +1,4 @@
-# Lluna diagnostics catalogue (v0.1)
+# Lluna diagnostics catalogue (v0.2)
 
 Stable codes: never renumber or reuse a code; retire it instead. Text is English (Spanish table later, plan Q11).
 Severity: **E** error (no output for strict files), **W** warning, **I** info. `{0}` = argument.
@@ -76,7 +76,7 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2101 | E | Integer literal {0} is not a member of enum '{1}'. |
 | LN2102 | E | String literal "{0}" is not assignable to '{1}'. |
 | LN2103 | E | 'float' value used where 'integer' is required (use math.tointeger or //). |
-| LN2104 | E | 'integer' is not assignable to 'float' (write {0}.0). |
+| LN2104 | E | 'integer' is not assignable to 'float' (write {0}). |
 | LN2201 | E | Value may be nil: '{0}' has type '{1}'. |
 | LN2202 | E | Variable '{0}' is used before being assigned. |
 | LN2203 | W | Non-nil assertion on a value that is never nil. |
@@ -103,6 +103,7 @@ L2 modes: `--!strict` (default in `.lluna`) reports LN2301, LN2305, LN3001 and n
 | LN3009 | — | *Retired before use* (became LN1029: a Lua compile error must not be suppressible). |
 | LN3010 | E | '{0}' is not a member of the expected table type '{1}' (did you mean '{2}'?). |
 | LN3011 | E | Conflicting declarations of '{0}': {1} and {2}. |
+| LN3012 | E | Type alias '{0}' circularly references itself. |
 
 ## LN4xxx — classes, interfaces, enums, generics
 | Code | Sev | Message |

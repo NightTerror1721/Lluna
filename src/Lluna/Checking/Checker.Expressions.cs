@@ -20,7 +20,7 @@ namespace Lluna.Checking
             if (e is CallExpr || (e is LiteralExpr l && l.Kind == LiteralKind.Vararg))
             {
                 TypePack p = Pack(e, expected);
-                return p.Count > 0 ? p.Types[0] : p.HasTail ? _t.Optional(p.Tail) : _t.Nil;
+                return At(p, 0);
             }
             return Single(e, expected);
         }
@@ -357,7 +357,7 @@ namespace Lluna.Checking
                                     slots.Add(MemberSlot(m, k.Text!, x.Key.Span, x.Target));
                                     continue;
                                 }
-                                if (!info.Key.IsNone && _rel.IsAssignable(key, info.Key)) { slots.Add(info.Value); continue; }
+                                if (!info.Key.IsNone && _rel.IsAssignable(key, info.Key)) { slots.Add(_t.Optional(info.Value)); continue; } // entries may be removed
                                 if (_t.IsAnyLike(key)) { slots.Add(_t.Any); continue; }
                                 break;
                             default:
@@ -394,7 +394,7 @@ namespace Lluna.Checking
                             slots.Add(info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type);
                             continue;
                         }
-                        if (!info.Key.IsNone && _rel.IsAssignable(_t.StringLiteral(name), info.Key)) { slots.Add(info.Value); continue; }
+                        if (!info.Key.IsNone && _rel.IsAssignable(_t.StringLiteral(name), info.Key)) { slots.Add(_t.Optional(info.Value)); continue; }
                         if (TryExpand(targetExpr, name, out TypeId expanded)) { slots.Add(expanded); continue; }
                         Error(2005, span, "Property '" + name + "' does not exist on type '" + Show(container) + "'.");
                         return _t.Error;
@@ -404,8 +404,8 @@ namespace Lluna.Checking
                         if (_rel.IsAssignable(_t.StringLiteral(name), info.Key)) { slots.Add(_t.Optional(info.Element)); continue; }
                         Error(2005, span, "Property '" + name + "' does not exist on type '" + Show(container) + "'.");
                         return _t.Error;
-                    case TypeKind.Any: case TypeKind.Table: case TypeKind.Error:
-                        slots.Add(info.Kind == TypeKind.Error ? _t.Error : _t.Any);
+                    case TypeKind.Any: case TypeKind.Table: case TypeKind.Error: case TypeKind.Userdata: case TypeKind.Never:
+                        slots.Add(info.Kind == TypeKind.Error ? _t.Error : _t.Any); // like reads: userdata members are 'any'
                         continue;
                     case TypeKind.Unknown:
                         Error(2303, span, "'unknown' must be narrowed before use.");
@@ -450,6 +450,12 @@ namespace Lluna.Checking
             _flow.Reset(s);
         }
 
+        /// <summary>
+        /// The inferred type of a table field from its first value. A field set to <c>nil</c> is a slot for later
+        /// values: <c>unknown</c> (anything fits; reads must be narrowed or annotated).
+        /// </summary>
+        private TypeId FieldType(TypeId value) => _t.KindOf(_t.Resolve(value)) == TypeKind.Nil ? _t.Unknown : Widen(value);
+
         /// <summary>Sets the type of an expando field once its definition is checked (it was 'any' while pending).</summary>
         private void RefineField(Expr targetExpr, string name, TypeId type)
         {
@@ -457,7 +463,7 @@ namespace Lluna.Checking
             {
                 TypeInfo info = _t.Info(DeclaredType(r.Symbol));
                 int i = Relations.FindField(info.Fields, name);
-                if (info.Kind == TypeKind.Shape && i >= 0 && _t.IsAnyLike(info.Fields[i].Type)) AddField(r.Symbol, name, Widen(type));
+                if (info.Kind == TypeKind.Shape && i >= 0 && _t.IsAnyLike(info.Fields[i].Type)) AddField(r.Symbol, name, FieldType(type));
             }
         }
 
@@ -591,36 +597,80 @@ namespace Lluna.Checking
         private TypeId Table(TableExpr t, TypeId expected)
         {
             TypeId target = expected.IsNone ? TypeId.None : PickTableTarget(t, expected);
-            if (!target.IsNone)
-            {
-                TypeInfo info = _t.Info(target);
-                switch (info.Kind)
-                {
-                    case TypeKind.Array: return TableAsArray(t, target, info);
-                    case TypeKind.Tuple: return TableAsTuple(t, target, info);
-                    case TypeKind.Map: return TableAsMap(t, target, info);
-                    case TypeKind.Shape: return TableAsShape(t, target, info);
-                }
-            }
-            return InferTable(t);
+            return target.IsNone ? InferTable(t) : TableAs(t, target);
         }
 
+        private TypeId TableAs(TableExpr t, TypeId target)
+        {
+            TypeInfo info = _t.Info(target);
+            switch (info.Kind)
+            {
+                case TypeKind.Array: return TableAsArray(t, target, info);
+                case TypeKind.Tuple: return TableAsTuple(t, target, info);
+                case TypeKind.Map: return TableAsMap(t, target, info);
+                case TypeKind.Shape: return TableAsShape(t, target, info);
+                default: return InferTable(t);
+            }
+        }
+
+        /// <summary>
+        /// The member of the expected type a table constructor is checked against: the right kind (list or record),
+        /// then the first one whose literal fields (discriminants) agree, then the first that checks without errors.
+        /// </summary>
         private TypeId PickTableTarget(TableExpr t, TypeId expected)
         {
             bool positional = t.Fields.Count > 0;
             foreach (TableField f in t.Fields)
                 if (f.Kind != TableFieldKind.Positional) positional = false;
             TypeId fallback = TypeId.None;
-            foreach (TypeId m in _t.MembersOf(expected))
+            List<TypeId>? candidates = null;
+            foreach (TypeId member in _t.MembersOf(expected))
             {
+                TypeId m = _t.MergedShape(member); // a literal for 'A & B' is checked against their fields together
                 TypeKind k = _t.Info(m).Kind;
                 bool list = k == TypeKind.Array || k == TypeKind.Tuple;
                 bool record = k == TypeKind.Shape || k == TypeKind.Map;
                 if (!list && !record) continue;
-                if (t.Fields.Count == 0 || list == positional) return m;
                 if (fallback.IsNone) fallback = m;
+                if (t.Fields.Count != 0 && list != positional) continue;
+                if (k == TypeKind.Shape && !DiscriminantsAgree(t, _t.Info(m))) continue;
+                (candidates ??= new List<TypeId>()).Add(m);
             }
-            return fallback;
+            if (candidates == null) return fallback;
+            if (candidates.Count == 1) return candidates[0];
+            foreach (TypeId m in candidates)
+            {
+                TypeId target = m;
+                if (Speculate(() => TableAs(t, target)) == 0) return m;
+            }
+            return candidates[0];
+        }
+
+        /// <summary>False when a named field with a literal value contradicts the shape's literal-typed field.</summary>
+        private bool DiscriminantsAgree(TableExpr t, TypeInfo shape)
+        {
+            foreach (TableField f in t.Fields)
+            {
+                if (f.Kind != TableFieldKind.Named || !(f.Value is LiteralExpr)) continue;
+                int i = Relations.FindField(shape.Fields, Text(f.Name!));
+                if (i < 0) continue;
+                TypeId declared = shape.Fields[i].Type;
+                if (!IsLiteralType(declared)) continue;
+                if (!_rel.IsAssignable(Single(f.Value, TypeId.None), declared)) return false;
+            }
+            return true;
+        }
+
+        private bool IsLiteralType(TypeId t)
+        {
+            foreach (TypeId m in _t.MembersOf(t))
+            {
+                TypeKind k = _t.KindOf(m);
+                if (k != TypeKind.StringLiteral && k != TypeKind.BoolLiteral && k != TypeKind.IntLiteral && k != TypeKind.FloatLiteral &&
+                    k != TypeKind.Nil)
+                    return false;
+            }
+            return true;
         }
 
         private TypeId TableAsArray(TableExpr t, TypeId target, TypeInfo info)
@@ -631,8 +681,12 @@ namespace Lluna.Checking
                 if (f.Kind != TableFieldKind.Positional)
                 {
                     TypeId key = f.Key != null ? Expr(f.Key) : _t.StringLiteral(Text(f.Name!));
+                    if (f.Kind == TableFieldKind.Keyed && _rel.IsAssignable(key, _t.Integer))
+                    {
+                        CheckAssignable(Expr(f.Value, info.Element), info.Element, f.Value.Span); // { [1] = v }
+                        continue;
+                    }
                     Expr(f.Value);
-                    if (f.Kind == TableFieldKind.Keyed && _rel.IsAssignable(key, _t.Integer)) continue;
                     Error(2007, f.Span, "Object literal may only specify known properties: '" + (f.Name != null ? Text(f.Name) : Show(key)) +
                         "' is not in type '" + Show(target) + "'.");
                     continue;
@@ -764,7 +818,7 @@ namespace Lluna.Checking
                     f.Kind == TableFieldKind.Keyed && f.Key is LiteralExpr l && l.Kind == LiteralKind.String ? Literals.DecodeString(_src.Slice(l.Span)) : null;
                 if (name != null)
                 {
-                    TypeId v = Widen(Expr(f.Value));
+                    TypeId v = FieldType(Expr(f.Value));
                     if (names.Add(name)) fields.Add(new ShapeField(name, v, false, false));
                     continue;
                 }

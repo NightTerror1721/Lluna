@@ -31,6 +31,77 @@ namespace Lluna.Checking
             return Invoke(fn, c, self);
         }
 
+        /// <summary>
+        /// <c>setmetatable(t, mt)</c> where <c>mt.__index</c> is a table: the result also has that table's fields
+        /// (methods of the class idiom <c>C.__index = C</c>). Metamethods (<c>__*</c>) are not copied.
+        /// </summary>
+        private TypeId WithIndex(TypeId t, TypeId mt, Expr? mtExpr)
+        {
+            TypeInfo ti = _t.Info(t), mi = _t.Info(mt);
+            if (ti.Kind != TypeKind.Shape || mi.Kind != TypeKind.Shape) return t;
+            int at = Relations.FindField(mi.Fields, "__index");
+            if (at < 0) return t;
+            TypeId index = _t.Resolve(mi.Fields[at].Type);
+            // 'C.__index = C' not checked yet (pending 'any'): the module table itself
+            if (_t.IsAnyLike(index) && mtExpr is NameExpr n && _bind.References.TryGetValue(n.Name, out Reference r) && _expando.Contains(r.Symbol))
+                index = _t.Resolve(mt);
+            TypeInfo ii = _t.Info(index);
+            if (ii.Kind != TypeKind.Shape) return t;
+            var fields = new List<ShapeField>(ti.Fields);
+            foreach (ShapeField f in ii.Fields)
+                if (!f.Name.StartsWith("__", System.StringComparison.Ordinal) && Relations.FindField(ti.Fields, f.Name) < 0) fields.Add(f);
+            return _t.Shape(fields.ToArray(), ti.Key, ti.Value);
+        }
+
+        private bool AllCallable(TypeId[] members)
+        {
+            foreach (TypeId m in members)
+            {
+                TypeKind k = _t.Info(m).Kind;
+                if (k != TypeKind.Func && k != TypeKind.Intersection && k != TypeKind.Function) return false;
+            }
+            return true;
+        }
+
+        /// <summary>No argument is a function or table literal (whose type depends on the parameter it goes to).</summary>
+        private static bool ContextFree(IReadOnlyList<Expr> args)
+        {
+            foreach (Expr a in args)
+            {
+                Expr e = a;
+                while (e is ParenExpr p) e = p.Inner;
+                if (e is FunctionExpr || e is TableExpr) return false;
+            }
+            return true;
+        }
+
+        /// <summary>Whether already-checked argument types fit an overload (arity included).</summary>
+        private bool Fits(TypeId overload, TypeId self, TypePack args)
+        {
+            TypeInfo info = _t.Info(overload);
+            FuncParam[] ps = info.Params;
+            var values = new List<TypeId>(args.Count + 1);
+            if (!self.IsNone) values.Add(self);
+            values.AddRange(args.Types);
+            for (int i = 0; i < ps.Length; i++)
+            {
+                TypeId v = i < values.Count ? values[i] : args.HasTail ? args.Tail : TypeId.None;
+                if (v.IsNone)
+                {
+                    if (!ps[i].Optional && !_rel.IsAssignable(_t.Nil, ps[i].Type)) return false;
+                    continue;
+                }
+                if (!_rel.IsAssignable(v, ps[i].Type)) return false;
+            }
+            for (int i = ps.Length; i < values.Count; i++)
+            {
+                if (info.VarargParam.IsNone) return !_strict;
+                if (!_rel.IsAssignable(values[i], info.VarargParam)) return false;
+            }
+            if (args.HasTail && !info.VarargParam.IsNone && !_rel.IsAssignable(args.Tail, info.VarargParam)) return false;
+            return true;
+        }
+
         private TypePack Invoke(TypeId fn, CallExpr c, TypeId self)
         {
             TypeId callee = fn;
@@ -51,6 +122,19 @@ namespace Lluna.Checking
                         if (_t.Info(m).Kind == TypeKind.Func) overloads.Add(m);
                     if (overloads.Count == 0) goto default;
                     if (overloads.Count == 1) return Signature(overloads[0], c, self, report: true);
+                    if (ContextFree(c.Arguments))
+                    {
+                        // arguments need no expected type: check them once and match by type (nested overloaded calls stay linear)
+                        TypePack argPack = List(c.Arguments, null, TypeId.None);
+                        foreach (TypeId o in overloads)
+                            if (Fits(o, self, argPack)) return _t[_t.Resolve(o)].Results;
+                        var shown = new List<string>();
+                        if (!self.IsNone) shown.Add(Show(self));
+                        foreach (TypeId a in argPack.Types) shown.Add(Show(a));
+                        if (argPack.HasTail) shown.Add("..." + Show(argPack.Tail));
+                        Error(2013, c.Span, "No overload matches this call: (" + string.Join(", ", shown) + ").");
+                        return _t[_t.Resolve(overloads[0])].Results;
+                    }
                     foreach (TypeId o in overloads)
                     {
                         TypeId candidate = o;
@@ -62,6 +146,27 @@ namespace Lluna.Checking
                     foreach (Expr a in c.Arguments) args.Add(Show(Expr(a)));
                     Error(2013, c.Span, "No overload matches this call: (" + string.Join(", ", args) + ").");
                     return _t[_t.Resolve(overloads[0])].Results;
+                }
+                case TypeKind.Union when AllCallable(info.Members):
+                {
+                    // a union of functions: the call must suit every member; the results are their union
+                    TypeId failing = TypeId.None;
+                    foreach (TypeId m in info.Members)
+                    {
+                        TypeId member = m;
+                        if (Speculate(() => Invoke(member, c, self)) > 0) { failing = m; break; }
+                    }
+                    if (!failing.IsNone) return Invoke(failing, c, self);
+                    var results = new List<TypePack>();
+                    foreach (TypeId m in info.Members)
+                    {
+                        TypeId member = m;
+                        TypePack r = TypePack.Empty;
+                        Speculate(() => r = Invoke(member, c, self));
+                        results.Add(r);
+                    }
+                    foreach (Expr a in c.Arguments) Expr(a); // record the argument types once, outside speculation
+                    return MergeReturns(results, false);
                 }
                 case TypeKind.Any: case TypeKind.Error: case TypeKind.Function: case TypeKind.Table: case TypeKind.Never:
                     foreach (Expr a in c.Arguments) Expr(a);
@@ -216,7 +321,7 @@ namespace Lluna.Checking
                     TypeId mt = Arg(1);
                     if (!_rel.IsAssignable(t, _t.Table)) NotAssignable(t, _t.Table, args.Count > 0 ? args[0].Span : c.Span, "Argument 1: ");
                     if (!_rel.IsAssignable(mt, _t.Optional(_t.Table))) NotAssignable(mt, _t.Optional(_t.Table), args.Count > 1 ? args[1].Span : c.Span, "Argument 2: ");
-                    return One(t);
+                    return One(WithIndex(t, mt, args.Count > 1 ? args[1] : null));
                 }
                 case "table.insert":
                 {
@@ -381,6 +486,8 @@ namespace Lluna.Checking
             // the body
             FuncCtx outerFn = _fn;
             Flow outerFlow = _flow;
+            List<Flow>? outerBreaks = _breaks;
+            _breaks = null;
             _fn = new FuncCtx(outerFn, declared, vararg.IsNone ? _t.Nil : vararg);
             _flow = new Flow();
             foreach (var pair in outerFlow.Narrowings)
@@ -401,6 +508,7 @@ namespace Lluna.Checking
                 results = _strict ? MergeReturns(_fn.Returns, !_flow.Unreachable) : _t.AnyPack;
             }
             _fn = outerFn;
+            _breaks = outerBreaks;
             _flow = outerFlow;
             _resolver.PopTypeParams();
             return _t.Func(ps.ToArray(), vararg, results);

@@ -288,7 +288,7 @@ namespace Lluna.Types
             System.Array.Sort(sorted, (a, b) => string.CompareOrdinal(a.Name, b.Name));
             var key = new StringBuilder("h");
             foreach (ShapeField f in sorted)
-                key.Append(f.Name).Append(f.Optional ? '?' : ':').Append(f.Readonly ? "r" : "").Append(f.Type.Index).Append(';');
+                key.Append(f.Name.Length).Append('#').Append(f.Name).Append(f.Optional ? '?' : ':').Append(f.Readonly ? "r" : "").Append(f.Type.Index).Append(';');
             key.Append('[').Append(indexKey.Index).Append(',').Append(indexValue.Index);
             return Add(new TypeInfo(TypeKind.Shape) { Fields = sorted, Key = indexKey, Value = indexValue }, key.ToString());
         }
@@ -296,7 +296,7 @@ namespace Lluna.Types
         public TypeId Func(FuncParam[] parameters, TypeId varargParam, TypePack results)
         {
             var key = new StringBuilder("F");
-            foreach (FuncParam p in parameters) key.Append(p.Name).Append(p.Optional ? '?' : ':').Append(p.Type.Index).Append(',');
+            foreach (FuncParam p in parameters) key.Append(p.Name?.Length ?? -1).Append('#').Append(p.Name).Append(p.Optional ? '?' : ':').Append(p.Type.Index).Append(',');
             key.Append("..").Append(varargParam.Index).Append("->").Append(Join(results.Types)).Append("..").Append(results.Tail.Index);
             // parameter names only document (relations ignore them) but they are part of the key so messages show the right ones
             return Add(new TypeInfo(TypeKind.Func) { Params = parameters, VarargParam = varargParam, Results = results }, key.ToString());
@@ -373,9 +373,14 @@ namespace Lluna.Types
                 into.Add(r);
         }
 
+        /// <summary>
+        /// An intersection keeps its members in order (deduplicated): overloads of a declared function are tried in
+        /// declaration order.
+        /// </summary>
         public TypeId Intersection(IReadOnlyList<TypeId> members)
         {
-            var set = new SortedSet<int>();
+            var list = new List<TypeId>();
+            var seen = new HashSet<int>();
             foreach (TypeId m in members)
             {
                 TypeId r = Resolve(m);
@@ -383,15 +388,59 @@ namespace Lluna.Types
                 if (k == TypeKind.Never || k == TypeKind.Error) return r;
                 if (k == TypeKind.Any) return Any;
                 if (k == TypeKind.Unknown) continue;
-                if (k == TypeKind.Intersection) foreach (TypeId x in this[r].Members) set.Add(x.Index);
-                else set.Add(r.Index);
+                if (k == TypeKind.Intersection)
+                {
+                    foreach (TypeId x in this[r].Members) if (seen.Add(x.Index)) list.Add(x);
+                }
+                else if (seen.Add(r.Index))
+                {
+                    list.Add(r);
+                }
             }
-            if (set.Count == 0) return Unknown;
-            var sorted = new TypeId[set.Count];
-            int i = 0;
-            foreach (int index in set) sorted[i++] = new TypeId(index);
-            if (sorted.Length == 1) return sorted[0];
-            return Add(new TypeInfo(TypeKind.Intersection) { Members = sorted }, "I" + Join(sorted));
+            if (list.Count == 0) return Unknown;
+            if (list.Count == 1) return list[0];
+            TypeId[] ordered = list.ToArray();
+            return Add(new TypeInfo(TypeKind.Intersection) { Members = ordered }, "I" + Join(ordered));
+        }
+
+        /// <summary>
+        /// An intersection of record shapes as one shape (fields of all members; a field in several members gets the
+        /// intersection of their types). Other types are returned unchanged.
+        /// </summary>
+        public TypeId MergedShape(TypeId t)
+        {
+            TypeId r = Resolve(t);
+            TypeInfo info = Get(r.Index);
+            if (info.Kind != TypeKind.Intersection) return r;
+            var byName = new Dictionary<string, (List<TypeId> Types, bool Optional, bool Readonly)>(StringComparer.Ordinal);
+            var order = new List<string>();
+            TypeId key = TypeId.None, value = TypeId.None;
+            foreach (TypeId m in info.Members)
+            {
+                TypeInfo mi = Get(Resolve(m).Index);
+                if (mi.Kind != TypeKind.Shape) return r;
+                foreach (ShapeField f in mi.Fields)
+                {
+                    if (byName.TryGetValue(f.Name, out var entry))
+                    {
+                        entry.Types.Add(f.Type);
+                        byName[f.Name] = (entry.Types, entry.Optional && f.Optional, entry.Readonly || f.Readonly);
+                    }
+                    else
+                    {
+                        byName.Add(f.Name, (new List<TypeId> { f.Type }, f.Optional, f.Readonly));
+                        order.Add(f.Name);
+                    }
+                }
+                if (!mi.Key.IsNone && key.IsNone) { key = mi.Key; value = mi.Value; }
+            }
+            var fields = new ShapeField[order.Count];
+            for (int i = 0; i < fields.Length; i++)
+            {
+                var e = byName[order[i]];
+                fields[i] = new ShapeField(order[i], e.Types.Count == 1 ? e.Types[0] : Intersection(e.Types), e.Optional, e.Readonly);
+            }
+            return Shape(fields, key, value);
         }
 
         private static string Join(TypeId[] ids)
