@@ -181,6 +181,8 @@ namespace Lluna.Checking
                 return;
             }
             ResolveClass(b);
+            if (b.Decl.Span.Start > ci.Decl.Span.Start)
+                Error(4019, ci.Decl.Extends!.Span, "Class '" + b.Name + "' must be declared before '" + ci.Name + "', which extends it (the base table is used when '" + ci.Name + "' is built).");
             ci.Base = b;
             ci.BaseInstance = _t.Resolve(baseType);
             TypeInfo shape = _t.Info(ci.BaseInstance);
@@ -589,10 +591,33 @@ namespace Lluna.Checking
         }
 
         /// <summary><c>super:m(a)</c> calls the base's method with this instance; <c>X.new()</c> refuses abstract classes (LN4002).</summary>
+        /// <summary><c>x.name</c> read, <paramref name="container"/> being the type of x (narrowed fields first).</summary>
+        private TypeId FieldValue(FieldExpr f, TypeId container)
+        {
+            if (_flow.Count > 0 && Target(f.Target) is Symbol owner &&
+                _paths.TryGetValue((owner, Text(f.Name)), out Symbol? path) && _flow.TryGet(path, out TypeId narrowed))
+                return narrowed;
+            return Member(container, Text(f.Name), f.Name.Span);
+        }
+
         private bool ClassCall(CallExpr c, TypeId expected, out TypePack result)
         {
             result = default;
             if (_classes.Count == 0) return false;
+            if (c.Method == null && c.Callee is FieldExpr mf && Text(mf.Name) != "new" && !(mf.Target is NameExpr st && IsSuperName(st.Name)))
+            {
+                TypeId container = Expr(mf.Target);
+                TypeId fn = FieldValue(mf, container);
+                if (c.Arguments.Count == 0 && ClassOf(container, out bool isValue) is ClassInfo ci && !isValue &&
+                    FindMember(ci, Text(mf.Name)) is ClassMember m && m.IsMethod && !m.IsStatic)
+                {
+                    Error(4009, c.Span, "Method called with '.': write '" + _src.ToString(mf.Target.Span) + ":" + m.Name + "(...)' or pass self.");
+                    result = new TypePack(new[] { _t.Error }, TypeId.None);
+                    return true;
+                }
+                result = Invoke(fn, c, TypeId.None, expected);
+                return true;
+            }
             if (c.Method != null && c.Callee is NameExpr sn && IsSuperName(sn.Name) && _class?.Base != null)
             {
                 TypeId fn = Member(_class.BaseInstance, Text(c.Method), c.Method.Span);

@@ -49,9 +49,10 @@ namespace Lluna.Emit
         }
 
         /// <summary>The edits for <paramref name="tree"/>, in no particular order and never overlapping.</summary>
-        public static List<Edit> Lower(SyntaxTree tree, BindResult bind, DiagnosticBag diagnostics)
+        public static List<Edit> Lower(SyntaxTree tree, BindResult bind, DiagnosticBag diagnostics,
+            IReadOnlyDictionary<IsExpr, IsTest[]>? isTests = null)
         {
-            var l = new Lowering(tree, bind, diagnostics);
+            var l = new Lowering(tree, bind, diagnostics) { _isTests = isTests };
             l.Run();
             return l._edits;
         }
@@ -65,6 +66,7 @@ namespace Lluna.Emit
             Block(_tree.Root.Body);
             foreach (Stat s in _tree.Root.Body.Statements)
                 if (s is EnumDecl e && !e.IsDeclared) EnumDeclaration(e);
+            InsertIsHelper();
         }
 
         private string Text(Node n) => _src.ToString(n.Span);
@@ -197,7 +199,7 @@ namespace Lluna.Emit
                     Expr(c.Operand);
                     return;
                 case IsExpr i:
-                    Expr(i.Operand);
+                    IsTest(i);
                     return;
                 case NonNilExpr nn:
                     Expr(nn.Operand);

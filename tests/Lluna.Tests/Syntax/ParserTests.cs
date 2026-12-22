@@ -121,7 +121,7 @@ namespace Lluna.Tests.Syntax
         }
 
         [Test]
-        public void ClassParsesAndWaitsForLowering()
+        public void ClassParses()
         {
             var r = Run("@final\nexport abstract class Squad<T> extends Group implements I, J\n" +
                         "  members: Unit[]\n  private static count: integer = 0\n  readonly hp: integer = 0\n" +
@@ -139,16 +139,19 @@ namespace Lluna.Tests.Syntax
             }));
             Assert.That(decl.Members[1].Modifiers, Is.EqualTo(Modifiers.Private | Modifiers.Static));
             Assert.That(decl.Members[5].Body, Is.Null);
-            Assert.That(r.Diags.Items.Select(d => d.Code), Is.EqualTo(new[] { 9004 }));
+            Assert.That(decl.Members[3].Function, Is.Not.Null);
+            Assert.That(r.Tree.Lowerings, Has.Member(decl));
+            Assert.That(r.Diags.Items.Select(d => d.Code), Is.Empty);
         }
 
         [Test]
-        public void EnumsAndIsWaitForLowering()
+        public void EnumsAndIsParse()
         {
             var r = Run("enum Stance: integer\n  Hold = 1, Guard, Aggressive = -3\nend\nlocal b = x is Squad");
             var e = (EnumDecl)r.Tree.Root.Body.Statements[0];
             Assert.That(e.Items.Count, Is.EqualTo(3));
-            Assert.That(r.Diags.Items.Select(d => d.Code), Is.EqualTo(new[] { 9004, 9004 }));
+            Assert.That(r.Tree.Lowerings.Count, Is.EqualTo(2));
+            Assert.That(r.Diags.Items.Select(d => d.Code), Is.Empty);
         }
 
         [Test]

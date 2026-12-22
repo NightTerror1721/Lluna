@@ -13,11 +13,15 @@ namespace Lluna.Checking
     /// <summary>Types the checker found (for tests and tools).</summary>
     public sealed class CheckResult
     {
-        internal CheckResult(TypeTable table, Dictionary<Symbol, TypeId> symbols)
+        internal CheckResult(TypeTable table, Dictionary<Symbol, TypeId> symbols, Dictionary<IsExpr, IsTest[]> isTests)
         {
             Table = table;
             Symbols = symbols;
+            IsTests = isTests;
         }
+
+        /// <summary>What each <c>x is T</c> tests at run time (missing for the ones with errors).</summary>
+        public IReadOnlyDictionary<IsExpr, IsTest[]> IsTests { get; }
 
         public TypeTable Table { get; }
 
@@ -111,7 +115,7 @@ namespace Lluna.Checking
         {
             var c = new Checker(tree, bind, env, strictness, strictIndex, diagnostics);
             c.Run();
-            return new CheckResult(c._t, c._types);
+            return new CheckResult(c._t, c._types, c._isTests);
         }
 
         private void Run()

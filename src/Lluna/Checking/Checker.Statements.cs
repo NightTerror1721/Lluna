@@ -476,6 +476,8 @@ namespace Lluna.Checking
                         : Narrow(b.Right, false, Narrow(b.Left, false, input));
                 case BinaryExpr b when b.Op == TokenKind.EqualEqual || b.Op == TokenKind.TildeEqual:
                     return Equality(b, b.Op == TokenKind.EqualEqual ? truth : !truth, input);
+                case IsExpr i:
+                    return NarrowIs(i, truth, input);
                 case LiteralExpr l:
                 {
                     bool value = l.Kind != LiteralKind.Nil && l.Kind != LiteralKind.False;

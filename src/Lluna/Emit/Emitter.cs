@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using Lluna.Binding;
+using Lluna.Checking;
 using Lluna.Diagnostics;
 using Lluna.Syntax;
 using Lluna.Text;
@@ -19,21 +20,18 @@ namespace Lluna.Emit
     public static class Emitter
     {
         /// <summary>Lua text for <paramref name="tree"/>, or null for a declaration file (no output).</summary>
-        public static byte[]? Emit(SyntaxTree tree, DiagnosticBag diagnostics) => Emit(tree, null, diagnostics);
+        public static byte[]? Emit(SyntaxTree tree, DiagnosticBag diagnostics) => Emit(tree, null, null, diagnostics);
 
-        /// <summary>Lua text; <paramref name="binding"/> (null after syntax errors) drives the lowering.</summary>
-        public static byte[]? Emit(SyntaxTree tree, BindResult? binding, DiagnosticBag diagnostics)
+        /// <summary>
+        /// Lua text; <paramref name="binding"/> (null after syntax errors) drives the lowering, and <paramref name="check"/>
+        /// (null in unchecked files) says what <c>is</c> tests.
+        /// </summary>
+        public static byte[]? Emit(SyntaxTree tree, BindResult? binding, CheckResult? check, DiagnosticBag diagnostics)
         {
             if (tree.Kind == SourceKind.Declarations)
                 return null;
             var edits = new List<Edit>();
-            if (binding != null)
-            {
-                foreach (Node node in tree.Lowerings)
-                    if (node is IsExpr)
-                        diagnostics.Error(9004, node.Span, "'is' is not supported yet by this compiler version.");
-                edits.AddRange(Lowering.Lower(tree, binding, diagnostics));
-            }
+            if (binding != null) edits.AddRange(Lowering.Lower(tree, binding, diagnostics, check?.IsTests));
             return Write(tree, edits);
         }
 

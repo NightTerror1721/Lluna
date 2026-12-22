@@ -68,13 +68,7 @@ namespace Lluna.Checking
                 case NameExpr n:
                     return Name(n.Name);
                 case FieldExpr f:
-                {
-                    TypeId container = Expr(f.Target);
-                    if (_flow.Count > 0 && Target(f.Target) is Symbol owner &&
-                        _paths.TryGetValue((owner, Text(f.Name)), out Symbol? path) && _flow.TryGet(path, out TypeId narrowed))
-                        return narrowed;
-                    return Member(container, Text(f.Name), f.Name.Span);
-                }
+                    return FieldValue(f, Expr(f.Target));
                 case IndexExpr x:
                     return Index(Expr(x.Target), x.Key, x.Span);
                 case FunctionExpr f:
@@ -96,8 +90,7 @@ namespace Lluna.Checking
                     return to;
                 }
                 case IsExpr i:
-                    Expr(i.Operand);
-                    return _t.Boolean; // narrowing by 'is' arrives with classes (L4)
+                    return Is(i);
                 case NonNilExpr nn:
                 {
                     TypeId v = Expr(nn.Operand);

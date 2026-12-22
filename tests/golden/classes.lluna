@@ -1,0 +1,134 @@
+-- L4 golden: classes lower to the hand-written Lua idiom on the same lines.
+interface Named
+  label: string
+  greet(): string
+end
+
+abstract class Unit implements Named
+  label: string = "unit"
+  protected hp: integer
+  readonly id: integer
+  private static nextId: integer = 1
+
+  new(hp: integer)
+    self.hp = hp
+    self.id = Unit.nextId
+    Unit.nextId = Unit.nextId + 1
+  end
+
+  abstract power(): integer
+
+  greet(): string
+    return self.label .. "#" .. self.id .. " hp=" .. self.hp
+  end
+
+  get alive(): boolean
+    return self.hp > 0
+  end
+
+  hit(damage: integer)
+    self.hp = math.max(0, self.hp - damage)
+  end
+end
+
+class Brave extends Unit
+  new()
+    super.new(10)
+    self.label = "brave"
+  end
+
+  override power(): integer
+    return 1
+  end
+end
+
+class Warrior extends Unit
+  rage: integer = 0
+
+  new(rage: integer)
+    super.new(30)
+    self.label = "warrior"
+    self.rage = rage
+  end
+
+  override power(): integer
+    return 5 + self.rage
+  end
+
+  override greet(): string
+    return super.greet(self) .. " rage=" .. self.rage
+  end
+
+  override hit(damage: integer)
+    super:hit(damage // 2)
+  end
+end
+
+class Squad<T: Unit>
+  members: T[] = {}
+
+  add(u: T): Squad<T>
+    table.insert(self.members, u)
+    return self
+  end
+
+  total(): integer
+    local sum = 0
+    for _, u in ipairs(self.members) do
+      if u.alive then sum = sum + u:power() end
+    end
+    return sum
+  end
+
+  __len(): integer
+    return #self.members
+  end
+
+  __lt(other: Squad<T>): boolean
+    return self:total() < other:total()
+  end
+end
+
+class Point
+  x: number = 0
+  z: number = 0
+
+  static at(x: number, z: number): Point
+    local p = Point.new()
+    p.x = x
+    p.z = z
+    return p
+  end
+
+  __add(o: Point): Point
+    return Point.at(self.x + o.x, self.z + o.z)
+  end
+
+  __eq(o: Point): boolean
+    return self.x == o.x and self.z == o.z
+  end
+
+  __tostring(): string
+    return "(" .. self.x .. ", " .. self.z .. ")"
+  end
+end
+
+local w = Warrior.new(2)
+local squad = Squad.new::<Unit>():add(Brave.new()):add(w)
+w:hit(10)
+local named: Named = w
+print(named:greet(), w.alive, #squad, squad:total())
+print(squad < Squad.new::<Unit>():add(Warrior.new(9)))
+print(tostring(Point.at(1, 2) + Point.at(3, 4)), Point.at(1, 1) == Point.at(1, 1))
+
+local function describe(u: Unit | string | nil): string
+  if u is Warrior then
+    return "warrior with rage " .. u.rage
+  elseif u is Unit then
+    return "unit " .. u.label
+  elseif u is string then
+    return "name " .. u
+  end
+  return "nothing"
+end
+print(describe(w), describe(Brave.new()), describe("x"), describe(nil))
