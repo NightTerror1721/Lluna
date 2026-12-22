@@ -364,6 +364,17 @@ local b = x is Box<integer>
 local c = get() is (string | integer)
 local d = x is integer[]
 ", new[] { 4017, 4017, 4018, 4017 }).SetName("is_errors"),
+            new TestCaseData(@"class K
+  __index(k: string): integer
+    return 1
+  end
+  get only(): integer
+    return 1
+  end
+end
+local k = K.new()
+k.only = 2
+", new[] { 4020, 2006 }).SetName("class_reserved_and_getter_only"),
             new TestCaseData(@"export class X
 end
 ", new[] { 9004 }).SetName("export_class_waits"),

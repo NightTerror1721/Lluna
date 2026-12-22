@@ -128,6 +128,7 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4017 | E | 'is' cannot test '{0}' at run time: test a class, a primitive type or a literal. (Generic classes: "cannot test the type arguments of …"; unchecked files: "'is' needs the type checker for this type".) |
 | LN4018 | E | 'is' with a union type tests its operand several times: use a local variable or a field. |
 | LN4019 | E | Class '{0}' must be declared before '{1}', which extends it (the base table is used when '{1}' is built). |
+| LN4020 | E | '{0}' is managed by the class (methods and properties): use 'get'/'set' properties instead. (`__index`, `__newindex`, `__get`, `__set`.) |
 | LN4101 | E | Duplicate enum value {0} in '{1}'. |
 | LN4102 | E | Enum '{0}' mixes integer and string values. |
 | LN4103 | E | Operator '{0}' on enum '{1}' requires '@flags'. |

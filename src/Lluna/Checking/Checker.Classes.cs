@@ -219,6 +219,11 @@ namespace Lluna.Checking
                 return;
             }
             string name = Text(m.Name!);
+            if (name == "__index" || name == "__newindex" || name == "__get" || name == "__set")
+            {
+                Error(4020, m.Name!.Span, "'" + name + "' is managed by the class (methods and properties): use 'get'/'set' properties instead.");
+                return;
+            }
             ci.Members.TryGetValue(name, out ClassMember? existing);
             if (m.Kind == MemberKind.Getter || m.Kind == MemberKind.Setter)
             {
