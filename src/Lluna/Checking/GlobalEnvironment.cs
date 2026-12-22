@@ -36,6 +36,20 @@ namespace Lluna.Checking
 
         private GlobalEnvironment(TypeTable table) => Table = table;
 
+        private GlobalEnvironment(GlobalEnvironment shared)
+        {
+            Table = new TypeTable(shared.Table);
+            Globals = shared.Globals;
+            Types = shared.Types;
+            Intrinsics = shared.Intrinsics;
+        }
+
+        /// <summary>
+        /// An environment for one compilation: same names, and a type table layered on this one's (which gets frozen),
+        /// so declarations are read once and shared read-only (plan §5.8). Freeze <see cref="Table"/> first.
+        /// </summary>
+        public GlobalEnvironment Fork() => new GlobalEnvironment(this);
+
         public TypeTable Table { get; }
 
         public Dictionary<string, TypeId> Globals { get; } = new Dictionary<string, TypeId>(StringComparer.Ordinal);

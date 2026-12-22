@@ -156,12 +156,33 @@ namespace Lluna.Types
     /// <summary>
     /// Interns structural types so that equal types share one <see cref="TypeId"/>. Unions are normalised
     /// (flattened, deduplicated, sorted, literals absorbed by their base, <c>true|false</c> = boolean,
-    /// <c>integer|float</c> = number). One table per compilation; not thread-safe.
+    /// <c>integer|float</c> = number). One table per compilation, layered on the frozen declaration table; not thread-safe.
     /// </summary>
     public sealed class TypeTable
     {
         private readonly List<TypeInfo> _types = new List<TypeInfo>();
         private readonly Dictionary<string, TypeId> _interned = new Dictionary<string, TypeId>(StringComparer.Ordinal);
+        private readonly TypeTable? _parent;
+        private readonly int _offset;
+        private bool _frozen;
+
+        /// <summary>
+        /// A table layered on a frozen <paramref name="parent"/> (the shared declaration environment): it sees all the
+        /// parent's types with the same ids and interns new ones locally, so compilations never copy or mutate it.
+        /// </summary>
+        public TypeTable(TypeTable parent)
+        {
+            if (!parent._frozen) throw new InvalidOperationException("The parent type table must be frozen.");
+            _parent = parent;
+            _offset = parent.Count;
+            Any = parent.Any; Unknown = parent.Unknown; Never = parent.Never; Error = parent.Error; Nil = parent.Nil;
+            Boolean = parent.Boolean; Integer = parent.Integer; Float = parent.Float; Number = parent.Number;
+            String = parent.String; Table = parent.Table; Function = parent.Function; Thread = parent.Thread;
+            Userdata = parent.Userdata; True = parent.True; False = parent.False; AnyPack = parent.AnyPack;
+        }
+
+        /// <summary>Forbids further changes, so that layered tables can share this one (also across threads).</summary>
+        public void Freeze() => _frozen = true;
 
         public TypeTable()
         {
@@ -204,25 +225,27 @@ namespace Lluna.Types
         /// <summary><c>...: any</c>.</summary>
         public TypePack AnyPack { get; }
 
-        public int Count => _types.Count;
+        public int Count => _offset + _types.Count;
 
-        public TypeInfo this[TypeId id] => _types[id.Index];
+        public TypeInfo this[TypeId id] => Get(id.Index);
 
-        public TypeKind KindOf(TypeId id) => _types[id.Index].Kind;
+        private TypeInfo Get(int index) => index < _offset ? _parent!.Get(index) : _types[index - _offset];
+
+        public TypeKind KindOf(TypeId id) => Get(id.Index).Kind;
 
         /// <summary>Looks through aliases.</summary>
         public TypeId Resolve(TypeId id)
         {
-            for (int guard = 0; guard < 64 && !id.IsNone && _types[id.Index].Kind == TypeKind.Alias; guard++)
+            for (int guard = 0; guard < 64 && !id.IsNone && Get(id.Index).Kind == TypeKind.Alias; guard++)
             {
-                TypeId target = _types[id.Index].Element;
+                TypeId target = Get(id.Index).Element;
                 if (target.IsNone) return id; // not resolved yet (aliases referring to themselves while being declared)
                 id = target;
             }
             return id;
         }
 
-        public TypeInfo Info(TypeId id) => _types[Resolve(id).Index];
+        public TypeInfo Info(TypeId id) => Get(Resolve(id).Index);
 
         // ------------------------------------------------------------------ constructors
 
@@ -231,7 +254,9 @@ namespace Lluna.Types
         private TypeId Add(TypeInfo info, string? key)
         {
             if (key != null && _interned.TryGetValue(key, out TypeId existing)) return existing;
-            var id = new TypeId(_types.Count);
+            if (key != null && _parent != null && _parent._interned.TryGetValue(key, out existing)) return existing;
+            if (_frozen) throw new InvalidOperationException("The type table is frozen.");
+            var id = new TypeId(Count);
             _types.Add(info);
             if (key != null) _interned.Add(key, id);
             return id;
@@ -280,7 +305,11 @@ namespace Lluna.Types
         /// <summary>A fresh alias (never interned): <see cref="SetAliasTarget"/> completes it.</summary>
         public TypeId NewAlias(string name) => Add(new TypeInfo(TypeKind.Alias) { Text = name }, null);
 
-        public void SetAliasTarget(TypeId alias, TypeId target) => _types[alias.Index].Element = target;
+        public void SetAliasTarget(TypeId alias, TypeId target)
+        {
+            if (_frozen || alias.Index < _offset) throw new InvalidOperationException("The alias belongs to a frozen type table.");
+            _types[alias.Index - _offset].Element = target;
+        }
 
         public TypeId Optional(TypeId t) => Union(t, Nil);
 
@@ -337,7 +366,7 @@ namespace Lluna.Types
         private void Flatten(TypeId t, List<TypeId> into)
         {
             TypeId r = Resolve(t);
-            TypeInfo info = _types[r.Index];
+            TypeInfo info = Get(r.Index);
             if (info.Kind == TypeKind.Union)
                 foreach (TypeId m in info.Members) Flatten(m, into);
             else
@@ -473,7 +502,7 @@ namespace Lluna.Types
         private string Display(TypeId t, int depth)
         {
             if (t.IsNone) return "?";
-            TypeInfo info = _types[t.Index];
+            TypeInfo info = Get(t.Index);
             if (depth > 6) return "…";
             switch (info.Kind)
             {
@@ -547,7 +576,7 @@ namespace Lluna.Types
                     bool optional = false;
                     foreach (TypeId m in info.Members)
                     {
-                        if (info.Kind == TypeKind.Union && _types[m.Index].Kind == TypeKind.Nil) { optional = true; continue; }
+                        if (info.Kind == TypeKind.Union && Get(m.Index).Kind == TypeKind.Nil) { optional = true; continue; }
                         parts.Add(Wrap(m, depth));
                     }
                     string body = string.Join(info.Kind == TypeKind.Union ? " | " : " & ", parts);
@@ -561,7 +590,7 @@ namespace Lluna.Types
 
         private string Wrap(TypeId t, int depth)
         {
-            TypeKind k = _types[t.Index].Kind;
+            TypeKind k = Get(t.Index).Kind;
             string s = Display(t, depth + 1);
             return k == TypeKind.Union || k == TypeKind.Intersection || k == TypeKind.Func ? "(" + s + ")" : s;
         }

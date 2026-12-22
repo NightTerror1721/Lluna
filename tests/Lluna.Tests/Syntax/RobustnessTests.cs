@@ -58,5 +58,32 @@ namespace Lluna.Tests.Syntax
             TestContext.Out.WriteLine("lex+parse: " + msPer1000.ToString("F3") + " ms per 1,000 lines (" + lines + " lines)");
             Assert.Pass();
         }
+
+        /// <summary>Plan §5.8 probe (reported, not asserted). Target: check + emit 1,000 lines &lt; 5 ms.</summary>
+        [Test]
+        public void CheckPerformanceProbe()
+        {
+            string dir = Path.Combine(RepoPaths.Root, "tests", "lua-testes");
+            string[] paths = Directory.GetFiles(dir, "*.lua");
+            var files = new SourceText[paths.Length];
+            long lines = 0;
+            for (int i = 0; i < paths.Length; i++)
+            {
+                string text = File.ReadAllText(paths[i], System.Text.Encoding.Latin1);
+                if (text.StartsWith("#", StringComparison.Ordinal)) text = "--" + text;
+                files[i] = SourceText.FromString(paths[i], "--!nonstrict\n" + text);
+                lines += files[i].LineCount;
+            }
+            var compiler = new LlunaCompiler();
+            for (int i = 0; i < 3; i++)
+                foreach (SourceText f in files) compiler.Compile(f, SourceKind.Lluna);
+            const int runs = 5;
+            var sw = Stopwatch.StartNew();
+            for (int i = 0; i < runs; i++)
+                foreach (SourceText f in files) compiler.Compile(f, SourceKind.Lluna);
+            double msPer1000 = sw.Elapsed.TotalMilliseconds / runs / lines * 1000.0;
+            TestContext.Out.WriteLine("parse+bind+check+emit: " + msPer1000.ToString("F3") + " ms per 1,000 lines (" + lines + " lines)");
+            Assert.Pass();
+        }
     }
 }

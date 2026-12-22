@@ -8,8 +8,9 @@ Design (approved): [docs/plans/Lluna-TypeSystem.md](docs/plans/Lluna-TypeSystem.
 Diagnostics: [docs/Diagnostics.md](docs/Diagnostics.md).
 
 ## Status
-L1 (parser + erasure): every Lua 5.5 file and the Lluna syntax parse; type syntax is erased with lines kept.
-No type checking yet (L2+); `class`, `enum` and `is` parse but report LN9004 until L4.
+L2 (core types): binder with Lua 5.5's own scope rules, type checker (built-ins, literals, unions, functions, tables, aliases,
+nil safety, flow narrowing, `--!strict`/`--!nonstrict`/`--!nocheck`) and the Lua 5.5 library declarations.
+Generics, interfaces, modules, classes and enums come in L3–L5 (their names are `any` until then; `class`/`enum` report LN9004).
 
 ## CLI
 ```

@@ -42,13 +42,15 @@ namespace Lluna
     }
 
     /// <summary>
-    /// Compiler entry point. L1: parse and erase (no type checking yet); the binder and checker plug in here in L2+.
+    /// Compiler entry point: parse, bind, type check (L2) and erase. Declarations are read once per compiler and shared;
+    /// <see cref="Compile"/> may run on several threads at once.
     /// </summary>
     public sealed class LlunaCompiler
     {
         private readonly List<SyntaxTree> _declarations = new List<SyntaxTree>();
 
         public LlunaCompiler()
+            : this(Array.Empty<SourceText>())
         {
         }
 
@@ -60,7 +62,11 @@ namespace Lluna
                 SyntaxTree tree = Parser.Parse(d, SourceKind.Declarations, DeclarationDiagnostics);
                 _declarations.Add(tree);
             }
+            _environment = GlobalEnvironment.Build(new Types.TypeTable(), new[] { LuaLibrary.Tree }, _declarations, DeclarationDiagnostics);
+            _environment.Table.Freeze(); // shared read-only by every compilation
         }
+
+        private readonly GlobalEnvironment _environment;
 
         /// <summary>Problems found in the declaration files given to the constructor.</summary>
         public DiagnosticBag DeclarationDiagnostics { get; } = new DiagnosticBag();
@@ -75,9 +81,7 @@ namespace Lluna
             Strictness strictness = kind == SourceKind.Lluna ? directives.Strictness ?? Strictness.Strict : Strictness.NoCheck;
             if (binding != null && !diagnostics.HasErrors && strictness != Strictness.NoCheck)
             {
-                GlobalEnvironment env = GlobalEnvironment.Build(new Types.TypeTable(), new[] { LuaLibrary.Tree }, _declarations,
-                    DeclarationDiagnostics);
-                check = Checker.Check(tree, binding, env, strictness, directives.StrictIndex, diagnostics);
+                check = Checker.Check(tree, binding, _environment.Fork(), strictness, directives.StrictIndex, diagnostics);
             }
             byte[]? output = Emitter.Emit(tree, diagnostics);
             directives.ApplySuppressions(source, diagnostics);

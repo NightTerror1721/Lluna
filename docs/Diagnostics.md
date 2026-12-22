@@ -69,6 +69,10 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2010 | E | Function returns '{0}' but is declared to return '{1}'. |
 | LN2011 | E | Not all code paths return a value. |
 | LN2012 | E | Wrong number of results: expected {0}, got {1}. |
+| LN2013 | E | No overload matches this call: ({0}). |
+| LN2014 | E | Value of type '{0}' cannot be indexed with '{1}'. |
+| LN2015 | E | Value of type '{0}' is not iterable (a for-in loop needs an iterator function). |
+| LN2016 | E | '{0}' takes no 'self': write '{1}.{0}(...)'. |
 | LN2101 | E | Integer literal {0} is not a member of enum '{1}'. |
 | LN2102 | E | String literal "{0}" is not assignable to '{1}'. |
 | LN2103 | E | 'float' value used where 'integer' is required (use math.tointeger or //). |
@@ -81,6 +85,9 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2302 | W | Cast from '{0}' to '{1}' is never valid at run time. |
 | LN2303 | E | 'unknown' must be narrowed before use. |
 | LN2304 | E | Type '{0}' is not a valid 'is' target (only classes and declared types). |
+| LN2305 | E | Variable '{0}' needs a type annotation or an initial value (strict mode). |
+
+L2 modes: `--!strict` (default in `.lluna`) reports LN2301, LN2305, LN3001 and nil safety (LN2201). `--!nonstrict` is Luau-like: unannotated locals and results are `any`, untyped parameters optional, `{}` is `table`, nil fits every type, strings allowed in arithmetic. `--!nocheck` and `.lua` files skip checking. `--!strictIndex` makes `a[i]`/`m[k]` reads `T?`. Library functions marked `@intrinsic` (assert, ipairs, pairs, next, select, setmetatable, table.insert/remove/unpack) are typed by the checker until generics (L3).
 
 ## LN3xxx — names and modules
 | Code | Sev | Message |
