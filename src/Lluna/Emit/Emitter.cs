@@ -30,8 +30,8 @@ namespace Lluna.Emit
             if (binding != null)
             {
                 foreach (Node node in tree.Lowerings)
-                    if (node is ClassDecl || node is IsExpr)
-                        diagnostics.Error(9004, node.Span, "'" + (node is ClassDecl ? "class" : "is") + "' is not supported yet by this compiler version.");
+                    if (node is IsExpr)
+                        diagnostics.Error(9004, node.Span, "'is' is not supported yet by this compiler version.");
                 edits.AddRange(Lowering.Lower(tree, binding, diagnostics));
             }
             return Write(tree, edits);

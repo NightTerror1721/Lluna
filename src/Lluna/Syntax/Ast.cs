@@ -455,6 +455,9 @@ namespace Lluna.Syntax
         public TypeNode? Extends { get; }
         public IReadOnlyList<TypeNode> Implements { get; }
         public IReadOnlyList<MemberNode> Members { get; }
+
+        /// <summary>Position just after the header (<c>class Name&lt;T&gt; extends B implements I</c>).</summary>
+        public int HeaderEnd { get; internal set; }
     }
 
     public sealed class EnumItem : Node

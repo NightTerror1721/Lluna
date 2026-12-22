@@ -1505,6 +1505,7 @@ namespace Lluna.Syntax
                 do implements.Add(ParseNamedType());
                 while (Accept(TokenKind.Comma));
             }
+            int headerEnd = LastEnd;
             var members = new List<MemberNode>();
             while (Kind != TokenKind.End)
             {
@@ -1513,7 +1514,7 @@ namespace Lluna.Syntax
                 members.Add(ParseClassMember());
             }
             ExpectMatch(TokenKind.End, word);
-            var decl = new ClassDecl(From(start), attributes, export, name, isAbstract, false, tps, extends, implements, members);
+            var decl = new ClassDecl(From(start), attributes, export, name, isAbstract, false, tps, extends, implements, members) { HeaderEnd = headerEnd };
             _lowerings.Add(decl);
             return decl;
         }

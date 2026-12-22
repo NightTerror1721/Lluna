@@ -58,6 +58,7 @@ namespace Lluna.Emit
 
         private void Run()
         {
+            IndexClasses();
             foreach (Stat s in _tree.Root.Body.Statements)
                 if (s is EnumDecl e && !e.IsDeclared && _bind.Declarations.TryGetValue(e.Name, out Symbol? sym))
                     _enums[sym] = EnumLayout.Read(e, _src, null);
@@ -77,7 +78,11 @@ namespace Lluna.Emit
         private void Block(Block b)
         {
             foreach (Stat s in b.Statements) Statement(s);
-            if (b.Return != null) Exprs(b.Return.Values);
+            if (b.Return != null)
+            {
+                ConstructorReturn(b.Return);
+                Exprs(b.Return.Values);
+            }
         }
 
         private void Statement(Stat stat)
@@ -89,6 +94,7 @@ namespace Lluna.Emit
                     Exprs(s.Values);
                     break;
                 case CallStat s:
+                    if (s.Call is CallExpr sc && SuperCall(sc, statement: true)) break;
                     if (!CallStatement(s)) Expr(s.Call);
                     break;
                 case DoStat s:
@@ -121,15 +127,16 @@ namespace Lluna.Emit
                     Block(s.Body);
                     break;
                 case FunctionStat s:
-                    Block(s.Body.Body);
+                    Nested(s.Body.Body);
                     break;
                 case NamedFunctionStat s:
-                    Block(s.Body.Body);
+                    Nested(s.Body.Body);
                     break;
                 case VarDeclStat s:
                     Exprs(s.Values);
                     break;
                 case ReturnStat s:
+                    ConstructorReturn(s);
                     Exprs(s.Values);
                     break;
                 case ClassDecl c:
@@ -151,6 +158,7 @@ namespace Lluna.Emit
                     return;
                 case NameExpr n:
                     if (EnumOf(n) is Symbol en) _enumValues.Add(en); // the enum itself as a value: its table is needed
+                    else if (_class?.BaseName != null && IsSuper(n)) Replace(n.Span, _class.BaseName);
                     return;
                 case FieldExpr f:
                     if (EnumConstant(f)) return;
@@ -161,12 +169,12 @@ namespace Lluna.Emit
                     Expr(x.Key);
                     return;
                 case CallExpr c:
-                    if (EnumMethod(c)) return;
+                    if (EnumMethod(c) || SuperCall(c, statement: false)) return;
                     Expr(c.Callee);
                     Exprs(c.Arguments);
                     return;
                 case FunctionExpr f:
-                    Block(f.Body.Body);
+                    Nested(f.Body.Body);
                     return;
                 case TableExpr t:
                     foreach (TableField f in t.Fields)
@@ -195,6 +203,14 @@ namespace Lluna.Emit
                     Expr(nn.Operand);
                     return;
             }
+        }
+
+        private void Nested(Block body)
+        {
+            bool outer = _inNested;
+            _inNested = true;
+            try { Block(body); }
+            finally { _inNested = outer; }
         }
 
         /// <summary>Statements that lower as a whole; false to walk the call normally.</summary>
