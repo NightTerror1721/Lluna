@@ -1,4 +1,4 @@
-# Lluna diagnostics catalogue (v0.2)
+# Lluna diagnostics catalogue (v0.3)
 
 Stable codes: never renumber or reuse a code; retire it instead. Text is English (Spanish table later, plan Q11).
 Severity: **E** error (no output for strict files), **W** warning, **I** info. `{0}` = argument.
@@ -87,7 +87,8 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2304 | E | Type '{0}' is not a valid 'is' target (only classes and declared types). |
 | LN2305 | E | Variable '{0}' needs a type annotation or an initial value (strict mode). |
 
-L2 modes: `--!strict` (default in `.lluna`) reports LN2301, LN2305, LN3001 and nil safety (LN2201). `--!nonstrict` is Luau-like: unannotated locals and results are `any`, untyped parameters optional, `{}` is `table`, nil fits every type, strings allowed in arithmetic. `--!nocheck` and `.lua` files skip checking. `--!strictIndex` makes `a[i]`/`m[k]` reads `T?`. Library functions marked `@intrinsic` (assert, ipairs, pairs, next, select, setmetatable, table.insert/remove/unpack) are typed by the checker until generics (L3).
+L2 modes: `--!strict` (default in `.lluna`) reports LN2301, LN2305, LN3001 and nil safety (LN2201). `--!nonstrict` is Luau-like: unannotated locals and results are `any`, untyped parameters optional, `{}` is `table`, nil fits every type, strings allowed in arithmetic. `--!nocheck` and `.lua` files skip checking. `--!strictIndex` makes `a[i]`/`m[k]` reads `T?`. Library functions marked `@intrinsic` (assert, ipairs, pairs, next, select, setmetatable, table.insert/remove/unpack) are typed by the checker (their types depend on the argument's kind).
+L3: generic calls report LN4201 (constraint), LN4202 (strict only, when a result needs the parameter) and LN4203; type-parameter constraints at use sites are checked after all aliases resolve. `distinct` values mix only through `as` (LN2302 when the base does not fit).
 
 ## LN3xxx — names and modules
 | Code | Sev | Message |
@@ -123,7 +124,9 @@ L2 modes: `--!strict` (default in `.lluna`) reports LN2301, LN2305, LN3001 and n
 | LN4104 | E | assertNever: '{0}' is not exhaustive, missing {1}. |
 | LN4201 | E | Type argument '{0}' does not satisfy the constraint '{1}'. |
 | LN4202 | E | Cannot infer type argument '{0}': give it with '::<...>'. |
-| LN4203 | E | Generic type '{0}' expects {1} type arguments, got {2}. |
+| LN4203 | E | Generic type '{0}' expects {1} type arguments, got {2}. (Calls: "Generic function '{0}' …".) |
+| LN4204 | E | An interface can only extend table types, not '{0}'. |
+| LN4205 | E | '{0}' needs a table type, got '{1}'. (Partial, Required, Readonly, Pick, Omit.) |
 
 ## LN5xxx — generic lints (off unless enabled)
 | Code | Sev | Message |

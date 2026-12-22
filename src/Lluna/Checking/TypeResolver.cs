@@ -318,7 +318,7 @@ namespace Lluna.Checking
             {
                 result = _t.IsAnyLike(operand) || _t.KindOf(_t.Resolve(operand)) == TypeKind.TypeParam ? operand : _t.Error;
                 if (result == _t.Error)
-                    Diagnostics.Error(2005, n.TypeArgs[0].Span, "'" + name + "' needs a table type, got '" + _t.Display(operand) + "'.");
+                    Diagnostics.Error(4205, n.TypeArgs[0].Span, "'" + name + "' needs a table type, got '" + _t.Display(operand) + "'.");
                 return true;
             }
             HashSet<string>? keys = null;
@@ -468,7 +468,7 @@ namespace Lluna.Checking
                     if (info.Kind != TypeKind.Shape)
                     {
                         if (!_t.IsAnyLike(part))
-                            Diagnostics.Error(2005, b.Span, "An interface can only extend table types, not '" + _t.Display(baseType) + "'.");
+                            Diagnostics.Error(4204, b.Span, "An interface can only extend table types, not '" + _t.Display(baseType) + "'.");
                         continue;
                     }
                     foreach (ShapeField f in info.Fields)

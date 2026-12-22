@@ -509,6 +509,10 @@ local b = inc(""x"")", new[] { 4201 }).SetName("generic_constraint_at_call"),
 end
 local f: F = function(x: integer): string return tostring(x) end
 local s: string = f(1)", System.Array.Empty<int>()).SetName("interface_call_signature"),
+            new TestCaseData(@"interface A extends integer
+  x: integer
+end
+type P = Partial<string>", new[] { 4204, 4205 }).SetName("interface_and_utility_need_tables"),
             new TestCaseData(@"type Id = distinct integer
 local a = ""x"" as Id", new[] { 2302 }).SetName("distinct_cast_warning"),
             new TestCaseData(@"type Pred<T> = fun(v: T): boolean
