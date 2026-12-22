@@ -40,6 +40,17 @@ namespace Lluna.Types
             return result;
         }
 
+        /// <summary>
+        /// Whether <c>source as target</c> can be valid at run time: one fits the other, also through the base of a
+        /// distinct type (<c>raw as UnitId</c>).
+        /// </summary>
+        public bool IsCastable(TypeId source, TypeId target)
+        {
+            if (IsAssignable(source, target) || IsAssignable(target, source)) return true;
+            TypeId sb = _t.EraseDistinct(source), tb = _t.EraseDistinct(target);
+            return (sb != source || tb != target) && (IsAssignable(sb, tb) || IsAssignable(tb, sb));
+        }
+
         /// <summary>Both ways (used for invariant positions: mutable array elements, map keys and values).</summary>
         public bool IsEquivalent(TypeId a, TypeId b) => IsAssignable(a, b) && IsAssignable(b, a);
 
@@ -64,6 +75,9 @@ namespace Lluna.Types
                 // boolean fits 'true | false' members spread over a union with other members, e.g. true | false | nil
                 if (sk == TypeKind.Boolean) return IsAssignable(_t.True, t) && IsAssignable(_t.False, t);
                 if (sk == TypeKind.Number) return IsAssignable(_t.Integer, t) && IsAssignable(_t.Float, t);
+                // K: string | integer fits string | integer through its constraint (no single member takes it)
+                if (sk == TypeKind.TypeParam) return !si.Element.IsNone && IsAssignable(si.Element, t);
+                if (sk == TypeKind.Distinct) return !si.Bool && IsAssignable(si.Element, t);
                 return false;
             }
             if (tk == TypeKind.Intersection)
@@ -72,6 +86,10 @@ namespace Lluna.Types
                     if (!IsAssignable(s, m)) return false;
                 return true;
             }
+            // nominal and generic types: a type parameter fits where its constraint fits; only T itself fits T
+            if (tk == TypeKind.TypeParam || tk == TypeKind.Distinct || tk == TypeKind.Deferred || sk == TypeKind.Deferred) return false;
+            if (sk == TypeKind.TypeParam) return IsAssignable(si.Element.IsNone ? _t.Unknown : si.Element, t);
+            if (sk == TypeKind.Distinct) return !si.Bool && IsAssignable(si.Element, t);
             if (sk == TypeKind.Intersection)
             {
                 foreach (TypeId m in si.Members)
@@ -89,10 +107,10 @@ namespace Lluna.Types
                 case TypeKind.String: return sk == TypeKind.StringLiteral;
                 case TypeKind.Table: return sk == TypeKind.Array || sk == TypeKind.Map || sk == TypeKind.Tuple || sk == TypeKind.Shape;
                 case TypeKind.Function: return sk == TypeKind.Func;
-                case TypeKind.Array: return ToArray(si, ti);
-                case TypeKind.Map: return ToMap(si, ti);
-                case TypeKind.Tuple: return ToTuple(si, ti);
-                case TypeKind.Shape: return ToShape(si, ti);
+                case TypeKind.Array: return sk == TypeKind.Table || ToArray(si, ti); // 'table' is the any-table escape hatch
+                case TypeKind.Map: return sk == TypeKind.Table || ToMap(si, ti);
+                case TypeKind.Tuple: return sk == TypeKind.Table || ToTuple(si, ti);
+                case TypeKind.Shape: return sk == TypeKind.Table || ToShape(si, ti);
                 case TypeKind.Func: return sk == TypeKind.Func && ToFunc(si, ti);
                 default: return false; // distinct literals, primitives of other kinds
             }
@@ -131,6 +149,12 @@ namespace Lluna.Types
                 case TypeKind.Array:
                     if (s.Readonly && !t.Readonly) return false;
                     return Element(_t.Integer, t.Key, true) && Element(s.Element, t.Element, t.Readonly);
+                case TypeKind.Tuple:
+                    if (s.Readonly && !t.Readonly) return false;
+                    if (!Element(_t.Integer, t.Key, true)) return false;
+                    foreach (TypeId m in s.Members)
+                        if (!Element(m, t.Element, t.Readonly)) return false;
+                    return true;
                 case TypeKind.Shape:
                     // a record fits a string-keyed map when every field fits the value type
                     if (s.Fields.Length > 0 && !IsAssignable(_t.String, t.Key)) return false;
@@ -196,6 +220,35 @@ namespace Lluna.Types
 
         private bool ToFunc(TypeInfo s, TypeInfo t)
         {
+            if (s.TypeParams.Length > 0)
+            {
+                // a generic source fits when some instantiation fits: inferred from the target's parameters and
+                // results (or the target's own type parameters, matched in order), and satisfying the constraints
+                var map = new Dictionary<int, TypeId>();
+                if (t.TypeParams.Length == s.TypeParams.Length)
+                {
+                    for (int i = 0; i < s.TypeParams.Length; i++) map[s.TypeParams[i].Index] = t.TypeParams[i];
+                }
+                else
+                {
+                    var candidates = new Dictionary<int, List<TypeId>>();
+                    foreach (TypeId p in s.TypeParams) candidates[p.Index] = new List<TypeId>();
+                    for (int i = 0; i < s.Params.Length && i < t.Params.Length; i++) _t.Infer(s.Params[i].Type, t.Params[i].Type, candidates);
+                    for (int i = 0; i < s.Results.Count && i < t.Results.Count; i++) _t.Infer(s.Results.Types[i], t.Results.Types[i], candidates);
+                    if (s.Results.HasTail && t.Results.HasTail) _t.Infer(s.Results.Tail, t.Results.Tail, candidates);
+                    foreach (TypeId p in s.TypeParams)
+                    {
+                        List<TypeId>? found = TypeTable.Found(candidates, p);
+                        map[p.Index] = found == null ? _t.Unknown : _t.Union(found);
+                    }
+                }
+                foreach (TypeId p in s.TypeParams)
+                {
+                    TypeId constraint = _t[p].Element;
+                    if (!constraint.IsNone && !IsAssignable(map[p.Index], _t.Substitute(constraint, map))) return false;
+                }
+                s = _t[_t.InstantiateFunc(_t.Func(s.Params, s.VarargParam, s.Results, s.TypeParams), map)];
+            }
             // every parameter the source requires must be supplied by the target's callers
             int sRequired = 0;
             for (int i = 0; i < s.Params.Length; i++)

@@ -10,8 +10,8 @@ namespace Lluna.Checking
 {
     /// <summary>
     /// Global names and types that declaration files (<c>.d.lluna</c>) provide: the bundled Lua 5.5 library and host
-    /// APIs. L2 reads <c>declare global</c>, <c>declare function</c> (repeat it to overload) and <c>declare type</c>;
-    /// interfaces, classes, enums and modules are read from L3–L5 on (their names are <c>any</c> until then).
+    /// APIs: <c>declare global</c>, <c>declare function</c> (repeat it to overload; may be generic), <c>declare type</c> and
+    /// interfaces. Classes, enums and modules are read from L4–L5 on (their names are <c>any</c> until then).
     /// </summary>
     public sealed class GlobalEnvironment
     {
@@ -58,7 +58,7 @@ namespace Lluna.Checking
 
         /// <summary>
         /// Paths (<c>ipairs</c>, <c>table.insert</c>) of library functions the checker types specially, because their
-        /// signatures need generics (L3).
+        /// signatures depend on the argument's kind (array, map or record) in ways a generic signature cannot say.
         /// </summary>
         public HashSet<string> Intrinsics { get; } = new HashSet<string>(StringComparer.Ordinal);
 
@@ -88,7 +88,16 @@ namespace Lluna.Checking
                             aliases.Add(alias);
                             break;
                         }
-                        case InterfaceDecl _: case ClassDecl _: case EnumDecl _:
+                        case InterfaceDecl i:
+                        {
+                            string name = tree.Source.ToString(i.Name.Span);
+                            TypeId alias = table.NewAlias(name);
+                            resolver.Names[name] = alias;
+                            resolver.AddPending(alias, i, tree.Source);
+                            aliases.Add(alias);
+                            break;
+                        }
+                        case ClassDecl _: case EnumDecl _:
                             resolver.Names[tree.Source.ToString(((DeclStat)s).Name.Span)] = table.Any;
                             break;
                     }
@@ -132,6 +141,7 @@ namespace Lluna.Checking
                     }
                 }
             }
+            resolver.CheckConstraints();
             foreach (string name in order) env.Globals[name] = Finish(table, roots[name]);
             foreach (var pair in resolver.Names) env.Types[pair.Key] = pair.Value;
             return env;
@@ -161,7 +171,7 @@ namespace Lluna.Checking
             var ps = new FuncParam[info.Params.Length + 1];
             ps[0] = new FuncParam("self", t.Any, false);
             Array.Copy(info.Params, 0, ps, 1, info.Params.Length);
-            return t.Func(ps, info.VarargParam, info.Results);
+            return t.Func(ps, info.VarargParam, info.Results, info.TypeParams);
         }
 
         private static TypeId Finish(TypeTable t, Node node)

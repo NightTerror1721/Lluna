@@ -14,14 +14,18 @@ namespace Lluna.Checking
     {
         private readonly TypeTable _t;
         private readonly Dictionary<string, TypeId> _builtins;
-        private readonly List<HashSet<string>> _typeParams = new List<HashSet<string>>();
+        private readonly List<Dictionary<string, TypeId>> _typeParams = new List<Dictionary<string, TypeId>>();
+        private readonly List<(TypeId Source, TypeId Target, TextSpan Span, int Code, string Message, bool Both)> _constraintChecks =
+            new List<(TypeId, TypeId, TextSpan, int, string, bool)>();
+        private readonly Relations _rel;
+        private string? _declaring; // name of the alias being resolved (names its distinct types)
         private readonly Dictionary<int, PendingAlias> _pending = new Dictionary<int, PendingAlias>();
         private int _guard; // > 0 inside a table, array or function type: a recursive alias there is fine (lazy)
 
         private sealed class PendingAlias
         {
-            public PendingAlias(TypeAliasDecl decl, SourceText source) { Decl = decl; Source = source; }
-            public TypeAliasDecl Decl { get; }
+            public PendingAlias(DeclStat decl, SourceText source) { Decl = decl; Source = source; }
+            public DeclStat Decl { get; }
             public SourceText Source { get; }
             public bool InProgress;
         }
@@ -29,6 +33,7 @@ namespace Lluna.Checking
         public TypeResolver(TypeTable table, DiagnosticBag diagnostics)
         {
             _t = table;
+            _rel = new Relations(table);
             Diagnostics = diagnostics;
             _builtins = new Dictionary<string, TypeId>(StringComparer.Ordinal)
             {
@@ -41,7 +46,7 @@ namespace Lluna.Checking
         /// <summary>Where problems go (the checker swaps it while it speculates).</summary>
         public DiagnosticBag Diagnostics { get; set; }
 
-        /// <summary>Type names of the current file and environment (aliases, and L3/L4 names that resolve to <c>any</c>).</summary>
+        /// <summary>Type names of the current file and environment (aliases and interfaces; classes and enums are <c>any</c> until L4).</summary>
         public Dictionary<string, TypeId> Names { get; } = new Dictionary<string, TypeId>(StringComparer.Ordinal);
 
         /// <summary>Resolves <c>typeof x.y</c> (the checker knows value types).</summary>
@@ -49,11 +54,56 @@ namespace Lluna.Checking
 
         public SourceText Source { get; set; } = SourceText.FromString("", "");
 
-        public void PushTypeParams(IReadOnlyList<TypeParam> typeParams)
+        /// <summary>
+        /// Opens a scope of type parameters (<c>&lt;T: C = D&gt;</c>) and returns them; constraints and defaults are
+        /// resolved inside the scope, so they may mention the parameters.
+        /// </summary>
+        public TypeId[] PushTypeParams(IReadOnlyList<TypeParam> typeParams)
         {
-            var set = new HashSet<string>(StringComparer.Ordinal);
-            foreach (TypeParam p in typeParams) set.Add(Source.ToString(p.Name.Span));
-            _typeParams.Add(set);
+            var scope = new Dictionary<string, TypeId>(StringComparer.Ordinal);
+            var ids = new TypeId[typeParams.Count];
+            for (int i = 0; i < ids.Length; i++)
+            {
+                string name = Source.ToString(typeParams[i].Name.Span);
+                ids[i] = _t.NewTypeParam(name);
+                if (scope.ContainsKey(name)) Diagnostics.Error(3003, typeParams[i].Name.Span, "'" + name + "' is already declared in this scope.");
+                scope[name] = ids[i];
+            }
+            _typeParams.Add(scope);
+            for (int i = 0; i < ids.Length; i++)
+            {
+                TypeParam p = typeParams[i];
+                TypeId constraint = p.Constraint == null ? TypeId.None : Guarded(p.Constraint);
+                TypeId defaultType = p.Default == null ? TypeId.None : Guarded(p.Default);
+                _t.SetTypeParam(ids[i], constraint, defaultType);
+                if (!constraint.IsNone && !defaultType.IsNone) CheckConstraint(defaultType, constraint, p.Default!.Span);
+            }
+            return ids;
+        }
+
+        /// <summary>
+        /// While true (declarations being read), constraint checks wait for <see cref="CheckConstraints"/>; afterwards
+        /// they run at once.
+        /// </summary>
+        public bool DeferConstraints { get; set; } = true;
+
+        private void CheckConstraint(TypeId arg, TypeId constraint, TextSpan span) =>
+            Require(arg, constraint, span, 4201, "Type argument '" + _t.Display(arg) + "' does not satisfy the constraint '" + _t.Display(constraint) + "'.");
+
+        /// <summary>Reports <paramref name="message"/> unless <paramref name="source"/> fits <paramref name="target"/> (checked once aliases resolve).</summary>
+        private void Require(TypeId source, TypeId target, TextSpan span, int code, string message, bool both = false)
+        {
+            _constraintChecks.Add((source, target, span, code, message, both));
+            if (!DeferConstraints) CheckConstraints();
+        }
+
+        /// <summary>Checks the constraints of type arguments seen so far (deferred until the aliases they use are resolved).</summary>
+        public void CheckConstraints()
+        {
+            var checks = _constraintChecks.ToArray();
+            _constraintChecks.Clear();
+            foreach (var (source, target, span, code, message, both) in checks)
+                if (!(both ? _rel.IsEquivalent(source, target) : _rel.IsAssignable(source, target))) Diagnostics.Error(code, span, message);
         }
 
         public void PopTypeParams() => _typeParams.RemoveAt(_typeParams.Count - 1);
@@ -64,10 +114,27 @@ namespace Lluna.Checking
         /// Registers an alias whose target is resolved later by <see cref="ResolvePending"/>, or on demand when another
         /// type uses it first: aliases may refer to aliases declared after them.
         /// </summary>
-        public void AddPending(TypeId alias, TypeAliasDecl decl, SourceText source) => _pending[alias.Index] = new PendingAlias(decl, source);
+        public void AddPending(TypeId alias, DeclStat decl, SourceText source) => _pending[alias.Index] = new PendingAlias(decl, source);
 
         /// <summary>Resolves the alias now if it is still pending (aliases using <c>typeof</c> wait for their statement).</summary>
         public void ResolveIfPending(TypeId alias) => ResolveAlias(alias);
+
+        /// <summary>True when an interface's bases or members mention <c>typeof</c>.</summary>
+        public static bool ContainsTypeof(InterfaceDecl i)
+        {
+            foreach (TypeNode b in i.Extends) if (ContainsTypeof(b)) return true;
+            foreach (MemberNode m in i.Members)
+            {
+                if (ContainsTypeof(m.Type) || ContainsTypeof(m.Key)) return true;
+                foreach (Param p in m.Parameters) if (ContainsTypeof(p.Type)) return true;
+                if (m.Returns != null)
+                {
+                    foreach (TypeNode r in m.Returns.Types) if (ContainsTypeof(r)) return true;
+                    if (ContainsTypeof(m.Returns.VarargType)) return true;
+                }
+            }
+            return false;
+        }
 
         /// <summary>True when the type mentions <c>typeof</c> (it depends on value types known only in statement order).</summary>
         public static bool ContainsTypeof(TypeNode? node)
@@ -120,16 +187,21 @@ namespace Lluna.Checking
             p.InProgress = true;
             SourceText saved = Source;
             int savedGuard = _guard;
-            List<HashSet<string>> savedParams = new List<HashSet<string>>(_typeParams);
+            string? savedName = _declaring;
+            var savedParams = new List<Dictionary<string, TypeId>>(_typeParams);
             _typeParams.Clear();
             Source = p.Source;
             _guard = 0;
-            PushTypeParams(p.Decl.TypeParams);
-            TypeId target = Resolve(p.Decl.Type);
+            _declaring = p.Source.ToString(p.Decl.Name.Span);
+            IReadOnlyList<TypeParam> typeParams = p.Decl is TypeAliasDecl ad ? ad.TypeParams : ((InterfaceDecl)p.Decl).TypeParams;
+            TypeId[] ids = PushTypeParams(typeParams);
+            if (ids.Length > 0) _t.SetAliasTypeParams(alias, ids);
+            TypeId target = p.Decl is TypeAliasDecl a ? Resolve(a.Type) : Interface((InterfaceDecl)p.Decl);
             _typeParams.Clear();
             _typeParams.AddRange(savedParams);
             Source = saved;
             _guard = savedGuard;
+            _declaring = savedName;
             if (_pending.Remove(alias.Index)) _t.SetAliasTarget(alias, target);
             return alias;
         }
@@ -198,12 +270,77 @@ namespace Lluna.Checking
         {
             string name = Source.ToString(n.Path[0].Span);
             if (n.Path.Count > 1) return _t.Any; // module-qualified types arrive with modules (L5)
-            foreach (HashSet<string> scope in _typeParams)
-                if (scope.Contains(name)) return _t.Any; // generics arrive in L3: a type parameter is 'any' for now
-            if (_builtins.TryGetValue(name, out TypeId builtin)) return builtin;
-            if (Names.TryGetValue(name, out TypeId named)) return _pending.Count == 0 ? named : ResolveAlias(named);
-            Diagnostics.Error(3002, n.Span, "Unknown type '" + name + "'.");
-            return _t.Error;
+            for (int i = _typeParams.Count - 1; i >= 0; i--)
+                if (_typeParams[i].TryGetValue(name, out TypeId param))
+                {
+                    if (n.TypeArgs.Count > 0) Arity(n, name, 0);
+                    return param;
+                }
+            if (_builtins.TryGetValue(name, out TypeId builtin))
+            {
+                if (n.TypeArgs.Count > 0) Arity(n, name, 0);
+                return builtin;
+            }
+            if (!Names.TryGetValue(name, out TypeId named))
+            {
+                if (Utility(n, name, out TypeId utility)) return utility;
+                Diagnostics.Error(3002, n.Span, "Unknown type '" + name + "'.");
+                return _t.Error;
+            }
+            if (_pending.Count > 0) ResolveAlias(named);
+            TypeId[] ps = _t[named].Kind == TypeKind.Alias ? _t[named].TypeParams : System.Array.Empty<TypeId>();
+            if (ps.Length == 0)
+            {
+                if (n.TypeArgs.Count > 0) Arity(n, name, 0);
+                return named;
+            }
+            int required = 0;
+            for (int i = 0; i < ps.Length; i++)
+                if (_t[ps[i]].Value.IsNone) required = i + 1;
+            if (n.TypeArgs.Count < required || n.TypeArgs.Count > ps.Length)
+            {
+                Arity(n, name, ps.Length);
+                return _t.Error;
+            }
+            var args = new TypeId[n.TypeArgs.Count];
+            for (int i = 0; i < args.Length; i++) args[i] = Guarded(n.TypeArgs[i]);
+            TypeId instance = _t.Instantiate(named, args);
+            var map = new Dictionary<int, TypeId>();
+            for (int i = 0; i < ps.Length; i++) map[ps[i].Index] = i < args.Length ? args[i] : _t.Substitute(_t[ps[i]].Value, map);
+            for (int i = 0; i < args.Length; i++)
+            {
+                TypeId c = _t[ps[i]].Element;
+                if (!c.IsNone) CheckConstraint(args[i], _t.Substitute(c, map), n.TypeArgs[i].Span);
+            }
+            return instance;
+        }
+
+        private void Arity(NamedType n, string name, int expected) =>
+            Diagnostics.Error(4203, n.Span, "Generic type '" + name + "' expects " + expected + " type arguments, got " + n.TypeArgs.Count + ".");
+
+        /// <summary>Built-in generic aliases (plan §4.16): Partial, Required, Readonly, Pick, Omit.</summary>
+        private bool Utility(NamedType n, string name, out TypeId result)
+        {
+            result = _t.Error;
+            int arity = TypeTable.UtilityArity(name);
+            if (arity < 0) return false;
+            if (n.TypeArgs.Count != arity)
+            {
+                Arity(n, name, arity);
+                return true;
+            }
+            var args = new TypeId[arity];
+            for (int i = 0; i < arity; i++) args[i] = Resolve(n.TypeArgs[i]);
+            result = Apply(name, args, n.TypeArgs[arity == 2 && name != "Readonly" ? 1 : 0].Span, n.TypeArgs[0].Span);
+            return true;
+        }
+
+        /// <summary>A type operator, reported at <paramref name="keySpan"/> (bad keys) or <paramref name="operandSpan"/>.</summary>
+        private TypeId Apply(string op, TypeId[] args, TextSpan keySpan, TextSpan operandSpan)
+        {
+            TypeId result = _t.ApplyOperator(op, args, out int code, out string? message);
+            if (message != null) Diagnostics.Error(code, code == 4205 ? operandSpan : keySpan, message);
+            return result;
         }
 
         private TypeId Literal(LiteralKind kind, TextSpan span)
@@ -256,7 +393,7 @@ namespace Lluna.Checking
                     {
                         string name = Source.ToString(m.Name!.Span);
                         if (!seen.Add(name)) continue;
-                        fields.Add(new ShapeField(name, m.Type is FunctionType ft ? Function(ft) : _t.Function, false, false));
+                        fields.Add(new ShapeField(name, Method(m), m.Optional, false));
                         break;
                     }
                     case MemberKind.IndexSignature:
@@ -269,9 +406,119 @@ namespace Lluna.Checking
             return _t.Shape(fields.ToArray(), key, value);
         }
 
+        /// <summary>A method member (<c>move(x: integer): boolean</c>): a function whose first parameter is <c>self</c>.</summary>
+        private TypeId Method(MemberNode m)
+        {
+            TypeId fn = m.Type is FunctionType ft ? Function(ft) : _t.Function;
+            TypeInfo info = _t[fn];
+            if (info.Kind != TypeKind.Func) return fn;
+            var ps = new FuncParam[info.Params.Length + 1];
+            ps[0] = new FuncParam("self", _t.Any, false); // methods compare bivariantly in their receiver (TypeScript rule)
+            System.Array.Copy(info.Params, 0, ps, 1, info.Params.Length);
+            return _t.Func(ps, info.VarargParam, info.Results, info.TypeParams);
+        }
+
+        /// <summary>
+        /// An interface as a structural type: the shape of its members (and of the members it extends), intersected with
+        /// its call signatures.
+        /// </summary>
+        private TypeId Interface(InterfaceDecl i)
+        {
+            var fields = new List<ShapeField>();
+            var own = new HashSet<string>(StringComparer.Ordinal);
+            var inherited = new Dictionary<string, string>(StringComparer.Ordinal); // field → base it came from
+            var calls = new List<TypeId>();
+            TypeId key = TypeId.None, value = TypeId.None;
+            _guard++;
+            try
+            {
+                foreach (MemberNode m in i.Members)
+                {
+                    switch (m.Kind)
+                    {
+                        case MemberKind.Field:
+                        case MemberKind.Method:
+                        {
+                            string name = Source.ToString(m.Name!.Span);
+                            if (!own.Add(name))
+                            {
+                                Diagnostics.Error(3003, m.Name.Span, "'" + name + "' is already declared in this scope.");
+                                continue;
+                            }
+                            fields.Add(m.Kind == MemberKind.Method
+                                ? new ShapeField(name, Method(m), m.Optional, false)
+                                : new ShapeField(name, Resolve(m.Type), m.Optional, (m.Modifiers & Modifiers.Readonly) != 0));
+                            break;
+                        }
+                        case MemberKind.CallSignature:
+                            if (m.Type is FunctionType ft) calls.Add(Function(ft));
+                            break;
+                        case MemberKind.IndexSignature:
+                            key = Resolve(m.Key);
+                            value = Resolve(m.Type);
+                            break;
+                    }
+                }
+            }
+            finally { _guard--; }
+            foreach (TypeNode b in i.Extends)
+            {
+                TypeId baseType = Resolve(b); // unguarded: its members are needed now
+                foreach (TypeId part in _t.MembersOf(baseType).Count == 1 && _t.KindOf(_t.Resolve(baseType)) == TypeKind.Intersection
+                             ? (IReadOnlyList<TypeId>)_t[_t.Resolve(baseType)].Members : new[] { baseType })
+                {
+                    TypeInfo info = _t.Info(part);
+                    if (info.Kind == TypeKind.Func) { calls.Add(part); continue; }
+                    if (info.Kind != TypeKind.Shape)
+                    {
+                        if (!_t.IsAnyLike(part))
+                            Diagnostics.Error(4204, b.Span, "An interface can only extend table types, not '" + _t.Display(baseType) + "'.");
+                        continue;
+                    }
+                    foreach (ShapeField f in info.Fields)
+                    {
+                        if (own.Add(f.Name))
+                        {
+                            fields.Add(f);
+                            inherited[f.Name] = _t.Display(baseType);
+                            continue;
+                        }
+                        // redeclared (must fit the base's type) or met in two bases (must be the same type)
+                        ShapeField mine = fields[IndexOf(fields, f.Name)];
+                        string iname = Source.ToString(i.Name.Span);
+                        if (inherited.TryGetValue(f.Name, out string? other))
+                        {
+                            string msg = "Interface '" + iname + "' cannot extend both '" + other + "' and '" + _t.Display(baseType) + "': property '" +
+                                         f.Name + "' has types '" + _t.Display(mine.Type) + "' and '" + _t.Display(f.Type) + "'.";
+                            Require(mine.Type, f.Type, b.Span, 4206, msg, both: true);
+                        }
+                        else
+                        {
+                            Require(mine.Type, f.Type, b.Span, 4206, "Interface '" + iname + "' incorrectly extends '" + _t.Display(baseType) +
+                                "': property '" + f.Name + "' has type '" + _t.Display(mine.Type) + "', not '" + _t.Display(f.Type) + "'.");
+                        }
+                    }
+                    if (key.IsNone && !info.Key.IsNone) { key = info.Key; value = info.Value; }
+                }
+            }
+            if (calls.Count > 0 && fields.Count == 0 && key.IsNone)
+                return calls.Count == 1 ? calls[0] : _t.Intersection(calls); // only call signatures: a function type
+            TypeId shape = _t.Shape(fields.ToArray(), key, value);
+            if (calls.Count == 0) return shape;
+            calls.Insert(0, shape);
+            return _t.Intersection(calls);
+        }
+
+        private static int IndexOf(List<ShapeField> fields, string name)
+        {
+            for (int i = 0; i < fields.Count; i++)
+                if (fields[i].Name == name) return i;
+            return -1;
+        }
+
         public TypeId Function(FunctionType f)
         {
-            PushTypeParams(f.TypeParams);
+            TypeId[] typeParams = PushTypeParams(f.TypeParams);
             var parameters = new List<FuncParam>(f.Parameters.Count);
             TypeId vararg = TypeId.None;
             foreach (Param p in f.Parameters)
@@ -286,7 +533,7 @@ namespace Lluna.Checking
             }
             TypePack results = Pack(f.Returns);
             PopTypeParams();
-            return _t.Func(parameters.ToArray(), vararg, results);
+            return _t.Func(parameters.ToArray(), vararg, results, typeParams);
         }
 
         /// <summary>A return annotation; a missing one in a function <em>type</em> means no results.</summary>
@@ -309,60 +556,18 @@ namespace Lluna.Checking
             switch (o.Op)
             {
                 case TypeOperator.Readonly:
-                    return Readonly(operand);
+                    return Apply("Readonly", new[] { operand }, o.Span, o.Span);
                 case TypeOperator.Keyof:
-                {
-                    TypeInfo info = _t.Info(operand);
-                    if (info.Kind != TypeKind.Shape) return _t.IsAnyLike(operand) ? _t.Any : _t.String;
-                    var keys = new List<TypeId>();
-                    foreach (ShapeField f in info.Fields) keys.Add(_t.StringLiteral(f.Name));
-                    if (!info.Key.IsNone) keys.Add(info.Key);
-                    return _t.Union(keys);
-                }
+                    return Apply("keyof", new[] { operand }, o.Span, o.Span);
+                case TypeOperator.Distinct:
+                case TypeOperator.DistinctOpaque:
+                    return _t.NewDistinct(_declaring ?? "distinct " + _t.Display(operand), operand, o.Op == TypeOperator.DistinctOpaque);
                 default:
-                    return operand; // 'distinct' (nominal) arrives in L3: structural until then
+                    return operand;
             }
         }
 
-        public TypeId Readonly(TypeId t)
-        {
-            TypeId r = _t.Resolve(t);
-            TypeInfo info = _t[r];
-            switch (info.Kind)
-            {
-                case TypeKind.Array: return _t.Array(info.Element, true);
-                case TypeKind.Map: return _t.Map(info.Key, info.Element, true);
-                case TypeKind.Tuple: return _t.Tuple(info.Members, true);
-                case TypeKind.Shape:
-                {
-                    var fields = new ShapeField[info.Fields.Length];
-                    for (int i = 0; i < fields.Length; i++)
-                        fields[i] = new ShapeField(info.Fields[i].Name, info.Fields[i].Type, info.Fields[i].Optional, true);
-                    return _t.Shape(fields, info.Key, info.Value);
-                }
-                default:
-                    return r;
-            }
-        }
-
-        private TypeId IndexedAccess(IndexedAccessType ia)
-        {
-            TypeId target = Resolve(ia.Target);
-            TypeId key = Resolve(ia.Key);
-            TypeInfo info = _t.Info(target);
-            TypeInfo k = _t.Info(key);
-            if (_t.IsAnyLike(target)) return _t.Any;
-            if (info.Kind == TypeKind.Shape && k.Kind == TypeKind.StringLiteral)
-            {
-                int i = Relations.FindField(info.Fields, k.Text!);
-                if (i >= 0) return info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type;
-            }
-            if (info.Kind == TypeKind.Array) return info.Element;
-            if (info.Kind == TypeKind.Map) return info.Element;
-            if (info.Kind == TypeKind.Tuple && k.Kind == TypeKind.IntLiteral && k.Int >= 1 && k.Int <= info.Members.Length)
-                return info.Members[k.Int - 1];
-            Diagnostics.Error(2005, ia.Key.Span, "Property '" + _t.Display(key) + "' does not exist on type '" + _t.Display(target) + "'.");
-            return _t.Error;
-        }
+        private TypeId IndexedAccess(IndexedAccessType ia) =>
+            Apply("index", new[] { Resolve(ia.Target), Resolve(ia.Key) }, ia.Key.Span, ia.Key.Span);
     }
 }

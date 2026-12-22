@@ -28,7 +28,7 @@ namespace Lluna.Checking
             {
                 fn = Expr(c.Callee);
             }
-            return Invoke(fn, c, self);
+            return Invoke(fn, c, self, expected);
         }
 
         /// <summary>
@@ -75,9 +75,242 @@ namespace Lluna.Checking
             return true;
         }
 
+        // ------------------------------------------------------------------ generic calls (plan §4.10)
+
+        /// <summary>
+        /// The signature of a call to a generic function: type arguments given with <c>f::&lt;T&gt;()</c>, or inferred
+        /// from the arguments (function literals last, once the other arguments fixed what their parameters get), then
+        /// from the type the call's result is expected to have. Arguments that need no expected type are checked here,
+        /// once, and their types left in <paramref name="pre"/> (nested generic calls stay linear).
+        /// </summary>
+        private TypeId InstantiateCall(TypeId fn, TypeInfo info, CallExpr c, TypeId self, TypeId expected, Dictionary<Expr, TypePack> pre)
+        {
+            TypeId[] tps = info.TypeParams;
+            var map = new Dictionary<int, TypeId>();
+            if (c.TypeArgs.Count > 0)
+            {
+                int required = 0;
+                for (int i = 0; i < tps.Length; i++)
+                    if (_t[tps[i]].Value.IsNone) required = i + 1;
+                if (c.TypeArgs.Count > tps.Length || c.TypeArgs.Count < required)
+                    Error(4203, c.Span, "Generic function '" + _src.ToString(c.Callee.Span) + "' expects " +
+                        (required == tps.Length ? tps.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) : required + " to " + tps.Length) +
+                        " type arguments, got " + c.TypeArgs.Count + ".");
+                for (int i = 0; i < tps.Length; i++)
+                {
+                    TypeId given = i < c.TypeArgs.Count ? _resolver.Resolve(c.TypeArgs[i]) : TypeId.None;
+                    map[tps[i].Index] = !given.IsNone ? given : DefaultOf(tps[i], map);
+                }
+            }
+            else
+            {
+                var candidates = NewCandidates(tps);
+                FuncParam[] ps = info.Params;
+                int slot = 0;
+                if (!self.IsNone && ps.Length > 0)
+                {
+                    _t.Infer(ps[0].Type, self, candidates);
+                    slot = 1;
+                }
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    for (int i = 0; i < c.Arguments.Count; i++)
+                    {
+                        Expr arg = c.Arguments[i];
+                        Expr bare = arg;
+                        while (bare is ParenExpr pe) bare = pe.Inner;
+                        bool literal = bare is FunctionExpr;
+                        if (literal != (pass == 1)) continue;
+                        int at = slot + i;
+                        TypeId param = at < ps.Length ? ps[at].Type : info.VarargParam;
+                        bool table = bare is TableExpr;
+                        if (i == c.Arguments.Count - 1 && IsMulti(arg))
+                        {
+                            TypePack pack = Pack(arg, TypeId.None);
+                            pre[arg] = pack;
+                            for (int k = 0; k < pack.Count; k++)
+                                _t.Infer(at + k < ps.Length ? ps[at + k].Type : info.VarargParam, pack.Types[k], candidates);
+                            if (pack.HasTail)
+                            {
+                                for (int k = at + pack.Count; k < ps.Length; k++) _t.Infer(ps[k].Type, pack.Tail, candidates);
+                                _t.Infer(info.VarargParam, pack.Tail, candidates);
+                            }
+                            continue;
+                        }
+                        if (!literal && !table)
+                        {
+                            TypeId value = Expr(arg);
+                            pre[arg] = One(value);
+                            if (!param.IsNone) _t.Infer(param, value, candidates);
+                            continue;
+                        }
+                        if (param.IsNone) continue;
+                        TypeId type = _t.Error;
+                        if (table && bare is TableExpr te && _t.KindOf(_t.Resolve(param)) == TypeKind.Tuple && AllPositional(te))
+                        {
+                            // { 1, "a" } for [A, B]: element by element (as a table it would be (integer | string)[])
+                            Speculate(() =>
+                            {
+                                var elements = new TypeId[te.Fields.Count];
+                                for (int k = 0; k < elements.Length; k++) elements[k] = Expr(te.Fields[k].Value);
+                                type = _t.Tuple(elements, false);
+                            });
+                            _t.Infer(param, type, candidates);
+                            continue;
+                        }
+                        // a function literal is typed against its parameter with what is known so far
+                        TypeId context = literal ? _t.Substitute(param, Bound(tps, candidates)) : TypeId.None;
+                        _inferResults = literal; // its results are what we infer: do not check them against 'U'
+                        Speculate(() => type = Expr(arg, context));
+                        _inferResults = false;
+                        _t.Infer(param, type, candidates);
+                    }
+                }
+                if (!expected.IsNone && info.Results.Count > 0)
+                {
+                    // what the result must be fixes the parameters the arguments left open: local xs: integer[] = make()
+                    var fromResult = NewCandidates(tps);
+                    _t.Infer(info.Results.Types[0], expected, fromResult);
+                    foreach (TypeId p in tps)
+                        if (Usable(TypeTable.Found(candidates, p), tps) == null && Usable(TypeTable.Found(fromResult, p), tps) is List<TypeId> r)
+                            candidates[p.Index].AddRange(r);
+                }
+                Bind(tps, candidates, map, info, c.Span);
+            }
+            CheckTypeArguments(tps, map, c.Span);
+            return _t.InstantiateFunc(fn, map);
+        }
+
+        private static Dictionary<int, List<TypeId>> NewCandidates(TypeId[] tps)
+        {
+            var candidates = new Dictionary<int, List<TypeId>>();
+            foreach (TypeId p in tps) candidates[p.Index] = new List<TypeId>();
+            return candidates;
+        }
+
+        /// <summary>
+        /// The candidates that do not mention the call's own type parameters (a function literal checked against
+        /// <c>fun(x: T): T</c> before T is known returns T itself: it must not bind T).
+        /// </summary>
+        private List<TypeId>? Usable(List<TypeId>? found, TypeId[] tps)
+        {
+            if (found == null) return null;
+            var probe = new Dictionary<int, TypeId>();
+            foreach (TypeId p in tps) probe[p.Index] = _t.Never;
+            List<TypeId>? usable = null;
+            foreach (TypeId t in found)
+                if (!_t.Mentions(t, probe)) (usable ??= new List<TypeId>()).Add(t);
+            return usable;
+        }
+
+        /// <summary>The parameters inferred so far (the rest stay as they are).</summary>
+        private Dictionary<int, TypeId> Bound(TypeId[] tps, Dictionary<int, List<TypeId>> candidates)
+        {
+            var map = new Dictionary<int, TypeId>();
+            foreach (TypeId p in tps)
+                if (Usable(TypeTable.Found(candidates, p), tps) is List<TypeId> found) map[p.Index] = Candidate(p, found, map);
+            return map;
+        }
+
+        private static bool AllPositional(TableExpr t)
+        {
+            foreach (TableField f in t.Fields)
+                if (f.Kind != TableFieldKind.Positional) return false;
+            return t.Fields.Count > 0;
+        }
+
+        /// <summary>
+        /// The type argument for <paramref name="p"/>: its candidates' union, with literals widened unless the constraint
+        /// asks for literals (<c>K: keyof C</c> takes <c>"x"</c>).
+        /// </summary>
+        private TypeId Candidate(TypeId p, List<TypeId> found, Dictionary<int, TypeId> map)
+        {
+            var widened = new List<TypeId>(found.Count);
+            foreach (TypeId t in found) widened.Add(Widen(t));
+            TypeId wide = _t.Union(widened);
+            TypeId constraint = _t[p].Element;
+            if (constraint.IsNone) return wide;
+            TypeId bound = _t.Substitute(constraint, map);
+            if (_rel.IsAssignable(wide, bound)) return wide;
+            TypeId exact = _t.Union(found);
+            return _rel.IsAssignable(exact, bound) ? exact : wide;
+        }
+
+        private TypeId DefaultOf(TypeId param, Dictionary<int, TypeId> map)
+        {
+            TypeId d = _t[param].Value;
+            return d.IsNone ? _t.Unknown : _t.Substitute(d, map);
+        }
+
+        /// <summary>Final type arguments: the candidates' union, else the default, else <c>unknown</c> (LN4202 when the results need it).</summary>
+        private void Bind(TypeId[] tps, Dictionary<int, List<TypeId>> candidates, Dictionary<int, TypeId> map, TypeInfo info, TextSpan span)
+        {
+            foreach (TypeId p in tps)
+            {
+                List<TypeId>? found = Usable(TypeTable.Found(candidates, p), tps);
+                if (found != null)
+                {
+                    map[p.Index] = Candidate(p, found, map);
+                    continue;
+                }
+                map[p.Index] = DefaultOf(p, map);
+                if (_t[p].Value.IsNone && _strict && MentionsInResults(info, p))
+                    Error(4202, span, "Cannot infer type argument '" + _t.Display(p) + "': give it with '::<...>'.");
+            }
+        }
+
+        private bool MentionsInResults(TypeInfo info, TypeId p)
+        {
+            var probe = new Dictionary<int, TypeId> { [p.Index] = _t.Never };
+            foreach (TypeId r in info.Results.Types)
+                if (_t.Mentions(r, probe)) return true;
+            return !info.Results.Tail.IsNone && _t.Mentions(info.Results.Tail, probe);
+        }
+
+        private void CheckTypeArguments(TypeId[] tps, Dictionary<int, TypeId> map, TextSpan span)
+        {
+            foreach (TypeId p in tps)
+            {
+                TypeId constraint = _t[p].Element;
+                if (constraint.IsNone) continue;
+                TypeId bound = _t.Substitute(constraint, map);
+                if (!_rel.IsAssignable(map[p.Index], bound))
+                    Error(4201, span, "Type argument '" + Show(map[p.Index]) + "' does not satisfy the constraint '" + Show(bound) + "'.");
+            }
+        }
+
+        /// <summary>A generic overload instantiated from argument types already checked (the context-free overload path).</summary>
+        private TypeId InstantiateByTypes(TypeId overload, TypeId self, TypePack args)
+        {
+            TypeInfo info = _t.Info(overload);
+            if (info.TypeParams.Length == 0) return overload;
+            var candidates = NewCandidates(info.TypeParams);
+            var values = new List<TypeId>(args.Count + 1);
+            if (!self.IsNone) values.Add(self);
+            values.AddRange(args.Types);
+            for (int i = 0; i < values.Count; i++)
+                _t.Infer(i < info.Params.Length ? info.Params[i].Type : info.VarargParam, values[i], candidates);
+            if (args.HasTail)
+            {
+                for (int k = values.Count; k < info.Params.Length; k++) _t.Infer(info.Params[k].Type, args.Tail, candidates);
+                _t.Infer(info.VarargParam, args.Tail, candidates);
+            }
+            var map = new Dictionary<int, TypeId>();
+            foreach (TypeId p in info.TypeParams)
+                map[p.Index] = Usable(TypeTable.Found(candidates, p), info.TypeParams) is List<TypeId> found ? Candidate(p, found, map) : DefaultOf(p, map);
+            foreach (TypeId p in info.TypeParams)
+            {
+                TypeId constraint = _t[p].Element;
+                if (!constraint.IsNone && !_rel.IsAssignable(map[p.Index], _t.Substitute(constraint, map))) return TypeId.None;
+            }
+            return _t.InstantiateFunc(overload, map);
+        }
+
         /// <summary>Whether already-checked argument types fit an overload (arity included).</summary>
         private bool Fits(TypeId overload, TypeId self, TypePack args)
         {
+            overload = InstantiateByTypes(overload, self, args);
+            if (overload.IsNone) return false;
             TypeInfo info = _t.Info(overload);
             FuncParam[] ps = info.Params;
             var values = new List<TypeId>(args.Count + 1);
@@ -102,7 +335,7 @@ namespace Lluna.Checking
             return true;
         }
 
-        private TypePack Invoke(TypeId fn, CallExpr c, TypeId self)
+        private TypePack Invoke(TypeId fn, CallExpr c, TypeId self, TypeId expected)
         {
             TypeId callee = fn;
             if (_t.ContainsNil(fn) && _t.MembersOf(fn).Count > 1)
@@ -114,20 +347,20 @@ namespace Lluna.Checking
             switch (info.Kind)
             {
                 case TypeKind.Func:
-                    return Signature(callee, c, self, report: true);
+                    return Signature(callee, c, self, expected);
                 case TypeKind.Intersection:
                 {
                     var overloads = new List<TypeId>();
                     foreach (TypeId m in info.Members)
                         if (_t.Info(m).Kind == TypeKind.Func) overloads.Add(m);
                     if (overloads.Count == 0) goto default;
-                    if (overloads.Count == 1) return Signature(overloads[0], c, self, report: true);
-                    if (ContextFree(c.Arguments))
+                    if (overloads.Count == 1) return Signature(overloads[0], c, self, expected);
+                    if (ContextFree(c.Arguments) && c.TypeArgs.Count == 0)
                     {
                         // arguments need no expected type: check them once and match by type (nested overloaded calls stay linear)
                         TypePack argPack = List(c.Arguments, null, TypeId.None);
                         foreach (TypeId o in overloads)
-                            if (Fits(o, self, argPack)) return _t[_t.Resolve(o)].Results;
+                            if (Fits(o, self, argPack)) return _t.Info(InstantiateByTypes(o, self, argPack)).Results;
                         var shown = new List<string>();
                         if (!self.IsNone) shown.Add(Show(self));
                         foreach (TypeId a in argPack.Types) shown.Add(Show(a));
@@ -138,8 +371,8 @@ namespace Lluna.Checking
                     foreach (TypeId o in overloads)
                     {
                         TypeId candidate = o;
-                        if (Speculate(() => Signature(candidate, c, self, report: true)) == 0)
-                            return Signature(o, c, self, report: true);
+                        if (Speculate(() => Signature(candidate, c, self, expected)) == 0)
+                            return Signature(o, c, self, expected);
                     }
                     var args = new List<string>();
                     if (!self.IsNone) args.Add(Show(self));
@@ -154,15 +387,15 @@ namespace Lluna.Checking
                     foreach (TypeId m in info.Members)
                     {
                         TypeId member = m;
-                        if (Speculate(() => Invoke(member, c, self)) > 0) { failing = m; break; }
+                        if (Speculate(() => Invoke(member, c, self, expected)) > 0) { failing = m; break; }
                     }
-                    if (!failing.IsNone) return Invoke(failing, c, self);
+                    if (!failing.IsNone) return Invoke(failing, c, self, expected);
                     var results = new List<TypePack>();
                     foreach (TypeId m in info.Members)
                     {
                         TypeId member = m;
                         TypePack r = TypePack.Empty;
-                        Speculate(() => r = Invoke(member, c, self));
+                        Speculate(() => r = Invoke(member, c, self, expected));
                         results.Add(r);
                     }
                     foreach (Expr a in c.Arguments) Expr(a); // record the argument types once, outside speculation
@@ -183,9 +416,19 @@ namespace Lluna.Checking
         }
 
         /// <summary>Checks the arguments of a call against one signature.</summary>
-        private TypePack Signature(TypeId fn, CallExpr c, TypeId self, bool report)
+        private TypePack Signature(TypeId fn, CallExpr c, TypeId self, TypeId expected)
         {
             TypeInfo info = _t.Info(fn);
+            var pre = new Dictionary<Expr, TypePack>();
+            if (info.TypeParams.Length > 0)
+            {
+                fn = InstantiateCall(fn, info, c, self, expected, pre);
+                info = _t.Info(fn);
+            }
+            else if (c.TypeArgs.Count > 0)
+            {
+                Error(4203, c.Span, "Function '" + _src.ToString(c.Callee.Span) + "' is not generic: it expects 0 type arguments, got " + c.TypeArgs.Count + ".");
+            }
             FuncParam[] ps = info.Params;
             int slot = 0;
             bool noSelf = false;
@@ -205,7 +448,7 @@ namespace Lluna.Checking
                 bool last = i == c.Arguments.Count - 1;
                 if (last && IsMulti(arg))
                 {
-                    TypePack p = Pack(arg, slot < ps.Length ? ps[slot].Type : info.VarargParam);
+                    if (!pre.TryGetValue(arg, out TypePack p)) p = Pack(arg, slot < ps.Length ? ps[slot].Type : info.VarargParam);
                     foreach (TypeId v in p.Types) Argument(v, info, ref slot, arg.Span);
                     given = slot;
                     if (p.HasTail)
@@ -217,8 +460,8 @@ namespace Lluna.Checking
                     }
                     continue;
                 }
-                TypeId expected = slot < ps.Length ? (ps[slot].Optional ? _t.Optional(ps[slot].Type) : ps[slot].Type) : info.VarargParam;
-                TypeId value = Expr(arg, expected);
+                TypeId paramType = slot < ps.Length ? (ps[slot].Optional ? _t.Optional(ps[slot].Type) : ps[slot].Type) : info.VarargParam;
+                TypeId value = pre.TryGetValue(arg, out TypePack checkedOnce) ? (checkedOnce.Count > 0 ? checkedOnce.Types[0] : _t.Nil) : Expr(arg, paramType);
                 Argument(value, info, ref slot, arg.Span);
                 given = slot;
             }
@@ -252,7 +495,7 @@ namespace Lluna.Checking
             if (!_rel.IsAssignable(value, target)) NotAssignable(value, target, span, "Argument " + (index + 1) + ": ");
         }
 
-        // ------------------------------------------------------------------ intrinsics (library functions typed here until L3)
+        // ------------------------------------------------------------------ intrinsics (library functions typed by argument kind)
 
         private string? IntrinsicPath(CallExpr c)
         {
@@ -441,7 +684,9 @@ namespace Lluna.Checking
                     }
                     if (k == TypeKind.Function || k == TypeKind.Any) untyped = true;
                 }
-            _resolver.PushTypeParams(body.TypeParams);
+            TypeId[] typeParams = _resolver.PushTypeParams(body.TypeParams);
+            if (typeParams.Length == 0 && context != null && context.TypeParams.Length > 0)
+                typeParams = context.TypeParams; // 'local id: fun<T>(x: T): T = function(x) return x end'
             var ps = new List<FuncParam>();
             var paramSymbols = new List<(Symbol Symbol, TypeId Type)>();
             int contextIndex = 0;
@@ -479,9 +724,11 @@ namespace Lluna.Checking
                     paramSymbols.Add((sym, optional ? _t.Optional(type) : type));
                 contextIndex++;
             }
-            TypePack? declared = body.Returns != null ? _resolver.Pack(body.Returns) : context?.Results;
+            bool inferResults = _inferResults;
+            _inferResults = false; // only the literal being inferred, not the functions inside it
+            TypePack? declared = body.Returns != null ? _resolver.Pack(body.Returns) : inferResults ? null : context?.Results;
             if (recursive != null)
-                _types[recursive] = _t.Func(ps.ToArray(), vararg, declared ?? _t.AnyPack);
+                _types[recursive] = _t.Func(ps.ToArray(), vararg, declared ?? _t.AnyPack, typeParams);
 
             // the body
             FuncCtx outerFn = _fn;
@@ -511,7 +758,7 @@ namespace Lluna.Checking
             _breaks = outerBreaks;
             _flow = outerFlow;
             _resolver.PopTypeParams();
-            return _t.Func(ps.ToArray(), vararg, results);
+            return _t.Func(ps.ToArray(), vararg, results, typeParams);
         }
 
         private bool RequiresValue(TypePack p)

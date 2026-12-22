@@ -37,8 +37,21 @@ namespace Lluna.Types
         Tuple,
         Shape,
         Func,
-        /// <summary>A named alias (needed for recursive aliases); always looked through.</summary>
+        /// <summary>
+        /// A named alias (needed for recursive aliases); always looked through. A generic alias carries its
+        /// <see cref="TypeInfo.TypeParams"/>; an instantiation (<c>Pair&lt;integer, string&gt;</c>) its template in
+        /// <see cref="TypeInfo.Key"/> and arguments in <see cref="TypeInfo.Members"/>.
+        /// </summary>
         Alias,
+        /// <summary>A type parameter (<c>T</c>): <see cref="TypeInfo.Element"/> is its constraint, <see cref="TypeInfo.Value"/> its default.</summary>
+        TypeParam,
+        /// <summary>A nominal type (<c>distinct integer</c>): <see cref="TypeInfo.Element"/> is the base; opaque when <see cref="TypeInfo.Bool"/>.</summary>
+        Distinct,
+        /// <summary>
+        /// A type operator waiting for a type parameter (<c>Partial&lt;T&gt;</c>, <c>keyof T</c>, <c>T["a"]</c> inside a
+        /// generic): <see cref="TypeInfo.Text"/> names it, <see cref="TypeInfo.Members"/> are its operands. Substitution evaluates it.
+        /// </summary>
+        Deferred,
     }
 
     /// <summary>Handle of an interned type in a <see cref="TypeTable"/>.</summary>
@@ -151,6 +164,9 @@ namespace Lluna.Types
         public TypeId VarargParam { get; internal set; } = TypeId.None;
 
         public TypePack Results { get; internal set; } = TypePack.Empty;
+
+        /// <summary>Type parameters of a generic function or generic alias (empty otherwise).</summary>
+        public TypeId[] TypeParams { get; internal set; } = Array.Empty<TypeId>();
     }
 
     /// <summary>
@@ -158,7 +174,7 @@ namespace Lluna.Types
     /// (flattened, deduplicated, sorted, literals absorbed by their base, <c>true|false</c> = boolean,
     /// <c>integer|float</c> = number). One table per compilation, layered on the frozen declaration table; not thread-safe.
     /// </summary>
-    public sealed class TypeTable
+    public sealed partial class TypeTable
     {
         private readonly List<TypeInfo> _types = new List<TypeInfo>();
         private readonly Dictionary<string, TypeId> _interned = new Dictionary<string, TypeId>(StringComparer.Ordinal);
@@ -182,7 +198,11 @@ namespace Lluna.Types
         }
 
         /// <summary>Forbids further changes, so that layered tables can share this one (also across threads).</summary>
-        public void Freeze() => _frozen = true;
+        public void Freeze()
+        {
+            CompleteAll();
+            _frozen = true;
+        }
 
         public TypeTable()
         {
@@ -238,14 +258,35 @@ namespace Lluna.Types
         {
             for (int guard = 0; guard < 64 && !id.IsNone && Get(id.Index).Kind == TypeKind.Alias; guard++)
             {
-                TypeId target = Get(id.Index).Element;
+                TypeInfo info = Get(id.Index);
+                TypeId target = info.Element;
+                if (target.IsNone && !info.Key.IsNone && id.Index >= _offset && !_frozen && Complete(id)) target = info.Element;
                 if (target.IsNone) return id; // not resolved yet (aliases referring to themselves while being declared)
                 id = target;
             }
             return id;
         }
 
-        public TypeInfo Info(TypeId id) => Get(Resolve(id).Index);
+        /// <summary>
+        /// What a value of the type can do: aliases resolved, a type parameter as its constraint (<c>unknown</c>
+        /// without one), a non-opaque distinct type as its base. Relations use the exact type instead (<see cref="this[TypeId]"/>).
+        /// </summary>
+        public TypeInfo Info(TypeId id) => Get(Behaviour(id).Index);
+
+        /// <summary>The type whose operations a value of <paramref name="id"/> has (see <see cref="Info"/>).</summary>
+        public TypeId Behaviour(TypeId id)
+        {
+            id = Resolve(id);
+            for (int guard = 0; guard < 32; guard++)
+            {
+                TypeInfo info = Get(id.Index);
+                if (info.Kind == TypeKind.TypeParam) id = Resolve(info.Element.IsNone ? Unknown : info.Element);
+                else if (info.Kind == TypeKind.Distinct && !info.Bool) id = Resolve(info.Element);
+                else if (info.Kind == TypeKind.Deferred) id = info.Text == "keyof" ? String : Unknown;
+                else break;
+            }
+            return id;
+        }
 
         // ------------------------------------------------------------------ constructors
 
@@ -293,13 +334,19 @@ namespace Lluna.Types
             return Add(new TypeInfo(TypeKind.Shape) { Fields = sorted, Key = indexKey, Value = indexValue }, key.ToString());
         }
 
-        public TypeId Func(FuncParam[] parameters, TypeId varargParam, TypePack results)
+        public TypeId Func(FuncParam[] parameters, TypeId varargParam, TypePack results) =>
+            Func(parameters, varargParam, results, System.Array.Empty<TypeId>());
+
+        /// <summary>A function type; generic when <paramref name="typeParams"/> is not empty.</summary>
+        public TypeId Func(FuncParam[] parameters, TypeId varargParam, TypePack results, TypeId[] typeParams)
         {
             var key = new StringBuilder("F");
+            if (typeParams.Length > 0) key.Append('<').Append(Join(typeParams)).Append('>');
             foreach (FuncParam p in parameters) key.Append(p.Name?.Length ?? -1).Append('#').Append(p.Name).Append(p.Optional ? '?' : ':').Append(p.Type.Index).Append(',');
             key.Append("..").Append(varargParam.Index).Append("->").Append(Join(results.Types)).Append("..").Append(results.Tail.Index);
             // parameter names only document (relations ignore them) but they are part of the key so messages show the right ones
-            return Add(new TypeInfo(TypeKind.Func) { Params = parameters, VarargParam = varargParam, Results = results }, key.ToString());
+            return Add(new TypeInfo(TypeKind.Func) { Params = parameters, VarargParam = varargParam, Results = results, TypeParams = typeParams },
+                key.ToString());
         }
 
         /// <summary>A fresh alias (never interned): <see cref="SetAliasTarget"/> completes it.</summary>
@@ -459,6 +506,17 @@ namespace Lluna.Types
             return KindOf(r) == TypeKind.Union ? this[r].Members : new[] { r };
         }
 
+        /// <summary>
+        /// The union members of what a value of <paramref name="t"/> can be read as: a type parameter or a
+        /// non-opaque distinct type is opened to its constraint or base first (<c>T: X?</c> reads as <c>X | nil</c>).
+        /// </summary>
+        public IReadOnlyList<TypeId> Operands(TypeId t)
+        {
+            TypeId r = Resolve(t);
+            TypeKind k = KindOf(r);
+            return MembersOf(k == TypeKind.TypeParam || k == TypeKind.Distinct || k == TypeKind.Deferred ? Behaviour(r) : r);
+        }
+
         public bool IsAnyLike(TypeId t)
         {
             TypeKind k = KindOf(Resolve(t));
@@ -573,7 +631,18 @@ namespace Lluna.Types
                 case TypeKind.IntLiteral: return info.Int.ToString(CultureInfo.InvariantCulture);
                 case TypeKind.FloatLiteral: return FormatFloat(info.Float);
                 case TypeKind.StringLiteral: return "\"" + info.Text + "\"";
-                case TypeKind.Alias: return info.Text ?? "?";
+                case TypeKind.Alias:
+                {
+                    if (info.Key.IsNone || info.Members.Length == 0) return info.Text ?? "?";
+                    var sb = new StringBuilder(info.Text).Append('<');
+                    for (int i = 0; i < info.Members.Length; i++) sb.Append(i > 0 ? ", " : "").Append(Display(info.Members[i], depth + 1));
+                    return sb.Append('>').ToString();
+                }
+                case TypeKind.TypeParam: case TypeKind.Distinct: return info.Text ?? "?";
+                case TypeKind.Deferred:
+                    if (info.Text == "keyof") return "keyof " + Wrap(info.Members[0], depth);
+                    if (info.Text == "index") return Wrap(info.Members[0], depth) + "[" + Display(info.Members[1], depth + 1) + "]";
+                    return info.Text + "<" + DisplayList(info.Members) + ">";
                 case TypeKind.Array:
                     return (info.Readonly ? "readonly " : "") + Wrap(info.Element, depth) + "[]";
                 case TypeKind.Map:
@@ -606,7 +675,14 @@ namespace Lluna.Types
                 }
                 case TypeKind.Func:
                 {
-                    var sb = new StringBuilder("fun(");
+                    var sb = new StringBuilder("fun");
+                    if (info.TypeParams.Length > 0)
+                    {
+                        sb.Append('<');
+                        for (int i = 0; i < info.TypeParams.Length; i++) sb.Append(i > 0 ? ", " : "").Append(Display(info.TypeParams[i], depth + 1));
+                        sb.Append('>');
+                    }
+                    sb.Append('(');
                     for (int i = 0; i < info.Params.Length; i++)
                     {
                         FuncParam p = info.Params[i];

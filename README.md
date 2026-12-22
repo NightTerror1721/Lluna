@@ -10,7 +10,9 @@ Diagnostics: [docs/Diagnostics.md](docs/Diagnostics.md).
 ## Status
 L2 (core types): binder with Lua 5.5's own scope rules, type checker (built-ins, literals, unions, functions, tables, aliases,
 nil safety, flow narrowing, `--!strict`/`--!nonstrict`/`--!nocheck`) and the Lua 5.5 library declarations.
-Generics, interfaces, modules, classes and enums come in L3–L5 (their names are `any` until then; `class`/`enum` report LN9004).
+L3: structural interfaces (`extends`, methods, call signatures), generic functions and types (inference, `f::<T>()`,
+constraints, defaults, `Partial`/`Required`/`Readonly`/`Pick`/`Omit`) and `distinct`/`distinct opaque` ids.
+Modules, classes and enums come in L4–L5 (their names are `any` until then; `class`/`enum` report LN9004).
 
 ## CLI
 ```
