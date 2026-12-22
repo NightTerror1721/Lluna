@@ -28,7 +28,7 @@ declare function tonumber(v: any, base?: integer): number?
 declare function type(v: any): ""nil"" | ""number"" | ""string"" | ""boolean"" | ""table"" | ""function"" | ""thread"" | ""userdata""
 declare function print(...: any): ()
 declare function rawequal(a: any, b: any): boolean
-declare function rawget<K, V>(t: {[K]: V}, k: K): V?
+declare function rawget<K, V>(t: readonly {[K]: V}, k: K): V?
 declare function rawset(t: table, k: any, v: any): table
 declare function rawlen(v: table | string): integer
 declare function pcall(f: function, ...: any): (boolean, ...: any)

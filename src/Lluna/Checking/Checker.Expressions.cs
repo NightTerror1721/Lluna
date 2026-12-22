@@ -153,14 +153,15 @@ namespace Lluna.Checking
             if (targetSpan.Length == 0) targetSpan = nameSpan;
             var results = new List<TypeId>();
             bool missing = false;
-            foreach (TypeId m in _t.MembersOf(target))
+            IReadOnlyList<TypeId> operands = _t.Operands(target);
+            foreach (TypeId m in operands)
             {
                 TypeId r = MemberOf(m, name, nameSpan, out bool found);
                 if (!found)
                 {
                     if (_t.KindOf(m) == TypeKind.Nil)
                     {
-                        if (_t.MembersOf(target).Count > 1)
+                        if (operands.Count > 1)
                         {
                             if (_strict) Error(2201, nameSpan, "Value may be nil: cannot read '" + name + "' of type '" + Show(target) + "'.");
                             continue;
@@ -230,7 +231,7 @@ namespace Lluna.Checking
         {
             TypeId key = Expr(keyExpr);
             var results = new List<TypeId>();
-            IReadOnlyList<TypeId> members = _t.MembersOf(target);
+            IReadOnlyList<TypeId> members = _t.Operands(target);
             foreach (TypeId m in members)
             {
                 TypeInfo info = _t.Info(m);
@@ -328,7 +329,7 @@ namespace Lluna.Checking
                     TypeId key = Expr(x.Key);
                     TypeInfo k = _t.Info(key);
                     var slots = new List<TypeId>();
-                    foreach (TypeId m in _t.MembersOf(container))
+                    foreach (TypeId m in _t.Operands(container))
                     {
                         TypeInfo info = _t.Info(m);
                         switch (info.Kind)
@@ -377,7 +378,7 @@ namespace Lluna.Checking
         private TypeId MemberSlot(TypeId container, string name, TextSpan span, Expr targetExpr)
         {
             var slots = new List<TypeId>();
-            foreach (TypeId m in _t.MembersOf(container))
+            foreach (TypeId m in _t.Operands(container))
             {
                 TypeInfo info = _t.Info(m);
                 switch (info.Kind)

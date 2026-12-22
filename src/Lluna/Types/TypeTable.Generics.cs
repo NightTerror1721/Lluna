@@ -13,7 +13,7 @@ namespace Lluna.Types
     public sealed partial class TypeTable
     {
         private readonly List<TypeId> _incomplete = new List<TypeId>();
-        private readonly HashSet<int> _completing = new HashSet<int>();
+        private readonly HashSet<int> _completing = new HashSet<int>(); // templates being completed
 
         /// <summary>A fresh type parameter (never interned: two <c>T</c>s of different declarations differ).</summary>
         public TypeId NewTypeParam(string name) =>
@@ -81,9 +81,10 @@ namespace Lluna.Types
             if (!info.Element.IsNone) return true;
             TypeInfo template = Get(info.Key.Index);
             if (template.Element.IsNone) return false;
-            // expanding recursion (A<T> = { next: A<T[]>? }) creates new instantiations while completing one: a depth
-            // bound leaves deeper ones unexpanded (still correct, they expand when used); re-entry is refused
-            if (_completing.Count >= 8 || !_completing.Add(node.Index)) return false;
+            // expanding recursion (A<T> = { next: A<T[]>? }) creates new instantiations while completing one: they stay
+            // unexpanded (still correct: they expand when used)
+            // re-entering the same template while completing it (A<T[]> inside A<T>) is left for later, as is a deep chain
+            if (_completing.Count >= 8 || !_completing.Add(info.Key.Index)) return false;
             try
             {
                 var map = new Dictionary<int, TypeId>();
@@ -91,20 +92,27 @@ namespace Lluna.Types
                 TypeId target = Substitute(template.Element, map);
                 if (info.Element.IsNone) info.Element = target == node ? Error : target;
             }
-            finally { _completing.Remove(node.Index); }
+            finally { _completing.Remove(info.Key.Index); }
             return true;
         }
 
         /// <summary>Completes every pending instantiation (before freezing; instantiations of unresolved templates become errors).</summary>
         internal void CompleteAll()
         {
-            for (int round = 0; round < 64 && _incomplete.Count > 0; round++)
+            // expanding aliases create new instantiations as they complete (A<T> = { l: A<T[]>?, r: A<{[string]: T}>? }
+            // doubles each round): a budget bounds the work; what is left past it becomes 'error' (any-like)
+            int budget = 4096;
+            for (int round = 0; round < 64 && _incomplete.Count > 0 && budget > 0; round++)
             {
                 var pending = new List<TypeId>(_incomplete);
                 _incomplete.Clear();
+                int done = 0;
                 foreach (TypeId n in pending)
-                    if (!Complete(n)) _incomplete.Add(n);
-                if (_incomplete.Count == pending.Count) break;
+                {
+                    if (budget > 0 && Complete(n)) { budget--; done++; }
+                    else _incomplete.Add(n);
+                }
+                if (done == 0) break;
             }
             foreach (TypeId n in _incomplete) Get(n.Index).Element = Error;
             _incomplete.Clear();
@@ -117,10 +125,37 @@ namespace Lluna.Types
             return Substitute(t, map, new Dictionary<int, TypeId>());
         }
 
+        private static readonly Dictionary<int, TypeId> NoMap = new Dictionary<int, TypeId>();
+        private bool _erasing;
+
+        /// <summary>
+        /// The type with every distinct type replaced by its base, at any depth (<c>UnitId?</c> → <c>integer?</c>,
+        /// <c>UnitId[]</c> → <c>integer[]</c>): what a cast can convert from or to.
+        /// </summary>
+        public TypeId EraseDistinct(TypeId t)
+        {
+            bool saved = _erasing;
+            _erasing = true;
+            try { return Substitute(t, NoMap, new Dictionary<int, TypeId>()); }
+            finally { _erasing = saved; }
+        }
+
         private TypeId Substitute(TypeId t, IReadOnlyDictionary<int, TypeId> map, Dictionary<int, TypeId> memo)
         {
             if (t.IsNone) return t;
             if (memo.TryGetValue(t.Index, out TypeId done)) return done;
+            if (_erasing)
+            {
+                // looks through aliases (recursive ones meet themselves: the placeholder keeps them as they are)
+                memo[t.Index] = t;
+                TypeId r = Resolve(t);
+                if (r != t)
+                {
+                    TypeId er = Substitute(r, map, memo);
+                    memo[t.Index] = er == r ? t : er;
+                    return memo[t.Index];
+                }
+            }
             TypeInfo info = Get(t.Index);
             TypeId result = t;
             switch (info.Kind)
@@ -128,6 +163,19 @@ namespace Lluna.Types
                 case TypeKind.TypeParam:
                     if (map.TryGetValue(t.Index, out TypeId mapped)) result = mapped;
                     break;
+                case TypeKind.Distinct:
+                {
+                    TypeId b = Substitute(info.Element, map, memo);
+                    if (_erasing) result = b;
+                    else if (b != info.Element) result = NewDistinct(info.Text ?? "distinct", b, info.Bool); // type Id<T> = distinct T
+                    break;
+                }
+                case TypeKind.Deferred:
+                {
+                    TypeId[] ms = SubstituteAll(info.Members, map, memo, out bool changed);
+                    if (changed) result = ApplyOperator(info.Text!, ms, out _, out _);
+                    break;
+                }
                 case TypeKind.Alias:
                     if (!info.Key.IsNone)
                     {
@@ -205,6 +253,34 @@ namespace Lluna.Types
             TypeId[] keepTypeParams, out bool changed)
         {
             changed = false;
+            if (keepTypeParams.Length > 0 && map.Count > 0)
+            {
+                // an inner generic function (put<U: T>): its parameters' constraints and defaults may mention the outer ones
+                TypeId[]? fresh = null;
+                for (int i = 0; i < keepTypeParams.Length; i++)
+                {
+                    TypeInfo tp = Get(keepTypeParams[i].Index);
+                    TypeId c = Substitute(tp.Element, map, memo), d = Substitute(tp.Value, map, memo);
+                    if (c == tp.Element && d == tp.Value) continue;
+                    fresh ??= (TypeId[])keepTypeParams.Clone();
+                    fresh[i] = NewTypeParam(tp.Text ?? "T");
+                }
+                if (fresh != null)
+                {
+                    var inner = new Dictionary<int, TypeId>();
+                    foreach (var pair in map) inner[pair.Key] = pair.Value;
+                    for (int i = 0; i < fresh.Length; i++) inner[keepTypeParams[i].Index] = fresh[i];
+                    for (int i = 0; i < fresh.Length; i++)
+                    {
+                        if (fresh[i] == keepTypeParams[i]) continue;
+                        TypeInfo tp = Get(keepTypeParams[i].Index);
+                        SetTypeParam(fresh[i], Substitute(tp.Element, inner), Substitute(tp.Value, inner));
+                    }
+                    TypeId r = SubstituteFunc(info, inner, new Dictionary<int, TypeId>(), fresh, out _);
+                    changed = true;
+                    return r.IsNone ? Func(info.Params, info.VarargParam, info.Results, fresh) : r;
+                }
+            }
             var ps = new FuncParam[info.Params.Length];
             for (int i = 0; i < ps.Length; i++)
             {
@@ -256,26 +332,44 @@ namespace Lluna.Types
         /// Collects candidates for the type parameters (keys of <paramref name="candidates"/>) by matching a
         /// parameter type against the type of the argument given for it.
         /// </summary>
-        public void Infer(TypeId param, TypeId arg, Dictionary<int, List<TypeId>> candidates) => Infer(param, arg, candidates, 0);
+        /// <remarks>
+        /// Candidates found in contravariant positions (parameters of a callback) are kept under the key
+        /// <c>-(index + 1)</c>: they count only when no covariant candidate exists (see <see cref="Found"/>).
+        /// </remarks>
+        public void Infer(TypeId param, TypeId arg, Dictionary<int, List<TypeId>> candidates) => Infer(param, arg, candidates, 0, false);
 
-        private void Infer(TypeId param, TypeId arg, Dictionary<int, List<TypeId>> candidates, int depth)
+        /// <summary>The candidates of <paramref name="p"/>: the covariant ones, else the contravariant ones; null when none.</summary>
+        public static List<TypeId>? Found(Dictionary<int, List<TypeId>> candidates, TypeId p)
+        {
+            if (candidates.TryGetValue(p.Index, out List<TypeId>? co) && co.Count > 0) return co;
+            if (candidates.TryGetValue(-(p.Index + 1), out List<TypeId>? contra) && contra.Count > 0) return contra;
+            return null;
+        }
+
+        private void Infer(TypeId param, TypeId arg, Dictionary<int, List<TypeId>> candidates, int depth, bool contra)
         {
             if (depth > 12 || param.IsNone || arg.IsNone) return;
             TypeId p = Resolve(param);
             TypeInfo pi = Get(p.Index);
             if (pi.Kind == TypeKind.TypeParam)
             {
-                if (candidates.TryGetValue(p.Index, out List<TypeId>? list)) list.Add(arg);
+                if (!candidates.ContainsKey(p.Index)) return;
+                int key = contra ? -(p.Index + 1) : p.Index;
+                if (!candidates.TryGetValue(key, out List<TypeId>? list)) candidates[key] = list = new List<TypeId>();
+                list.Add(arg);
                 return;
             }
             TypeId a = Resolve(arg);
             TypeInfo ai = Get(a.Index);
-            if (ai.Kind == TypeKind.Any || ai.Kind == TypeKind.Error || ai.Kind == TypeKind.Never) return;
-            if (ai.Kind == TypeKind.Table)
+            if (ai.Kind == TypeKind.Never) return;
+            bool emptyTable = ai.Kind == TypeKind.Shape && ai.Fields.Length == 0 && ai.Key.IsNone && pi.Kind != TypeKind.Shape;
+            if (ai.Kind == TypeKind.Table || ai.Kind == TypeKind.Any || ai.Kind == TypeKind.Error || emptyTable)
             {
-                // the any-table escape hatch: whatever the parameter's structure, its type parameters become 'any'
+                // nothing to learn ('any', the any-table escape hatch, '{}'): the parameter's type parameters become 'any'
+                var mentioned = new List<int>();
                 foreach (var pair in candidates)
-                    if (Mentions(p, new Dictionary<int, TypeId> { [pair.Key] = Never })) pair.Value.Add(Any);
+                    if (pair.Key >= 0 && Mentions(p, new Dictionary<int, TypeId> { [pair.Key] = Never })) mentioned.Add(pair.Key);
+                foreach (int k in mentioned) candidates[k].Add(Any);
                 return;
             }
             switch (pi.Kind)
@@ -295,42 +389,42 @@ namespace Lluna.Types
                         if (!fixedMembers.Contains(am.Index)) rest.Add(am);
                     if (!naked.IsNone)
                     {
-                        if (rest.Count > 0) Infer(naked, Union(rest), candidates, depth + 1);
+                        if (rest.Count > 0) Infer(naked, Union(rest), candidates, depth + 1, contra);
                         return;
                     }
-                    foreach (TypeId m in pi.Members) Infer(m, a, candidates, depth + 1);
+                    foreach (TypeId m in pi.Members) Infer(m, a, candidates, depth + 1, contra);
                     return;
                 }
                 case TypeKind.Intersection:
-                    foreach (TypeId m in pi.Members) Infer(m, a, candidates, depth + 1);
+                    foreach (TypeId m in pi.Members) Infer(m, a, candidates, depth + 1, contra);
                     return;
                 case TypeKind.Array:
-                    if (ai.Kind == TypeKind.Array) Infer(pi.Element, ai.Element, candidates, depth + 1);
-                    else if (ai.Kind == TypeKind.Tuple) Infer(pi.Element, Union(ai.Members), candidates, depth + 1);
+                    if (ai.Kind == TypeKind.Array) Infer(pi.Element, ai.Element, candidates, depth + 1, contra);
+                    else if (ai.Kind == TypeKind.Tuple) Infer(pi.Element, Union(ai.Members), candidates, depth + 1, contra);
                     return;
                 case TypeKind.Map:
                     if (ai.Kind == TypeKind.Map)
                     {
-                        Infer(pi.Key, ai.Key, candidates, depth + 1);
-                        Infer(pi.Element, ai.Element, candidates, depth + 1);
+                        Infer(pi.Key, ai.Key, candidates, depth + 1, contra);
+                        Infer(pi.Element, ai.Element, candidates, depth + 1, contra);
                     }
-                    else if (ai.Kind == TypeKind.Array)
+                    else if (ai.Kind == TypeKind.Array || ai.Kind == TypeKind.Tuple)
                     {
-                        Infer(pi.Key, Integer, candidates, depth + 1);
-                        Infer(pi.Element, ai.Element, candidates, depth + 1);
+                        Infer(pi.Key, Integer, candidates, depth + 1, contra);
+                        Infer(pi.Element, ai.Kind == TypeKind.Array ? ai.Element : Union(ai.Members), candidates, depth + 1, contra);
                     }
                     else if (ai.Kind == TypeKind.Shape)
                     {
                         var values = new List<TypeId>();
                         foreach (ShapeField f in ai.Fields) values.Add(f.Type);
-                        if (!ai.Key.IsNone) { Infer(pi.Key, ai.Key, candidates, depth + 1); values.Add(ai.Value); }
-                        if (ai.Fields.Length > 0) Infer(pi.Key, String, candidates, depth + 1);
-                        if (values.Count > 0) Infer(pi.Element, Union(values), candidates, depth + 1);
+                        if (!ai.Key.IsNone) { Infer(pi.Key, ai.Key, candidates, depth + 1, contra); values.Add(ai.Value); }
+                        if (ai.Fields.Length > 0) Infer(pi.Key, String, candidates, depth + 1, contra);
+                        if (values.Count > 0) Infer(pi.Element, Union(values), candidates, depth + 1, contra);
                     }
                     return;
                 case TypeKind.Tuple:
                     if (ai.Kind == TypeKind.Tuple)
-                        for (int i = 0; i < pi.Members.Length && i < ai.Members.Length; i++) Infer(pi.Members[i], ai.Members[i], candidates, depth + 1);
+                        for (int i = 0; i < pi.Members.Length && i < ai.Members.Length; i++) Infer(pi.Members[i], ai.Members[i], candidates, depth + 1, contra);
                     return;
                 case TypeKind.Shape:
                     if (ai.Kind == TypeKind.Shape)
@@ -338,36 +432,36 @@ namespace Lluna.Types
                         foreach (ShapeField f in pi.Fields)
                         {
                             int i = Relations.FindField(ai.Fields, f.Name);
-                            if (i >= 0) Infer(f.Type, ai.Fields[i].Type, candidates, depth + 1);
+                            if (i >= 0) Infer(f.Type, ai.Fields[i].Type, candidates, depth + 1, contra);
                         }
                         if (!pi.Key.IsNone && !ai.Key.IsNone)
                         {
-                            Infer(pi.Key, ai.Key, candidates, depth + 1);
-                            Infer(pi.Value, ai.Value, candidates, depth + 1);
+                            Infer(pi.Key, ai.Key, candidates, depth + 1, contra);
+                            Infer(pi.Value, ai.Value, candidates, depth + 1, contra);
                         }
                     }
                     else if (ai.Kind == TypeKind.Intersection)
                     {
-                        foreach (TypeId m in ai.Members) Infer(p, m, candidates, depth + 1);
+                        foreach (TypeId m in ai.Members) Infer(p, m, candidates, depth + 1, contra);
                     }
                     return;
                 case TypeKind.Func:
                     if (ai.Kind == TypeKind.Func)
                     {
                         for (int i = 0; i < pi.Params.Length && i < ai.Params.Length; i++)
-                            Infer(pi.Params[i].Type, ai.Params[i].Type, candidates, depth + 1);
-                        Infer(pi.VarargParam, ai.VarargParam, candidates, depth + 1);
+                            Infer(pi.Params[i].Type, ai.Params[i].Type, candidates, depth + 1, !contra);
+                        Infer(pi.VarargParam, ai.VarargParam, candidates, depth + 1, !contra);
                         for (int i = 0; i < pi.Results.Count; i++)
                         {
                             TypeId r = i < ai.Results.Count ? ai.Results.Types[i] : ai.Results.Tail;
-                            Infer(pi.Results.Types[i], r, candidates, depth + 1);
+                            Infer(pi.Results.Types[i], r, candidates, depth + 1, contra);
                         }
-                        Infer(pi.Results.Tail, ai.Results.Tail, candidates, depth + 1);
+                        Infer(pi.Results.Tail, ai.Results.Tail, candidates, depth + 1, contra);
                     }
                     else if (ai.Kind == TypeKind.Intersection)
                     {
                         foreach (TypeId m in ai.Members)
-                            if (Get(Resolve(m).Index).Kind == TypeKind.Func) { Infer(p, m, candidates, depth + 1); break; }
+                            if (Get(Resolve(m).Index).Kind == TypeKind.Func) { Infer(p, m, candidates, depth + 1, contra); break; }
                     }
                     return;
             }

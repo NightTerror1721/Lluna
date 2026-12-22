@@ -518,6 +518,98 @@ local a = ""x"" as Id", new[] { 2302 }).SetName("distinct_cast_warning"),
             new TestCaseData(@"type Pred<T> = fun(v: T): boolean
 local p: Pred<integer> = function(v) return v > 1 end
 local q: Pred<string> = function(v) return v > 1 end", new[] { 2009 }).SetName("generic_function_type_alias"),
+            new TestCaseData(@"local function k<T: {a: integer}?>(t: T): () local v = t.a end
+type U = distinct ({a: integer} | {a: string})
+local function q(u: U) local w = u.a end", new[] { 2201 }).SetName("review3_open_typeparam_members"),
+            new TestCaseData(@"local function first<T>(xs: T[]): T? return xs[1] end
+local a: any = {}
+local x = first(a)
+local y = rawget(a, ""k"")
+local z = table.move(a, 1, 2, 3)", System.Array.Empty<int>()).SetName("review3_any_argument_infers_any"),
+            new TestCaseData(@"local function f<K: string | integer>(k: K): string | integer return k end
+type D = distinct (string | integer)
+local function g(d: D): string | integer return d end", System.Array.Empty<int>()).SetName("review3_union_constraint_fits_union"),
+            new TestCaseData(@"type C = { x: integer, y: string }
+local function get<K: keyof C>(k: K): K return k end
+local a: ""x"" = get(""x"")
+local function m<T: ""n"" | ""s"">(t: T): T return t end
+local b = m(""n"")
+local c = get(""zz"")", new[] { 4201 }).SetName("review3_literal_constraints_keep_literals"),
+            new TestCaseData(@"type Id<T> = distinct T
+local a: Id<integer> = 1 as Id<integer>
+local n: integer = a + 1
+local s: Id<string> = a", new[] { 2001 }).SetName("review3_generic_distinct"),
+            new TestCaseData(@"interface Box<T>
+  put<U: T>(x: U): U
+end
+local function f(b: Box<integer>) local r: integer = b:put(1) local q = b:put(""x"") end", new[] { 4201 }).SetName("review3_inner_generic_constraint"),
+            new TestCaseData(@"type C = { a: integer, b: string }
+type P<T> = Partial<T>
+local p: P<C> = { a = 1 }
+type RO<T> = Readonly<T>
+local r: RO<C> = { a = 1, b = ""x"" }
+r.a = 2
+type Ks<T> = keyof T
+local k: Ks<C> = ""zz""
+type Fa<T> = T[""a""]
+local f: Fa<C> = 1", new[] { 2006, 2001 }).SetName("review3_deferred_operators"),
+            new TestCaseData(@"local function num<T: number>(x: T): T return x end
+local f: fun(x: string): string = num
+local g: fun<T>(x: T): T = num
+local ok: fun(x: integer): integer = num
+local function mk<T>(): T[] return {} end
+local h: fun(): integer[] = mk", new[] { 2001, 2001 }).SetName("review3_generic_source_constraints"),
+            new TestCaseData(@"local ns: integer[] = { 3, 1, 2 }
+local function cmp(a: number, b: number): boolean return a < b end
+table.sort(ns, cmp)", System.Array.Empty<int>()).SetName("review3_callback_params_contravariant"),
+            new TestCaseData(@"local function conv<T, U>(x: T): U return x as any end
+local a = conv::<integer>(1)
+local function plain(x: integer): integer return x end
+local b = plain::<integer>(1)
+local both: (fun<T>(x: T): T[]) & (fun(x: string, y: string): string) = nil as any
+local c = both::<string>(1)
+local d: string[] = both::<string>(""s"")", new[] { 4203, 4203, 2013 }).SetName("review3_explicit_type_args"),
+            new TestCaseData(@"local function ap<T>(f: fun(x: T): T): T return nil as any end
+local r = ap(function(x) return x end)", new[] { 4202 }).SetName("review3_unbound_does_not_escape"),
+            new TestCaseData(@"local function make<T>(): T[] return {} end
+local xs: integer[] = make()", System.Array.Empty<int>()).SetName("review3_infer_from_expected"),
+            new TestCaseData(@"local function sw<A, B>(p: [A, B]): [B, A] return { p[2], p[1] } end
+local r = sw({ 1, ""a"" })
+local s: [string, integer] = r", System.Array.Empty<int>()).SetName("review3_tuple_literal_inference"),
+            new TestCaseData(@"local t: [integer, string] = { 1, ""a"" }
+local x = rawget(t, 1)
+local ro: readonly integer[] = { 1 }
+local y = rawget(ro, 1)
+local z = rawget({}, ""k"")", System.Array.Empty<int>()).SetName("review3_rawget_reads_anything"),
+            new TestCaseData(@"type UnitId = distinct integer
+local n: integer? = 1
+local a = n as UnitId?
+local xs: integer[] = { 1 }
+local b = xs as UnitId[]", System.Array.Empty<int>()).SetName("review3_nested_distinct_casts"),
+            new TestCaseData(@"local cfg = { speed = 1 }
+interface I
+  c: typeof cfg
+end
+local i: I = { c = ""x"" }", new[] { 2001 }).SetName("review3_interface_typeof_in_order"),
+            new TestCaseData(@"interface A
+  x: integer
+end
+interface B extends A
+  x: string
+end
+interface C
+  x: string
+end
+interface D extends A, C
+end
+interface E extends A
+  x: 1
+end", new[] { 4206, 4206 }).SetName("review3_extends_conflicts"),
+            new TestCaseData(@"type C = { a: integer, b: string }
+type P1 = Pick<C, ""zz"">
+type P2 = Omit<C, ""zz"">
+type P3 = Pick<C, integer>
+type P4 = Pick<C, ""a"">", new[] { 4201, 4201, 4201 }).SetName("review3_pick_omit_keys"),
         };
 
         [TestCaseSource(nameof(Cases))]
@@ -579,6 +671,30 @@ local q: Pred<string> = function(v) return v > 1 end", new[] { 2009 }).SetName("
             CompileResult r = new LlunaCompiler().Compile(SourceText.FromString("t.lluna", "local m: integer = " + e), SourceKind.Lluna);
             Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
             Assert.That(sw.ElapsedMilliseconds, Is.LessThan(2000));
+        }
+
+        [Test]
+        public void NestedGenericCallsStayLinear()
+        {
+            string e = "1";
+            for (int i = 0; i < 40; i++) e = "id(" + e + ")";
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            CompileResult r = new LlunaCompiler().Compile(SourceText.FromString("t.lluna",
+                "local function id<T>(x: T): T return x end\nlocal m: integer = " + e), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+            Assert.That(sw.ElapsedMilliseconds, Is.LessThan(2000));
+        }
+
+        [Test]
+        public void ExpandingGenericDeclarationsFreezeQuickly()
+        {
+            var api = SourceText.FromString("x.d.lluna", "declare type A<T> = { v: T, l: A<T[]>?, r: A<{[string]: T}>? }\ndeclare global a: A<integer>\n");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var compiler = new LlunaCompiler(new[] { api });
+            CompileResult r = compiler.Compile(SourceText.FromString("a.lluna",
+                "local n: integer = a.v\nlocal m: integer[]? = a.l and a.l.v\nlocal s: string = a.v"), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Select(d => d.Code), Is.EqualTo(new[] { 2001 }));
+            Assert.That(sw.ElapsedMilliseconds, Is.LessThan(3000));
         }
 
         [Test]

@@ -479,6 +479,16 @@ namespace Lluna.Binding
                 case TypeAliasDecl s:
                     BindType(s.Type); // 'typeof x' in an alias refers to the values visible here
                     break;
+                case InterfaceDecl s:
+                    foreach (TypeNode b in s.Extends) BindType(b);
+                    foreach (MemberNode m in s.Members)
+                    {
+                        BindType(m.Key);
+                        BindType(m.Type);
+                        foreach (Param p in m.Parameters) BindType(p.Type);
+                        BindReturn(m.Returns);
+                    }
+                    break;
                 case DeclStat _:
                     break; // other type-level declarations: the checker reads them (L3+)
             }

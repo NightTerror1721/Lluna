@@ -36,9 +36,9 @@ namespace Lluna.Checking
         private readonly SourceText _src;
         private readonly BindResult _bind;
         private readonly GlobalEnvironment _env;
-        private readonly Dictionary<TypeAliasDecl, TypeId> _aliasOf = new Dictionary<TypeAliasDecl, TypeId>();
-        private List<Flow>? _breaks;
-        private bool _inferResults; // the next function literal infers its results (generic call inference) // states at the 'break's of the innermost loop
+        private readonly Dictionary<DeclStat, TypeId> _aliasOf = new Dictionary<DeclStat, TypeId>();
+        private List<Flow>? _breaks; // states at the 'break's of the innermost loop
+        private bool _inferResults; // the next function literal infers its results (generic call inference)
         private readonly TypeTable _t;
         private readonly Relations _rel;
         private readonly TypeResolver _resolver;
@@ -223,7 +223,8 @@ namespace Lluna.Checking
                     TypeId alias = _t.NewAlias(name);
                     _resolver.Names[name] = alias;
                     _resolver.AddPending(alias, iface, _src);
-                    aliases.Add(alias);
+                    _aliasOf[iface] = alias;
+                    if (!TypeResolver.ContainsTypeof(iface)) aliases.Add(alias); // 'typeof' interfaces resolve at their statement
                 }
                 else if (s is ClassDecl || s is EnumDecl)
                 {

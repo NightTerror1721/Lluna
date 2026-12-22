@@ -157,8 +157,9 @@ namespace Lluna.Checking
                     _flow = LoopEntry(_flow, null);
                     _flow.Unreachable = false;
                     break;
-                case TypeAliasDecl s:
-                    if (_aliasOf.TryGetValue(s, out TypeId alias)) _resolver.ResolveIfPending(alias); // aliases using 'typeof'
+                case TypeAliasDecl _:
+                case InterfaceDecl _:
+                    if (_aliasOf.TryGetValue((DeclStat)stat, out TypeId alias)) _resolver.ResolveIfPending(alias); // aliases using 'typeof'
                     break;
                 case DeclStat _:
                     break; // type declarations were read before the statements

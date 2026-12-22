@@ -47,6 +47,11 @@ namespace Lluna.Types
         TypeParam,
         /// <summary>A nominal type (<c>distinct integer</c>): <see cref="TypeInfo.Element"/> is the base; opaque when <see cref="TypeInfo.Bool"/>.</summary>
         Distinct,
+        /// <summary>
+        /// A type operator waiting for a type parameter (<c>Partial&lt;T&gt;</c>, <c>keyof T</c>, <c>T["a"]</c> inside a
+        /// generic): <see cref="TypeInfo.Text"/> names it, <see cref="TypeInfo.Members"/> are its operands. Substitution evaluates it.
+        /// </summary>
+        Deferred,
     }
 
     /// <summary>Handle of an interned type in a <see cref="TypeTable"/>.</summary>
@@ -277,6 +282,7 @@ namespace Lluna.Types
                 TypeInfo info = Get(id.Index);
                 if (info.Kind == TypeKind.TypeParam) id = Resolve(info.Element.IsNone ? Unknown : info.Element);
                 else if (info.Kind == TypeKind.Distinct && !info.Bool) id = Resolve(info.Element);
+                else if (info.Kind == TypeKind.Deferred) id = info.Text == "keyof" ? String : Unknown;
                 else break;
             }
             return id;
@@ -500,6 +506,17 @@ namespace Lluna.Types
             return KindOf(r) == TypeKind.Union ? this[r].Members : new[] { r };
         }
 
+        /// <summary>
+        /// The union members of what a value of <paramref name="t"/> can be read as: a type parameter or a
+        /// non-opaque distinct type is opened to its constraint or base first (<c>T: X?</c> reads as <c>X | nil</c>).
+        /// </summary>
+        public IReadOnlyList<TypeId> Operands(TypeId t)
+        {
+            TypeId r = Resolve(t);
+            TypeKind k = KindOf(r);
+            return MembersOf(k == TypeKind.TypeParam || k == TypeKind.Distinct || k == TypeKind.Deferred ? Behaviour(r) : r);
+        }
+
         public bool IsAnyLike(TypeId t)
         {
             TypeKind k = KindOf(Resolve(t));
@@ -622,6 +639,10 @@ namespace Lluna.Types
                     return sb.Append('>').ToString();
                 }
                 case TypeKind.TypeParam: case TypeKind.Distinct: return info.Text ?? "?";
+                case TypeKind.Deferred:
+                    if (info.Text == "keyof") return "keyof " + Wrap(info.Members[0], depth);
+                    if (info.Text == "index") return Wrap(info.Members[0], depth) + "[" + Display(info.Members[1], depth + 1) + "]";
+                    return info.Text + "<" + DisplayList(info.Members) + ">";
                 case TypeKind.Array:
                     return (info.Readonly ? "readonly " : "") + Wrap(info.Element, depth) + "[]";
                 case TypeKind.Map:
