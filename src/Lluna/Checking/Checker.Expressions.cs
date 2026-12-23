@@ -159,6 +159,7 @@ namespace Lluna.Checking
             if (SuperType(name) is TypeId super) return super;
             if (!_bind.References.TryGetValue(name, out Reference r)) return _t.Error; // the binder reported it
             Symbol s = r.Symbol;
+            Deprecation(name, s);
             if (s.Kind == SymbolKind.FreeGlobal)
             {
                 if (_flow.TryGet(s, out TypeId narrowed)) return narrowed;
@@ -386,6 +387,7 @@ namespace Lluna.Checking
                 case FieldExpr f:
                 {
                     TypeId container = Expr(f.Target);
+                    Deprecation(f.Target, container, Text(f.Name), f.Name.Span);
                     return MemberSlot(container, Text(f.Name), f.Name.Span, f.Target);
                 }
                 case IndexExpr x:
@@ -691,6 +693,7 @@ namespace Lluna.Checking
                         Error(4103, u.Span, "Operator '-' on enum '" + en + "' requires '@flags'.");
                         return _t.Error;
                     }
+                    if (IsMeasure(t)) return _t.Resolve(t); // -Ticks is Ticks
                     TypeInfo info = _t.Info(t);
                     if (info.Kind == TypeKind.IntLiteral) return _t.IntLiteral(unchecked(-info.Int));
                     if (info.Kind == TypeKind.FloatLiteral) return _t.FloatLiteral(-info.Float);

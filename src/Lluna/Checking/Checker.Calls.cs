@@ -27,6 +27,7 @@ namespace Lluna.Checking
             if (c.Method != null)
             {
                 self = Expr(c.Callee);
+                Deprecation(c.Callee, self, Text(c.Method), c.Method.Span);
                 fn = Member(self, Text(c.Method), c.Method.Span);
                 self = _t.RemoveNil(self); // a nil receiver was reported by Member
             }
@@ -366,7 +367,11 @@ namespace Lluna.Checking
                         // arguments need no expected type: check them once and match by type (nested overloaded calls stay linear)
                         TypePack argPack = List(c.Arguments, null, TypeId.None);
                         foreach (TypeId o in overloads)
-                            if (Fits(o, self, argPack)) return _t.Info(InstantiateByTypes(o, self, argPack)).Results;
+                            if (Fits(o, self, argPack))
+                            {
+                                TypePack results = _t.Info(InstantiateByTypes(o, self, argPack)).Results;
+                                return KeepsMeasure(c, o, argPack) is TypeId unit ? One(unit) : results;
+                            }
                         var shown = new List<string>();
                         if (!self.IsNone) shown.Add(Show(self));
                         foreach (TypeId a in argPack.Types) shown.Add(Show(a));
@@ -502,6 +507,25 @@ namespace Lluna.Checking
         }
 
         // ------------------------------------------------------------------ intrinsics (library functions typed by argument kind)
+
+        /// <summary>
+        /// <c>math.max(a, b)</c>, <c>math.abs(t)</c>...: when every argument is the same measure (a numeric distinct type)
+        /// and the overload maps its numeric parameter type to itself, the result keeps the unit (plan §12.5).
+        /// </summary>
+        private TypeId? KeepsMeasure(CallExpr c, TypeId overload, TypePack args)
+        {
+            if (c.Method != null || !(c.Callee is FieldExpr f) || !(f.Target is NameExpr root) || Text(root.Name) != "math" || !IsFreeGlobal(root.Name)) return null;
+            if (args.Count == 0 || !IsMeasure(args.Types[0])) return null;
+            TypeId unit = _t.Resolve(args.Types[0]);
+            foreach (TypeId a in args.Types) if (_t.Resolve(a) != unit) return null;
+            if (args.HasTail && _t.Resolve(args.Tail) != unit) return null;
+            TypeInfo fn = _t.Info(overload);
+            if (fn.Results.Count != 1) return null;
+            TypeId result = _t.Resolve(fn.Results.Types[0]);
+            foreach (FuncParam p in fn.Params) if (_t.Resolve(p.Type) != result) return null;
+            if (!fn.VarargParam.IsNone && _t.Resolve(fn.VarargParam) != result) return null;
+            return unit;
+        }
 
         private string? IntrinsicPath(CallExpr c)
         {

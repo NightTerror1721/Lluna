@@ -151,6 +151,7 @@ namespace Lluna.Checking
             _rel = new Relations(_t) { BivariantParameters = strictness != Strictness.Strict, NilAssignable = strictness != Strictness.Strict,
                 OptionalTails = strictIndex };
             _resolver = new TypeResolver(_t, diagnostics) { Source = _src, Typeof = ResolveTypeof };
+            _resolver.DeprecatedType = name => AnyDeprecated ? DeprecationNote("T:" + name) : null;
             foreach (var pair in env.Types) _resolver.Names[pair.Key] = pair.Value;
             _strict = strictness == Strictness.Strict;
             _strictIndex = strictIndex;

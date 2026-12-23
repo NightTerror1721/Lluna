@@ -1392,21 +1392,7 @@ namespace Lluna.Syntax
         private Stat ParseAttributedDeclaration()
         {
             int start = Current.Span.Start;
-            var attributes = new List<AttributeNode>();
-            while (Kind == TokenKind.At)
-            {
-                int attrStart = Current.Span.Start;
-                Advance();
-                NameNode name = ExpectName();
-                IReadOnlyList<Expr> args = Array.Empty<Expr>();
-                if (Kind == TokenKind.OpenParen && !Current.StartsLine)
-                {
-                    Token open = Advance();
-                    args = Kind == TokenKind.CloseParen ? new List<Expr>() : ParseExprList();
-                    ExpectMatch(TokenKind.CloseParen, open);
-                }
-                attributes.Add(new AttributeNode(From(attrStart), name, args));
-            }
+            List<AttributeNode> attributes = ParseAttributeList();
             if (Kind == TokenKind.Local && IsDeclarationWord(1))
             {
                 Advance();
@@ -1426,6 +1412,36 @@ namespace Lluna.Syntax
             if (decl == null)
                 throw Error(1010, Current.Span, "Expected a declaration after an attribute, found " + Describe(Current) + ".");
             return decl;
+        }
+
+        /// <summary>Attributes before a member of a class, interface or declared class (erased; plan §12.5 '@deprecated').</summary>
+        private IReadOnlyList<AttributeNode> ParseMemberAttributes()
+        {
+            if (Kind != TokenKind.At) return Array.Empty<AttributeNode>();
+            int start = Current.Span.Start;
+            List<AttributeNode> attributes = ParseAttributeList();
+            Erase(start, LastEnd);
+            return attributes;
+        }
+
+        private List<AttributeNode> ParseAttributeList()
+        {
+            var attributes = new List<AttributeNode>();
+            while (Kind == TokenKind.At)
+            {
+                int attrStart = Current.Span.Start;
+                Advance();
+                NameNode name = ExpectName();
+                IReadOnlyList<Expr> args = Array.Empty<Expr>();
+                if (Kind == TokenKind.OpenParen && !Current.StartsLine)
+                {
+                    Token open = Advance();
+                    args = Kind == TokenKind.CloseParen ? new List<Expr>() : ParseExprList();
+                    ExpectMatch(TokenKind.CloseParen, open);
+                }
+                attributes.Add(new AttributeNode(From(attrStart), name, args));
+            }
+            return attributes;
         }
 
         /// <summary>R1: a contextual word followed by the right token starts a declaration; otherwise null.</summary>
@@ -1548,7 +1564,10 @@ namespace Lluna.Syntax
             {
                 if (Kind == TokenKind.EndOfFile)
                     break;
-                members.Add(ParseClassMember());
+                IReadOnlyList<AttributeNode> memberAttributes = ParseMemberAttributes();
+                MemberNode member = ParseClassMember();
+                member.Attributes = memberAttributes;
+                members.Add(member);
             }
             ExpectMatch(TokenKind.End, word);
             var decl = new ClassDecl(From(start), attributes, export, name, isAbstract, false, tps, extends, implements, members) { HeaderEnd = headerEnd };
@@ -1682,8 +1701,14 @@ namespace Lluna.Syntax
         private List<MemberNode> ParseSignatureMembers(Token open)
         {
             var members = new List<MemberNode>();
-            while (Kind != TokenKind.End && Kind != TokenKind.EndOfFile)
+            IReadOnlyList<AttributeNode> attributes = Array.Empty<AttributeNode>();
+            int attributed = -1; // the member the attributes belong to
+            while (true)
             {
+                if (attributed >= 0 && attributed < members.Count) members[attributed].Attributes = attributes;
+                if (Kind == TokenKind.End || Kind == TokenKind.EndOfFile) break;
+                attributes = ParseMemberAttributes();
+                attributed = members.Count;
                 int start = Current.Span.Start;
                 if (Kind == TokenKind.OpenBracket)
                 {

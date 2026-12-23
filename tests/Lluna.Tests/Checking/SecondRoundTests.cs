@@ -223,6 +223,41 @@ local function plain(): (boolean, Refusal?) return true end
 local strict: fun(): (true) | (false, Refusal) = plain
 print(ok, strict)
 ", new[] { 2010, 2010, 2201, 2001 }).SetName("linked_errors"),
+            // §12.5 distinct measures
+            new TestCaseData(@"type Ticks = distinct integer
+local a: Ticks = 5 as Ticks
+local b: Ticks = 9 as Ticks
+local c: Ticks = -a
+local d: Ticks = math.max(a, b)
+local e: Ticks = math.min(a, b, a)
+local f: Ticks = math.abs(a)
+for t = a, b do local u: Ticks = t end
+for t = a, b, 2 do local u: Ticks = t end
+local g: Ticks = math.max(a, 3)
+local h: Ticks = math.floor(a)
+print(c, d, e, f, g, h)
+", new[] { 2001, 2001 }).SetName("measure_extras"),
+            // §12.5 @deprecated in the file
+            new TestCaseData(@"@deprecated(""use newer"")
+local function older() return 1 end
+local d = older()
+local M = {}
+@deprecated
+function M.f() return 1 end
+local e = M.f()
+@deprecated(""use Crate"")
+class Box
+  @deprecated(""use size"")
+  count: integer = 0
+  size: integer = 0
+  @final
+  m() end
+end
+local bx: Box = Box.new()
+bx.count = 2
+print(d, e, bx.count, bx.size)
+return M
+", new[] { 3017, 3017, 3016, 3017, 3017, 3017 }).SetName("deprecated_here"),
         };
 
         [Test]
@@ -235,6 +270,50 @@ print(ok, strict)
                 "local b = make()\nlocal c: Big = b:grow(1):grow(2)\nb:copyFrom(c)\nlocal s: string = b:grow(1).extra\nlocal d: integer = b:grow(1)\nprint(c, s, d)"), SourceKind.Lluna);
             Assert.That(compiler.DeclarationDiagnostics.Count, Is.EqualTo(0));
             Assert.That(r.Diagnostics.Items.Select(d => d.Code), Is.EqualTo(new[] { 2001 }));
+        }
+
+        [Test]
+        public void DeprecatedDeclarations()
+        {
+            var api = SourceText.FromString("d.d.lluna", @"@deprecated(""use Map.marker"")
+declare function oldMarker(n: integer): integer
+declare global Map: { size: integer }
+@deprecated(""use Map.marker"")
+declare function Map.mark(n: integer): integer
+declare function Map.marker(n: integer): integer
+@deprecated(""use Spot"")
+declare type Place = { x: integer }
+declare class Unit
+  hp: integer
+  @deprecated(""use hp"")
+  health: integer
+  @deprecated(""use moveTo"")
+  go(x: integer): void
+  moveTo(x: integer): void
+end
+declare class Brave extends Unit
+end
+declare function brave(): Brave
+");
+            var compiler = new LlunaCompiler(new[] { api });
+            Assert.That(compiler.DeclarationDiagnostics.Count, Is.EqualTo(0));
+            CompileResult r = compiler.Compile(SourceText.FromString("a.lluna", @"local a = oldMarker(1)
+local b = Map.mark(2)
+local c = Map.marker(3)
+local p: Place = { x = 1 }
+local u = brave()
+print(a, b, c, p, u.health, u.hp)
+u:go(1)
+u:moveTo(2)
+"), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.EqualTo(new[]
+            {
+                "LN3017 [10..19) 'oldMarker' is deprecated: use Map.marker.",
+                "LN3017 [37..41) 'Map.mark' is deprecated: use Map.marker.",
+                "LN3017 [78..83) 'Place' is deprecated: use Spot.",
+                "LN3017 [134..140) 'Unit.health' is deprecated: use hp.",
+                "LN3017 [150..152) 'Unit.go' is deprecated: use moveTo.",
+            }));
         }
 
         [TestCaseSource(nameof(Cases))]

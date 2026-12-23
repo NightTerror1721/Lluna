@@ -157,8 +157,10 @@ namespace Lluna.Checking
                 TypeId outerSelf = _resolver.SelfMeaning;
                 try
                 {
+                    if (GlobalEnvironment.DeprecationOf(_src, ci.Decl.Attributes) is string classNote) _deprecatedHere["T:" + ci.Name] = classNote;
                     foreach (MemberNode m in ci.Decl.Members)
                     {
+                        if (m.Name != null && GlobalEnvironment.DeprecationOf(_src, m.Attributes) is string note) _deprecatedHere["M:" + ci.Name + "#" + Text(m.Name)] = note;
                         // 'self' in an instance member is the receiver's type, resolved at each access (plan §12.1)
                         _resolver.SelfMeaning = IsInstanceMember(m) ? _t.SelfType : TypeId.None;
                         DeclareMember(ci, m, self, fields, values);
@@ -827,10 +829,87 @@ namespace Lluna.Checking
         /// <summary><c>x.name</c> read, <paramref name="container"/> being the type of x (narrowed fields first).</summary>
         private TypeId FieldValue(FieldExpr f, TypeId container)
         {
+            Deprecation(f.Target, container, Text(f.Name), f.Name.Span);
             if (_flow.Count > 0 && Target(f.Target) is Symbol owner &&
                 _paths.TryGetValue((owner, Text(f.Name)), out Symbol? path) && _flow.TryGet(path, out TypeId narrowed))
                 return narrowed;
             return Member(container, Text(f.Name), f.Name.Span);
+        }
+
+        // ------------------------------------------------------------------ @deprecated (plan §12.5)
+
+        private readonly Dictionary<string, string> _deprecatedHere = new Dictionary<string, string>(StringComparer.Ordinal); // this file's, keys as GlobalEnvironment.Deprecated
+        private readonly Dictionary<Symbol, string> _deprecatedSymbols = new Dictionary<Symbol, string>(); // local and global functions
+        private readonly Dictionary<(Symbol, string), string> _deprecatedFields = new Dictionary<(Symbol, string), string>(); // 'function M.f'
+
+        private bool AnyDeprecated => _env.Deprecated.Count > 0 || _deprecatedHere.Count > 0 || _deprecatedSymbols.Count > 0 || _deprecatedFields.Count > 0;
+
+        private string? DeprecationNote(string key) =>
+            _deprecatedHere.TryGetValue(key, out string? here) ? here : _env.Deprecated.TryGetValue(key, out string? note) ? note : null;
+
+        /// <summary>LN3017: a use of something marked <c>@deprecated("use x")</c>.</summary>
+        private void ReportDeprecated(string shown, string note, TextSpan span) =>
+            Warning(3017, span, "'" + shown + "' is deprecated" + (note.Length > 0 ? ": " + note.TrimEnd('.') : "") + ".");
+
+        /// <summary>A name: a deprecated global (declared or of this file) or local function.</summary>
+        private void Deprecation(NameNode name, Symbol s)
+        {
+            if (!AnyDeprecated) return;
+            if (_deprecatedSymbols.TryGetValue(s, out string? mine)) ReportDeprecated(s.Name, mine, name.Span);
+            else if (s.Kind == SymbolKind.FreeGlobal && DeprecationNote("G:" + s.Name) is string note) ReportDeprecated(s.Name, note, name.Span);
+        }
+
+        /// <summary><c>target.name</c> (a read, a write or a method call): a deprecated declared function, module field or class member.</summary>
+        private void Deprecation(Expr target, TypeId container, string name, TextSpan span)
+        {
+            if (!AnyDeprecated) return;
+            if (GlobalPath(target) is string path && DeprecationNote("G:" + path + "." + name) is string g)
+            {
+                ReportDeprecated(path + "." + name, g, span);
+                return;
+            }
+            if (target is NameExpr n && _bind.References.TryGetValue(n.Name, out Reference r) && _deprecatedFields.TryGetValue((r.Symbol, name), out string? field))
+            {
+                ReportDeprecated(Text(n.Name) + "." + name, field, span);
+                return;
+            }
+            foreach (TypeId m in _t.MembersOf(_t.Resolve(container)))
+            {
+                TypeId at = _classByValue.TryGetValue(_t.Resolve(m).Index, out ClassInfo? ci) ? ci.Instance : m;
+                for (int guard = 0; guard < 64; guard++)
+                {
+                    at = _t.ClassDeclaration(at);
+                    if (at.IsNone) break;
+                    string owner = _t[at].Text ?? "";
+                    if (DeprecationNote("M:" + owner + "#" + name) is string note)
+                    {
+                        ReportDeprecated(owner + "." + name, note, span);
+                        return;
+                    }
+                    at = _t.ClassBase(at);
+                }
+            }
+        }
+
+        /// <summary>The dotted path of <c>a.b.c</c> whose root is a free global; null otherwise.</summary>
+        private string? GlobalPath(Expr e)
+        {
+            if (e is NameExpr n) return IsFreeGlobal(n.Name) ? Text(n.Name) : null;
+            if (e is FieldExpr f && GlobalPath(f.Target) is string p) return p + "." + Text(f.Name);
+            return null;
+        }
+
+        /// <summary>A function statement marked <c>@deprecated</c>: its later uses warn.</summary>
+        private void DeprecateFunction(IReadOnlyList<AttributeNode> attributes, Stat s)
+        {
+            if (attributes.Count == 0 || !(GlobalEnvironment.DeprecationOf(_src, attributes) is string note)) return;
+            if (s is NamedFunctionStat nf && _bind.Declarations.TryGetValue(nf.Name, out Symbol? sym)) _deprecatedSymbols[sym] = note;
+            else if (s is FunctionStat f && f.Method == null && f.Path.Count == 1) _deprecatedHere["G:" + Text(f.Path[0])] = note;
+            else if (s is FunctionStat fm && _bind.References.TryGetValue(fm.Path[0], out Reference root))
+            {
+                if (fm.Path.Count == 2 || fm.Method != null && fm.Path.Count == 1)
+                    _deprecatedFields[(root.Symbol, Text(fm.Method ?? fm.Path[1]))] = note;
+            }
         }
 
         private bool ClassCall(CallExpr c, TypeId expected, out TypePack result)

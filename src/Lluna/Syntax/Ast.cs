@@ -414,6 +414,9 @@ namespace Lluna.Syntax
         public Expr? DefaultValue { get; }
         public Block? Body { get; }
 
+        /// <summary><c>@name(args)</c> written before the member (<c>@deprecated("use x")</c>).</summary>
+        public IReadOnlyList<AttributeNode> Attributes { get; internal set; } = System.Array.Empty<AttributeNode>();
+
         /// <summary>A class method, constructor, getter or setter with a body, as a function (parameters without <c>self</c>).</summary>
         public FunctionBody? Function { get; internal set; }
 

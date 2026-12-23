@@ -292,6 +292,9 @@ namespace Lluna.Checking
         /// </summary>
         public TypeId SelfMeaning { get; set; } = TypeId.None;
 
+        /// <summary>The <c>@deprecated</c> note of a type name (LN3017 at each use); null when it is not deprecated.</summary>
+        public Func<string, string?>? DeprecatedType { get; set; }
+
         private bool IsReserved(NamedType n, string word)
         {
             if (n.Path.Count != 1 || n.TypeArgs.Count > 0) return false;
@@ -349,6 +352,8 @@ namespace Lluna.Checking
                 return _t.Error;
             }
             NameUses?.Add(n.Path[0]);
+            if (DeprecatedType?.Invoke(name) is string note)
+                Diagnostics.Report(3017, Severity.Warning, n.Path[0].Span, "'" + name + "' is deprecated" + (note.Length > 0 ? ": " + note.TrimEnd('.') : "") + ".");
             if (_pending.Count > 0) ResolveAlias(named);
             return Apply(n, name, named);
         }

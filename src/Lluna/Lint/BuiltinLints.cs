@@ -60,6 +60,8 @@ namespace Lluna.Lint
                     return true;
                 case DeclStat d:
                     if (_lluna) Attributes(d.Attributes, d, _c.Text(d.Name), TypeId.None);
+                    if (d is ClassDecl members) MemberAttributes(members.Members);
+                    else if (d is InterfaceDecl im) MemberAttributes(im.Members);
                     if (d is ClassDecl cd)
                     {
                         ClassMetamethods(cd);
@@ -126,9 +128,9 @@ namespace Lluna.Lint
                     case "intrinsic":
                         NotHere(a, attr, "a library function of a declaration file");
                         continue;
-                    case "deprecated":
-                    case "inline":
-                        continue; // reserved (plan §4.15): accepted, no effect yet
+                    case "deprecated": // uses warn (LN3017, the checker)
+                    case "inline": // reserved (plan §4.15): accepted, no effect yet
+                        continue;
                 }
                 IAttributeHandler? handler = null;
                 foreach (IAttributeHandler h in _o.Attributes)
@@ -140,6 +142,19 @@ namespace Lluna.Lint
                 }
                 handler.Check(new AttributeContext(_c, a, target, name, type));
             }
+        }
+
+        /// <summary>Members take only <c>@deprecated</c>.</summary>
+        private void MemberAttributes(IReadOnlyList<MemberNode> members)
+        {
+            foreach (MemberNode m in members)
+                foreach (AttributeNode a in m.Attributes)
+                {
+                    string attr = _c.Text(a.Name);
+                    if (attr == "deprecated") continue;
+                    if (attr == "flags" || attr == "final" || attr == "intrinsic" || attr == "inline") NotHere(a, attr, attr == "flags" ? "an enum" : attr == "final" ? "a class" : "a declaration or function statement");
+                    else _c.Report(3015, Severity.Warning, a.Name.Span, "Unknown attribute '@" + attr + "' (members take only '@deprecated').");
+                }
         }
 
         private void NotHere(AttributeNode a, string name, string what) =>

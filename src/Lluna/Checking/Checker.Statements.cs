@@ -127,10 +127,12 @@ namespace Lluna.Checking
                     GenericFor(s);
                     break;
                 case FunctionStat s:
+                    DeprecateFunction(s.Attributes, s);
                     FunctionStatement(s);
                     break;
                 case NamedFunctionStat s:
                 {
+                    DeprecateFunction(s.Attributes, s);
                     _bind.Declarations.TryGetValue(s.Name, out Symbol? sym);
                     TypeId fn = Function(s.Body, TypeId.None, TypeId.None, s.Span, sym);
                     if (sym != null)
@@ -402,6 +404,10 @@ namespace Lluna.Checking
             else if (NumericKind(start) == TypeKind.Float || NumericKind(step) == TypeKind.Float) var = _t.Float;
             else var = _t.Number;
             if ((_t.IsAnyLike(start) || _t.IsAnyLike(step)) && var == _t.Integer) var = _t.Number; // unknown at compile time
+            // 'for t = start, limit do' over a measure ('Ticks'): the variable keeps the unit (plan §12.5)
+            if (IsMeasure(start) && (IsMeasure(limit) ? _t.Resolve(limit) == _t.Resolve(start) : !_t.IsAnyLike(limit)) &&
+                (s.Step == null || _t.Resolve(step) == _t.Resolve(start) || _t.Info(step).Kind == TypeKind.IntLiteral || _t.Info(step).Kind == TypeKind.FloatLiteral))
+                var = _t.Resolve(start);
             if (s.Variable.Type != null)
             {
                 TypeId annotated = _resolver.Resolve(s.Variable.Type);

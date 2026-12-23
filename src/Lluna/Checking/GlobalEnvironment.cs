@@ -44,6 +44,7 @@ namespace Lluna.Checking
             Globals = shared.Globals;
             Types = shared.Types;
             Intrinsics = shared.Intrinsics;
+            Deprecated = shared.Deprecated;
             Modules = shared.Modules;
             Enums = shared.Enums;
         }
@@ -71,6 +72,30 @@ namespace Lluna.Checking
         /// signatures depend on the argument's kind (array, map or record) in ways a generic signature cannot say.
         /// </summary>
         public HashSet<string> Intrinsics { get; } = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Declarations marked <c>@deprecated("use x")</c> (plan §12.5), by key: <c>G:path</c> (a global or a declared
+        /// function, <c>G:Map.marker</c>), <c>T:Name</c> (a type), <c>M:Class#member</c> (a class member); the value is the note.
+        /// </summary>
+        public Dictionary<string, string> Deprecated { get; } = new Dictionary<string, string>(StringComparer.Ordinal); // read-only once shared
+
+        /// <summary>The note of a <c>@deprecated</c> attribute among <paramref name="attributes"/> (empty without one); null when absent.</summary>
+        internal static string? DeprecationOf(SourceText source, IReadOnlyList<AttributeNode> attributes)
+        {
+            foreach (AttributeNode a in attributes)
+            {
+                if (source.ToString(a.Name.Span) != "deprecated") continue;
+                if (a.Arguments.Count > 0 && a.Arguments[0] is LiteralExpr l && l.Kind == LiteralKind.String)
+                    return Literals.DecodeString(source.Slice(l.Span));
+                return "";
+            }
+            return null;
+        }
+
+        private void Deprecate(string key, SourceText source, IReadOnlyList<AttributeNode> attributes)
+        {
+            if (DeprecationOf(source, attributes) is string note) Deprecated[key] = note;
+        }
 
         /// <summary>Builds the environment; <paramref name="library"/> trees are the bundled Lua library.</summary>
         public static GlobalEnvironment Build(TypeTable table, IReadOnlyList<SyntaxTree> library, IReadOnlyList<SyntaxTree> declarations,
@@ -204,6 +229,7 @@ namespace Lluna.Checking
                         {
                             case TypeAliasDecl a:
                             {
+                                _env?.Deprecate("T:" + Text(a.Name), u.Source, a.Attributes);
                                 TypeId alias = _t.NewAlias(Text(a.Name));
                                 Name(Text(a.Name), alias, a.Name);
                                 Resolver.AddPending(alias, a, u.Source);
@@ -212,6 +238,7 @@ namespace Lluna.Checking
                             }
                             case InterfaceDecl i:
                             {
+                                _env?.Deprecate("T:" + Text(i.Name), u.Source, i.Attributes);
                                 TypeId alias = _t.NewAlias(Text(i.Name));
                                 Name(Text(i.Name), alias, i.Name);
                                 Resolver.AddPending(alias, i, u.Source);
@@ -221,6 +248,9 @@ namespace Lluna.Checking
                             case ClassDecl c:
                             {
                                 string name = Text(c.Name);
+                                _env?.Deprecate("T:" + name, u.Source, c.Attributes);
+                                foreach (MemberNode m in c.Members)
+                                    if (m.Name != null) _env?.Deprecate("M:" + name + "#" + Text(m.Name), u.Source, m.Attributes);
                                 var ps = new TypeId[c.TypeParams.Count];
                                 for (int k = 0; k < ps.Length; k++) ps[k] = _t.NewTypeParam(Text(c.TypeParams[k].Name));
                                 TypeId instance = _t.NewClass(name, ps);
@@ -233,6 +263,7 @@ namespace Lluna.Checking
                             }
                             case EnumDecl e:
                             {
+                                _env?.Deprecate("T:" + Text(e.Name), u.Source, e.Attributes);
                                 EnumLayout layout = EnumLayout.Read(e, u.Source, _diagnostics);
                                 TypeId type = BuildEnum(_t, layout, out TypeId value);
                                 Name(layout.Name, type, e.Name);
@@ -244,7 +275,11 @@ namespace Lluna.Checking
                             {
                                 string target = Text(x.Target.Path[0]);
                                 if (!_extensions.TryGetValue(target, out var list)) _extensions[target] = list = new List<(MemberNode, SourceText)>();
-                                foreach (MemberNode m in x.Members) list.Add((m, u.Source));
+                                foreach (MemberNode m in x.Members)
+                                {
+                                    list.Add((m, u.Source));
+                                    if (m.Name != null) _env?.Deprecate("M:" + target + "#" + Text(m.Name), u.Source, m.Attributes);
+                                }
                                 break;
                             }
                         }
@@ -274,6 +309,7 @@ namespace Lluna.Checking
                         {
                             case DeclareGlobalDecl g:
                             {
+                                _env?.Deprecate("G:" + u.Source.ToString(g.Name.Span), u.Source, g.Attributes);
                                 Node root = Root(u.Source.ToString(g.Name.Span));
                                 TypeId type = Resolver.Resolve(g.Type);
                                 if (!root.Declared.IsNone)
@@ -302,6 +338,7 @@ namespace Lluna.Checking
                                 if (f.Method != null) fn = WithSelf(_t, fn);
                                 node.Overloads.Add(fn);
                                 if (u.Intrinsic && _env != null && HasAttribute(u.Source, f, "intrinsic")) _env.Intrinsics.Add(path);
+                                _env?.Deprecate("G:" + path, u.Source, f.Attributes);
                                 break;
                             }
                         }
