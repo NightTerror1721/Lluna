@@ -228,6 +228,26 @@ print(f)
 end
 print(f)
 ", new[] { 2201, 2201, 2201, 2201, 2201 }).SetName("optional_chain_links_stay_nil_able_otherwise"),
+            new TestCaseData(@"local function f(a: { x: integer, n: { f: fun(): integer }? }?, c: { d: { e: integer }? }?, o: { m: fun(self: any): (integer, integer) }?)
+  if a?.x then local z: integer = a?.x print(z) end
+  if a?.n?.f then print(a?.n?.f() + 1) end
+  if (c?.d) ~= nil then print(c.d.e) end
+  if (c?.d) is { e: integer } then print(c.d.e) end
+  if (c?.d)?.e then print(c.d.e) end
+  if not (c?.d is nil) then print(c.d.e) end
+  if not (c?.d is { e: integer }?) then print(c.d.e) end
+  if type(c?.d) == ""table"" then print(c.d.e) end
+  if type(c?.d) ~= ""nil"" then print(c.d.e) end
+  if math.type(c?.d?.e) == ""integer"" then print(c.d.e) end
+  if o then local p, q = o?:m() print(p, q) end
+end
+local function g(c: { d: { e: integer }? }?)
+  if type(c?.d) == ""nil"" then print(c.d) end
+  if math.type(c?.d?.e) ~= ""integer"" then print(c.d) end
+  if c?.d is { e: integer }? then print(c.d) end
+end
+print(f, g)
+", new[] { 2305, 2201, 2201, 2201 }).SetName("optional_chain_links_through_parentheses_is_and_type"),
             new TestCaseData(@"--!nocheck
 local function get() return nil end
 local flag = false

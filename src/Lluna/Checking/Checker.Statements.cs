@@ -787,7 +787,8 @@ namespace Lluna.Checking
                 }
                 default:
                 {
-                    Flow f = truth ? LinksPresent(cond, input) : input.Clone();
+                    Flow f = truth ? LinksPresent(cond, input) : input;
+                    if (ReferenceEquals(f, input)) f = input.Clone();
                     Symbol? s = Target(cond, f);
                     if (s == null) return f;
                     TypeId t = CurrentOf(s, f);
@@ -799,13 +800,12 @@ namespace Lluna.Checking
         }
 
         /// <summary>
-        /// A copy of <paramref name="input"/> for when the value of <paramref name="e"/> is known not to be nil. If it is
-        /// an optional chain (v0.10), every link ran, so the target of each <c>?.</c>, <c>?.[k]</c> and <c>?:</c> is not
-        /// nil either: <c>if a?.b then a.b() end</c>.
+        /// <paramref name="input"/> for when the value of <paramref name="e"/> is known not to be nil: if it is an optional
+        /// chain (v0.10), every link ran, so the target of each <c>?.</c>, <c>?.[k]</c> and <c>?:</c> is not nil either
+        /// (<c>if a?.b then a.b() end</c>); a new flow then, else <paramref name="input"/> itself.
         /// </summary>
         private Flow LinksPresent(Expr e, Flow input)
         {
-            Flow f = input.Clone();
             List<Expr>? targets = null;
             for (int depth = 0; depth < 64; depth++)
             {
@@ -817,13 +817,15 @@ namespace Lluna.Checking
                     case IndexExpr ie: target = ie.Target; optional = ie.Optional; break;
                     case CallExpr ce: target = ce.Callee; optional = ce.Optional; break;
                     case NonNilExpr nn: target = nn.Operand; optional = false; break;
+                    case ParenExpr p: target = p.Inner; optional = false; break; // '(c?.d) ~= nil': the inner value is not nil
                     default: target = null; optional = false; break;
                 }
                 if (target == null) break;
                 if (optional) (targets ??= new List<Expr>()).Add(target);
                 e = target;
             }
-            if (targets == null) return f;
+            if (targets == null) return input;
+            Flow f = input.Clone();
             for (int i = targets.Count - 1; i >= 0; i--) // the root first, so that a field path is read from its narrowed table
             {
                 Symbol? s = Target(targets[i], f);
@@ -890,18 +892,35 @@ namespace Lluna.Checking
 
         private Flow Equality(BinaryExpr b, bool equal, Flow input)
         {
-            // 'a?.b ~= nil', 'a?.kind == "x"': the chain ran to its end
-            Flow present = Present(b.Right, equal) ? LinksPresent(b.Left, input) : Present(b.Left, equal) ? LinksPresent(b.Right, input) : input;
+            Flow present = ChainsPresent(b.Left, b.Right, equal, input);
+            if (ReferenceEquals(present, input)) present = ChainsPresent(b.Right, b.Left, equal, input);
             if (TryNarrowEquality(b.Left, b.Right, equal, present, out Flow? f) || TryNarrowEquality(b.Right, b.Left, equal, present, out f))
                 return f!;
-            return present == input ? input.Clone() : present;
+            return ReferenceEquals(present, input) ? input.Clone() : present;
         }
 
-        /// <summary>Whether comparing with <paramref name="other"/> (<c>==</c> when <paramref name="equal"/>) shows the other side is not nil.</summary>
-        private bool Present(Expr other, bool equal)
+        /// <summary>
+        /// <see cref="LinksPresent"/> when comparing <paramref name="subject"/> with <paramref name="other"/> (<c>==</c> when
+        /// <paramref name="equal"/>) shows an optional chain ran to its end: <c>a?.b ~= nil</c>, <c>a?.kind == "x"</c>,
+        /// <c>type(a?.b) == "table"</c>, <c>math.type(a?.n) == "integer"</c>.
+        /// </summary>
+        private Flow ChainsPresent(Expr subject, Expr other, bool equal, Flow input)
         {
             TypeId literal = LiteralOf(other);
-            return !literal.IsNone && (literal == _t.Nil) != equal;
+            if (literal.IsNone) return input;
+            while (subject is ParenExpr p) subject = p.Inner;
+            if (subject is CallExpr call && call.Method == null && call.Arguments.Count == 1)
+            {
+                string? path = call.Callee is NameExpr cn && IsFreeGlobalIn(cn.Name, input) ? Text(cn.Name)
+                    : call.Callee is FieldExpr cf && cf.Target is NameExpr root && IsFreeGlobalIn(root.Name, input) ? Text(root.Name) + "." + Text(cf.Name)
+                    : null;
+                TypeInfo li = _t.Info(literal);
+                if (path == "type" && li.Kind == TypeKind.StringLiteral)
+                    return (li.Text == "nil") != equal ? LinksPresent(call.Arguments[0], input) : input;
+                if (path == "math.type" && li.Kind == TypeKind.StringLiteral)
+                    return equal && (li.Text == "integer" || li.Text == "float") ? LinksPresent(call.Arguments[0], input) : input;
+            }
+            return (literal == _t.Nil) != equal ? LinksPresent(subject, input) : input;
         }
 
         private bool TryNarrowEquality(Expr subject, Expr other, bool equal, Flow input, out Flow? result)
