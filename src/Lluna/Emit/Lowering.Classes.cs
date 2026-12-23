@@ -203,21 +203,25 @@ namespace Lluna.Emit
         private string RecordConstructor(ClassCtx ctx)
         {
             string n = ctx.Name;
-            var sb = new StringBuilder("function ").Append(n).Append(".__init(self, t) if t == nil then t = {} end");
-            if (ctx.BaseName != null) sb.Append(' ').Append(ctx.BaseName).Append(".__init(self, t)");
+            const string t = "__lluna_t"; // not 't': the defaults may use the file's own names
+            var sb = new StringBuilder("function ").Append(n).Append(".__init(self, ").Append(t).Append(") if ").Append(t).Append(" == nil then ")
+                .Append(t).Append(" = {} end");
+            if (ctx.BaseName != null) sb.Append(' ').Append(ctx.BaseName).Append(".__init(self, ").Append(t).Append(')');
             foreach (MemberNode m in ctx.Decl.Members)
             {
                 if (m.Kind != MemberKind.Field || (m.Modifiers & Modifiers.Static) != 0 || m.Name == null) continue;
-                string field = Text(m.Name);
+                string name = Text(m.Name);
+                string key = TokenKinds.IsReservedWord(name) ? KeywordKey(name) : "." + name;
                 string? value = null;
                 foreach (var d in ctx.DefaultValues)
-                    if (d.Key == field) value = d.Value;
-                if (value == null) sb.Append(" self.").Append(field).Append(" = t.").Append(field);
-                else sb.Append(" if t.").Append(field).Append(" == nil then self.").Append(field).Append(" = ").Append(value)
-                       .Append(" else self.").Append(field).Append(" = t.").Append(field).Append(" end");
+                    if (d.Key == name) value = d.Value;
+                if (value == null) sb.Append(" self").Append(key).Append(" = ").Append(t).Append(key);
+                else sb.Append(" if ").Append(t).Append(key).Append(" == nil then self").Append(key).Append(" = ").Append(value)
+                       .Append(" else self").Append(key).Append(" = ").Append(t).Append(key).Append(" end");
             }
             return sb.Append(" end ").Append(NewFunction(ctx)).ToString();
         }
+
 
         private string DefaultConstructor(ClassCtx ctx)
         {

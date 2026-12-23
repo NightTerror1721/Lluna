@@ -37,12 +37,12 @@ local Point = {} Point.__index = Point;
   
   
   
-function Point.__init(self, t) if t == nil then t = {} end self.x = t.x if t.y == nil then self.y = 0 else self.y = t.y end self.label = t.label end function Point.new(...) local self = __lluna_setmetatable({}, Point) Point.__init(self, ...) return self end
+function Point.__init(self, __lluna_t) if __lluna_t == nil then __lluna_t = {} end self.x = __lluna_t.x if __lluna_t.y == nil then self.y = 0 else self.y = __lluna_t.y end self.label = __lluna_t.label end function Point.new(...) local self = __lluna_setmetatable({}, Point) Point.__init(self, ...) return self end
 
 local Point3 = __lluna_setmetatable({}, { __index = Point }) Point3.__index = Point3;
 
   
-function Point3.__init(self, t) if t == nil then t = {} end Point.__init(self, t) if t.z == nil then self.z = 0 else self.z = t.z end end function Point3.new(...) local self = __lluna_setmetatable({}, Point3) Point3.__init(self, ...) return self end
+function Point3.__init(self, __lluna_t) if __lluna_t == nil then __lluna_t = {} end Point.__init(self, __lluna_t) if __lluna_t.z == nil then self.z = 0 else self.z = __lluna_t.z end end function Point3.new(...) local self = __lluna_setmetatable({}, Point3) Point3.__init(self, ...) return self end
 
 local p = Point.new({ x = 1 })
 local q = Point3.new({ x = 1, y = 2, z = 3, label = "q" })

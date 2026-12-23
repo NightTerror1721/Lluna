@@ -16,8 +16,86 @@ namespace Lluna.Emit
     {
         private bool _needsGet, _needsCall, _needsInvoke, _needsSend, _needsCoalesce, _needsFields;
 
-        /// <summary>Text of an expression for use again on its first line: lowered, line breaks as spaces.</summary>
-        private string Inline(Expr e) => LoweredText(e).Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ').Trim();
+        /// <summary>Text of an expression for use again on its first line: lowered, comments dropped, line breaks as spaces.</summary>
+        private string Inline(Expr e) => JoinLines(LoweredText(e)).Trim();
+
+        /// <summary>
+        /// Lua text on one line: comments removed (a <c>--</c> comment would hide the rest of the line) and line breaks
+        /// outside strings turned into spaces. Long strings keep their text; a line break inside a quoted string (after
+        /// <c>\</c>) becomes <c>\n</c>.
+        /// </summary>
+        internal static string JoinLines(string text)
+        {
+            if (text.IndexOf('\n') < 0 && text.IndexOf('\r') < 0 && text.IndexOf("--", System.StringComparison.Ordinal) < 0) return text;
+            var sb = new StringBuilder(text.Length);
+            int i = 0;
+            while (i < text.Length)
+            {
+                char c = text[i];
+                if (c == '-' && i + 1 < text.Length && text[i + 1] == '-')
+                {
+                    int level = LongBracket(text, i + 2);
+                    if (level >= 0) i = LongEnd(text, i + 2, level);
+                    else
+                    {
+                        while (i < text.Length && text[i] != '\n' && text[i] != '\r') i++;
+                    }
+                    sb.Append(' ');
+                    continue;
+                }
+                if (c == '[' && LongBracket(text, i) is int lv && lv >= 0)
+                {
+                    int end = LongEnd(text, i, lv);
+                    sb.Append(text, i, end - i);
+                    i = end;
+                    continue;
+                }
+                if (c == '"' || c == '\'')
+                {
+                    sb.Append(c);
+                    i++;
+                    while (i < text.Length && text[i] != c)
+                    {
+                        if (text[i] == '\\' && i + 1 < text.Length)
+                        {
+                            char n = text[i + 1];
+                            if (n == '\r' || n == '\n')
+                            {
+                                sb.Append("\\n");
+                                i += n == '\r' && i + 2 < text.Length && text[i + 2] == '\n' ? 3 : 2;
+                                continue;
+                            }
+                            sb.Append(text, i, 2);
+                            i += 2;
+                            continue;
+                        }
+                        sb.Append(text[i++]);
+                    }
+                    if (i < text.Length) sb.Append(text[i++]);
+                    continue;
+                }
+                sb.Append(c == '\n' || c == '\r' ? ' ' : c);
+                i++;
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>The level of a long bracket <c>[==[</c> at <paramref name="at"/>, or -1.</summary>
+        private static int LongBracket(string text, int at)
+        {
+            if (at >= text.Length || text[at] != '[') return -1;
+            int j = at + 1, level = 0;
+            while (j < text.Length && text[j] == '=') { level++; j++; }
+            return j < text.Length && text[j] == '[' ? level : -1;
+        }
+
+        /// <summary>The position after the long bracket of <paramref name="level"/> opened at <paramref name="at"/> closes.</summary>
+        private static int LongEnd(string text, int at, int level)
+        {
+            string close = "]" + new string('=', level) + "]";
+            int end = text.IndexOf(close, at + level + 2, System.StringComparison.Ordinal);
+            return end < 0 ? text.Length : end + close.Length;
+        }
 
         private static string KeywordKey(string name) => "[\"" + name + "\"]";
 
@@ -95,7 +173,8 @@ namespace Lluna.Emit
             Expr baseExpr = top;
             for (Expr? x = top; x != null; x = OptionalChain.TargetOf(x))
             {
-                if (OptionalChain.TargetOf(x) == null) { baseExpr = x; break; }
+                // a 'super' call is the chain's base: it is written as 'B.m(self, …)', never as links
+                if (OptionalChain.TargetOf(x) == null || (x is CallExpr sc && !sc.Optional && IsSuperCall(sc))) { baseExpr = x; break; }
                 links.Add(x);
             }
             links.Reverse();
@@ -114,6 +193,18 @@ namespace Lluna.Emit
                 }
                 plain = PlainLink(plain, link);
             }
+            // helper links evaluate their arguments and keys even when the chain stops: only without calls (LN4109)
+            for (int i = helperFrom; i < links.Count; i++)
+            {
+                Expr? eager = links[i] is IndexExpr ix && HasCall(ix.Key) ? ix.Key : null;
+                if (links[i] is CallExpr hc)
+                    foreach (Expr a in hc.Arguments)
+                        if (HasCall(a)) { eager = a; break; }
+                if (eager == null) continue;
+                _diagnostics.Error(4109, eager.Span, "This optional chain starts from a call, so this part would run even when the chain stops: " +
+                                                     "put the call's result in a local first.");
+                break;
+            }
             // openers at the start, outermost first
             var open = new StringBuilder();
             if (guards.Count > 0) open.Append(statement ? "if " : "(").Append(string.Join(" and ", guards)).Append(statement ? " then " : " and ");
@@ -131,6 +222,9 @@ namespace Lluna.Emit
             if (guards.Count > 0) Replace(top.Span.End, top.Span.End, statement ? " end" : ")");
             else if (!statement) Replace(top.Span.End, top.Span.End, ")");
         }
+
+        private bool IsSuperCall(CallExpr c) =>
+            c.Method != null ? c.Callee is NameExpr sn && IsSuper(sn) : c.Callee is FieldExpr f && f.Target is NameExpr n && IsSuper(n);
 
         /// <summary>The text of a prefix after one more link, when it can still be read again (null otherwise).</summary>
         private string? PlainLink(string? prefix, Expr link)
@@ -169,8 +263,8 @@ namespace Lluna.Emit
             switch (link)
             {
                 case FieldExpr f:
-                    if (f.Optional) Replace(f.OptionalAt, f.OptionalAt + 1, "");
-                    KeywordField(f);
+                    if (IsKeyword(f.Name)) KeywordField(f); // one edit over '?.end' (two at one position would clash)
+                    else if (f.Optional) Replace(f.OptionalAt, f.OptionalAt + 1, "");
                     return;
                 case IndexExpr x:
                     if (x.Optional) Replace(x.OptionalAt, x.OptionalAt + 2, ""); // '?.' before '['
@@ -214,12 +308,10 @@ namespace Lluna.Emit
             int q = OperatorAt(b, "??");
             CoalesceForm? form = _check != null && _check.Coalescing.TryGetValue(b, out CoalesceForm f) ? f
                 : _check != null ? (CoalesceForm?)null
-                : Checker.FormOf(b, true, true);
+                : Checker.FormOf(b, true, true, Checker.ReadEarlySyntax(b.Right));
             if (form == null)
             {
-                if (_check == null)
-                    _diagnostics.Error(4108, b.Span, "'??' cannot be written without a closure here: its left side may be 'false' and its right side " +
-                                                     "calls a function. Put one side in a local first.");
+                if (_check == null) _diagnostics.Error(4108, b.Span, Checker.CoalesceMessage);
                 Expr(b.Left);
                 Expr(b.Right);
                 return;

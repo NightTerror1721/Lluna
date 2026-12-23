@@ -111,9 +111,10 @@ namespace Lluna.Syntax
 
         /// <summary>
         /// Only checker and lint diagnostics (LN2000–LN8999) can be suppressed: syntax and compiler errors never, nor the
-        /// host's sandbox rules (LN4008 forbidden metamethods, LN5004 removed globals).
+        /// host's sandbox rules (LN4008 forbidden metamethods, LN5004 removed globals), nor the v0.10 constructs that cannot be
+        /// lowered (LN4108 '??', LN4109 optional chains).
         /// </summary>
-        public static bool IsSuppressible(int code) => code >= 2000 && code < 9000 && code != 4008 && code != 5004;
+        public static bool IsSuppressible(int code) => code >= 2000 && code < 9000 && code != 4008 && code != 5004 && code != 4108 && code != 4109;
 
         /// <summary>Removes suppressed diagnostics; warns (LN0003) about ignores that matched nothing.</summary>
         public void ApplySuppressions(SourceText source, DiagnosticBag diagnostics)

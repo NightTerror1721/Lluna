@@ -374,7 +374,6 @@ namespace Lluna.Checking
             }
         }
 
-        /// <summary>A class without <c>new</c>: the base's constructor (returning this class), or <c>new()</c>.</summary>
         /// <summary>Whether a class has <c>@record</c> (v0.10, plan §12.6 D7).</summary>
         internal static bool IsRecord(ClassInfo ci)
         {
@@ -417,6 +416,7 @@ namespace Lluna.Checking
             return _t.Func(new[] { new FuncParam("fields", table, allOptional) }, TypeId.None, result, ci.TypeParams);
         }
 
+        /// <summary>A class without <c>new</c>: the base's constructor (returning this class), or <c>new()</c>.</summary>
         private TypeId DefaultConstructor(ClassInfo ci)
         {
             var result = new TypePack(new[] { ci.Instance }, TypeId.None);
@@ -633,6 +633,9 @@ namespace Lluna.Checking
                 case NonNilExpr nn: CollectNames(nn.Operand, into); break;
                 case TableExpr t:
                     foreach (TableField f in t.Fields) { CollectNames(f.Key, into); CollectNames(f.Value, into); }
+                    break;
+                case TemplateExpr te:
+                    foreach (Expr v in te.Values) CollectNames(v, into);
                     break;
             }
         }
@@ -996,7 +999,8 @@ namespace Lluna.Checking
         private TypeId FieldValue(FieldExpr f, TypeId container)
         {
             Deprecation(f.Target, container, Text(f.Name), f.Name.Span);
-            if (_flow.Count > 0 && Target(f.Target) is Symbol owner &&
+            // a narrowed path ('if u?.a == nil', 'if t.a then'): only when its owner is not nil here, or the link is '?.'
+            if (_flow.Count > 0 && (f.Optional || !_t.ContainsNil(container)) && Target(f.Target) is Symbol owner &&
                 _paths.TryGetValue((owner, Text(f.Name)), out Symbol? path) && _flow.TryGet(path, out TypeId narrowed))
                 return narrowed;
             TypeId? selfAs = f.Target is NameExpr sn && _class != null && IsSuperName(sn.Name) ? _class.Instance : (TypeId?)null;

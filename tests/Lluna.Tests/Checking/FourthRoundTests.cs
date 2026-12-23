@@ -174,6 +174,44 @@ local function k(x: integer): Digit
 end
 print(f, g, h, k)
 ", System.Array.Empty<int>()).SetName("ranges_narrow_with_is"),
+            new TestCaseData(@"local function get(): { a: { b: integer }? }? return nil end
+local function key(): string return ""b"" end
+local function n(x: integer): integer return x end
+local function map(): { [string]: integer }? return nil end
+local t: { m: fun(self: any, n: integer): integer }? = nil
+print(map()?.[key()], get()?.a?.b, t?:m(n(1)))
+local function first(): { m: fun(self: any, n: integer): integer }? return nil end
+print(first()?:m(n(2)))
+", new[] { 4109, 4109 }).SetName("helper_chains_refuse_calls_after_the_start"),
+            new TestCaseData(@"class P
+  get v(): integer return 1 end
+end
+local function f(cfg: { d: { n: integer } }?, flag: boolean | integer | nil, c: { d: { on: boolean } }?, p: P)
+  local a = flag ?? cfg!.d.n
+  local b = flag ?? (cfg as any).d.n
+  local d = flag ?? c!.d.on
+  local e = flag ?? p.v
+  return a, b, d, e
+end
+print(f)
+", new[] { 4108, 4108 }).SetName("coalesce_reads_early_only_what_is_safe"),
+            new TestCaseData(@"local function f(u: { a: integer }?, w: { a: integer? })
+  if u?.a == nil then print(u.a) end
+  if w?.a == nil then print(w.a) end
+end
+print(f)
+", new[] { 2005 }).SetName("optional_chain_tests_do_not_narrow_the_plain_path"),
+            new TestCaseData(@"--!nocheck
+local function get() return nil end
+local flag = false
+print(flag ?? get(), flag ?? 1, flag ?? -2, flag ?? not flag)
+", new[] { 4108 }).SetName("coalesce_without_types_reads_early_only_names_and_literals"),
+            new TestCaseData(@"local function f(flag: boolean?, g: fun(): boolean)
+  --@lluna-ignore LN4108
+  return flag ?? g()
+end
+print(f)
+", new[] { 3, 4108 }).SetName("coalesce_errors_cannot_be_suppressed"),
         };
 
         [TestCaseSource(nameof(Cases))]
@@ -211,6 +249,14 @@ print(f, g, h, k)
         }
 
         [Test]
+        public void ReservedFieldNamesStayOnTheLineOfTheDot()
+        {
+            CompileResult r = new LlunaCompiler().Compile(SourceText.FromString("t.lluna", "local t = { x = 1 }\nif true then\n  print(t.\nend\n"), SourceKind.Lluna);
+            Diagnostic first = r.Diagnostics.Items.First();
+            Assert.That((first.Code, first.Span.Start), Is.EqualTo((1010, 44)));
+        }
+
+        [Test]
         public void ChainsWithCallsUseHelpers()
         {
             CompileResult r = new LlunaCompiler().Compile(SourceText.FromString("t.lluna", @"local function get(): { a: { b: integer }? }? return nil end
@@ -222,6 +268,41 @@ print(t?.a?.b)
             string lua = System.Text.Encoding.UTF8.GetString(r.Output!);
             Assert.That(lua, Does.Contain("print((__lluna_get(__lluna_get(get(), \"a\"), \"b\")))"));
             Assert.That(lua, Does.Contain("print((t and t.a and t.a.b))"));
+        }
+
+        [Test]
+        public void CoalesceKeepsTheRightSideLateUnlessItIsSafe()
+        {
+            CompileResult r = new LlunaCompiler().Compile(SourceText.FromString("t.lluna", @"local function f(cfg: { d: { n: integer } }?, flag: boolean | integer | nil, sure: { d: { n: integer } })
+  local a = flag ?? cfg!.d.n
+  local b = flag ?? sure.d.n
+  local c = flag ?? cfg?.d
+  return a, b, c
+end
+print(f)
+"), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+            string lua = System.Text.Encoding.UTF8.GetString(r.Output!);
+            Assert.That(lua, Does.Contain("local a = ((flag ) == nil and cfg .d.n or (flag))"));
+            Assert.That(lua, Does.Contain("local b = __lluna_coalesce(flag , sure.d.n)"));
+            Assert.That(lua, Does.Contain("local c = __lluna_coalesce(flag , (cfg and cfg.d))"));
+        }
+
+        [Test]
+        public void RangeCastsAndTestsAreCheckedWhenNotSure()
+        {
+            const string src = @"type D = integer range 0 .. 9
+local function f(v: integer[], i: integer, k: D[]): (boolean, D, boolean)
+  return v is D[], i as D, k is integer[]
+end
+print(f)
+";
+            var options = new LlunaOptions { CheckedMode = true };
+            CompileResult r = new LlunaCompiler(System.Array.Empty<SourceText>(), null, options).Compile(SourceText.FromString("t.lluna", src), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Where(d => d.Severity != Severity.Info).Select(d => d.ToString()), Is.Empty);
+            string lua = System.Text.Encoding.UTF8.GetString(r.Output!);
+            Assert.That(lua, Does.Contain("return __lluna_is1(v), __lluna_as1(i), __lluna_is2(k)"));
+            Assert.That(lua, Does.Contain("__lluna_inrange(e, 0, 9, \"integer\")"));
         }
 
         [Test]

@@ -124,10 +124,12 @@ namespace Lluna.Emit
             switch (stat)
             {
                 case AssignStat s:
+                    if (s.Targets.Count > 0 && LeadingParen(s.Targets[0])) Replace(s.Span.Start, s.Span.Start, ";");
                     Exprs(s.Targets);
                     Exprs(s.Values);
                     break;
                 case CompoundAssignStat s:
+                    if (LeadingParen(s.Target)) Replace(s.Span.Start, s.Span.Start, ";");
                     CompoundAssignment(s);
                     break;
                 case CallStat s:
@@ -137,6 +139,7 @@ namespace Lluna.Emit
                         break;
                     }
                     if (s.Call is CallExpr sc && SuperCall(sc, statement: true)) break;
+                    if (LeadingParen(s.Call)) Replace(s.Span.Start, s.Span.Start, ";");
                     if (!CallStatement(s)) Expr(s.Call);
                     break;
                 case DoStat s:
@@ -194,6 +197,29 @@ namespace Lluna.Emit
                     ClassBodies(c);
                     break;
             }
+        }
+
+        /// <summary>
+        /// Whether the lowered statement starting with <paramref name="e"/> starts with a generated <c>(</c> (an optional
+        /// chain or an interpolated string at its start): after a statement that ends in an expression, Lua would read it
+        /// as a call of that expression, so the statement gets a <c>;</c> first.
+        /// </summary>
+        private static bool LeadingParen(Expr e)
+        {
+            for (int depth = 0; depth < 256; depth++)
+            {
+                if (OptionalChain.Has(e) || e is TemplateExpr) return true;
+                switch (e)
+                {
+                    case FieldExpr f: e = f.Target; continue;
+                    case IndexExpr x: e = x.Target; continue;
+                    case CallExpr c: e = c.Callee; continue;
+                    case NonNilExpr n: e = n.Operand; continue;
+                    case CastExpr c: e = c.Operand; continue;
+                    default: return false;
+                }
+            }
+            return false;
         }
 
         private void Exprs(IReadOnlyList<Expr> list)
@@ -413,7 +439,7 @@ namespace Lluna.Emit
                 if (target is FieldExpr f)
                 {
                     head = "do local __lluna_o = " + OneLine(LoweredText(f.Target)) + " ";
-                    place = "__lluna_o." + Text(f.Name);
+                    place = "__lluna_o" + (TokenKinds.IsReservedWord(Text(f.Name)) ? KeywordKey(Text(f.Name)) : "." + Text(f.Name));
                 }
                 else
                 {
@@ -434,7 +460,7 @@ namespace Lluna.Emit
         }
 
         /// <summary>Generated text goes on the statement's line: a target written over several lines is joined.</summary>
-        private static string OneLine(string text) => text.IndexOf('\n') < 0 && text.IndexOf('\r') < 0 ? text : text.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ');
+        private static string OneLine(string text) => JoinLines(text);
 
         private static bool HasCall(Expr? e)
         {
@@ -452,6 +478,10 @@ namespace Lluna.Emit
                 case TableExpr t:
                     foreach (TableField tf in t.Fields)
                         if (HasCall(tf.Key) || HasCall(tf.Value)) return true;
+                    return false;
+                case TemplateExpr te:
+                    foreach (Expr v in te.Values)
+                        if (HasCall(v)) return true;
                     return false;
                 default: return false;
             }

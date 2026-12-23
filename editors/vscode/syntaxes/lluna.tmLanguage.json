@@ -114,6 +114,9 @@
               },
               "patterns": [
                 {
+                  "include": "#braces"
+                },
+                {
                   "include": "$self"
                 }
               ]
@@ -435,6 +438,19 @@
         {
           "name": "keyword.operator.lua",
           "match": "=>|\\?\\?|\\?[.:]|\\+|-|\\*|//|/|%|\\^|#|&|~=|~|\\||<<|>>|==|<=|>=|<|>|=|\\.\\.(?!\\.)|!|\\?"
+        }
+      ]
+    },
+    "braces": {
+      "comment": "Balanced braces inside a template's {expression}, so a table constructor does not end it.",
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#braces"
+        },
+        {
+          "include": "$self"
         }
       ]
     }

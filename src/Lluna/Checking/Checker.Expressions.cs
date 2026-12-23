@@ -25,6 +25,7 @@ namespace Lluna.Checking
             }
             TypeId t = Single(e, expected);
             if (_exprTypes != null) _exprTypes[e] = t;
+            if (_seen != null) _seen[e] = t;
             return t;
         }
 
@@ -129,7 +130,7 @@ namespace Lluna.Checking
                     TypeId to = _resolver.Resolve(c.Type);
                     if (!_rel.IsCastable(from, to))
                         Warning(2302, c.Span, "Cast from '" + Show(from) + "' to '" + Show(to) + "' is never valid at run time.");
-                    else if (_t.IsAnyLike(from) || !_rel.IsAssignable(from, to)) CastTests(c, from, to); // checked mode tests it
+                    else if (_t.IsAnyLike(from) || !_rel.SurelyAssignable(from, to)) CastTests(c, from, to); // checked mode tests it (also integer as Skill)
                     return to;
                 }
                 case IsExpr i:

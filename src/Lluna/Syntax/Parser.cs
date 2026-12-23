@@ -117,10 +117,13 @@ namespace Lluna.Syntax
 
         private NameNode ExpectName() => new NameNode(Expect(TokenKind.Name).Span);
 
-        /// <summary>A field or method name: in Lluna files also a reserved word (<c>t.end</c>, v0.10), lowered to <c>t["end"]</c>.</summary>
+        /// <summary>
+        /// A field or method name: in Lluna files also a reserved word (<c>t.end</c>, v0.10), lowered to <c>t["end"]</c>; only
+        /// on the line of the dot, so that a half-written <c>t.</c> does not take the next line's <c>end</c>.
+        /// </summary>
         private NameNode ExpectFieldName()
         {
-            if (Lluna && TokenKinds.IsReservedWord(Kind)) return new NameNode(Advance().Span);
+            if (Lluna && TokenKinds.IsReservedWord(Kind) && !Current.StartsLine) return new NameNode(Advance().Span);
             return ExpectName();
         }
 

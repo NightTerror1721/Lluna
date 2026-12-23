@@ -77,31 +77,107 @@ namespace Lluna.Checking
 
         private readonly Dictionary<BinaryExpr, CoalesceForm> _coalesce = new Dictionary<BinaryExpr, CoalesceForm>();
 
+        /// <summary>The types of the expressions of the right side of the <c>??</c> being checked (see <see cref="ReadEarly"/>).</summary>
+        private Dictionary<Expr, TypeId>? _seen;
+
+        internal const string CoalesceMessage = "'??' cannot be written without a closure here: its left side may be 'false' and its right side " +
+                                                "would run before the test (a call, or a field of a value that may be nil). Put one side in a local first.";
+
         private TypeId Coalesce(BinaryExpr b, TypeId expected)
         {
             TypeId left = Expr(b.Left, expected);
             Flow saved = _flow;
             _flow = Narrow(b.Left, false, saved); // the right side runs when the left is nil (so falsy)
+            Dictionary<Expr, TypeId>? outer = _seen;
+            _seen = new Dictionary<Expr, TypeId>();
             TypeId right = Expr(b.Right, expected);
+            bool early = ReadEarly(b.Right);
+            _seen = outer;
             _flow = saved;
-            CoalesceForm? form = FormOf(b, MayBeFalse(left, 0), MayBeFalse(right, 0));
+            CoalesceForm? form = FormOf(b, MayBeFalse(left, 0), MayBeFalse(right, 0), early);
             if (form is CoalesceForm f) _coalesce[b] = f;
             else
             {
                 _coalesce.Remove(b);
-                Error(4108, b.Span, "'??' cannot be written without a closure here: its left side may be 'false' and its right side " +
-                                    "calls a function. Put one side in a local first.");
+                Error(4108, b.Span, CoalesceMessage);
             }
             return _t.Union(_t.RemoveNil(left), right);
         }
 
-        /// <summary>The Lua form of <c>x ?? y</c>; null when none keeps its meaning (LN4108). Also used without types.</summary>
-        public static CoalesceForm? FormOf(BinaryExpr b, bool leftMayBeFalse, bool rightMayBeFalse)
+        /// <summary>
+        /// The Lua form of <c>x ?? y</c>; null when none keeps its meaning (LN4108). <paramref name="rightEarly"/>: the right
+        /// side can be evaluated before the test (it calls nothing and cannot fail). Also used without types.
+        /// </summary>
+        public static CoalesceForm? FormOf(BinaryExpr b, bool leftMayBeFalse, bool rightMayBeFalse, bool rightEarly)
         {
             if (!leftMayBeFalse) return CoalesceForm.Or;
-            if (SimpleExpr.Is(b.Right)) return CoalesceForm.Helper; // read early: no call, no new table or function
+            if (rightEarly) return CoalesceForm.Helper;
             if (SimpleExpr.Is(b.Left) && !rightMayBeFalse) return CoalesceForm.NilTest;
             return null;
+        }
+
+        /// <summary>Without types: names, literals, <c>-n</c>, and <c>not</c> or parentheses of them can be read early.</summary>
+        public static bool ReadEarlySyntax(Expr e)
+        {
+            for (int depth = 0; depth < 64; depth++)
+            {
+                switch (e)
+                {
+                    case NameExpr _: return true;
+                    case LiteralExpr l: return l.Kind != LiteralKind.Vararg;
+                    case UnaryExpr u when u.Op == TokenKind.Minus: return u.Operand is LiteralExpr;
+                    case UnaryExpr u when u.Op == TokenKind.Not: e = u.Operand; continue;
+                    case ParenExpr p: e = p.Inner; continue;
+                    default: return false;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Whether evaluating <paramref name="e"/> before the test keeps the program's meaning: what <see cref="ReadEarlySyntax"/>
+        /// takes, plus field paths whose every table is never nil (in a strict file), a plain table type (no class, whose field
+        /// may be a getter) and not asserted (<c>!</c>) or cast, and <c>?.</c> links.
+        /// </summary>
+        private bool ReadEarly(Expr e)
+        {
+            switch (e)
+            {
+                case FieldExpr f:
+                    return (f.Optional || SafeTable(f.Target)) && ReadEarly(f.Target);
+                case IndexExpr x:
+                    return (x.Key is LiteralExpr || x.Key is NameExpr) && (x.Optional || SafeTable(x.Target)) && ReadEarly(x.Target) && ReadEarly(x.Key);
+                case NonNilExpr n:
+                    return ReadEarly(n.Operand);
+                case CastExpr c:
+                    return ReadEarly(c.Operand);
+                case ParenExpr p:
+                    return ReadEarly(p.Inner);
+                case UnaryExpr u when u.Op == TokenKind.Not:
+                    return ReadEarly(u.Operand);
+                default:
+                    return ReadEarlySyntax(e);
+            }
+        }
+
+        private bool SafeTable(Expr target)
+        {
+            Expr bare = target;
+            while (bare is ParenExpr p) bare = p.Inner;
+            if (bare is NonNilExpr || bare is CastExpr || _rel.NilAssignable) return false;
+            if (_seen == null || !_seen.TryGetValue(target, out TypeId t) || _t.ContainsNil(t)) return false;
+            foreach (TypeId m in _t.Operands(t))
+            {
+                if (_t.IsClass(m)) return false;
+                switch (_t.Info(m).Kind)
+                {
+                    case TypeKind.Shape: case TypeKind.Array: case TypeKind.Map: case TypeKind.Tuple: case TypeKind.Table:
+                        continue;
+                    default:
+                        return false;
+                }
+            }
+            return true;
         }
 
         /// <summary>Whether a value of <paramref name="t"/> may be <c>false</c> (any, unknown, booleans, unconstrained generics).</summary>

@@ -339,6 +339,47 @@ print(obj():end(4), calls)
 "), Is.EqualTo("2\t3\tnil\t3\nfalse\t4\n1\t2\t5\n8\t6\n"));
         }
 
+        [Test]
+        public void CodeReviewFixesRun()
+        {
+            Assert.That(Run(@"--!nonstrict
+local a = { [""end""] = { [""do""] = 4 } }
+print(a?.end?.do, a?.end!.do)
+class A
+  get() return { x = 1 } end
+  m(n) return ""ab"" .. n end
+end
+class B extends A
+  override get() return { x = 2 } end
+  test() return super:get()?.x, super:m(1)?:upper() end
+end
+print(B.new():test())
+local t = { 5 }
+@record
+class R
+  x: integer = t[1]
+end
+print(R.new().x, R.new({ x = 3 }).x)
+local u = { a = { n = 1, m = function(self) print(""m"", self.n) end } }
+local x = u
+u?.a!:m()
+local y = u
+u?.a!.n = 3
+print(u.a.n)
+local function f() return u.a end
+f().end = 0
+f().end += 1
+f( --[[ one ]] ).end += 1
+print(u.a[""end""])
+local function h() return nil end
+local s = `a{ -- note }
+  ""x\
+y"" .. [[
+z]] }b`
+print(s, `{h() ?? ""none""}`)
+"), Is.EqualTo("4\t4\n1\tAB1\n5\t3\nm\t1\n3\n2\nax\nyzb\tnone\n"));
+        }
+
         [TestCase("classes.lluna")]
         [TestCase("enums.lluna")]
         [TestCase("types-generics.lluna")]
