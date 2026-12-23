@@ -22,15 +22,16 @@ namespace Lluna
         public bool GenericLints { get; set; }
 
         /// <summary>
-        /// Standard names the host removes (a sandbox): <c>io</c>, <c>os</c>, <c>math.random</c>… Reading one is LN5004.
-        /// A whole library (<c>io</c>) covers its fields.
+        /// Standard names the host removes (a sandbox): <c>io</c>, <c>os</c>, <c>math.random</c>… Reading one is LN5004
+        /// (a whole library, <c>io</c>, covers its fields), which a script cannot suppress. It is an early warning: the
+        /// host's run-time sandbox must still remove them (a value copied to a local is not followed).
         /// </summary>
         public ICollection<string> RemovedGlobals { get; } = new HashSet<string>(StringComparer.Ordinal);
 
-        /// <summary>Metamethods the host forbids (<c>__gc</c>, <c>__mode</c>, <c>__close</c>): defining one is LN4008.</summary>
+        /// <summary>Metamethods the host forbids (<c>__gc</c>, <c>__mode</c>, <c>__close</c>): defining one is LN4008, which a script cannot suppress.</summary>
         public ICollection<string> ForbiddenMetamethods { get; } = new HashSet<string>(StringComparer.Ordinal);
 
-        /// <summary>Host lint rules, run on every compiled <c>.lluna</c> and <c>.lua</c> file.</summary>
+        /// <summary>Host lint rules, run on every compiled <c>.lluna</c> file (plain <c>.lua</c> files pass through).</summary>
         public IList<ILintRule> LintRules { get; } = new List<ILintRule>();
 
         /// <summary>Host attributes (<c>@hook</c>, <c>@budget</c>).</summary>

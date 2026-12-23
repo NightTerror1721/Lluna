@@ -139,7 +139,7 @@ namespace Lluna
                 GlobalEnvironment env = _environment.Fork();
                 var graph = new ModuleGraph(_resolver, env, source.Path, diagnostics);
                 check = Checker.Check(tree, binding, env, strictness, directives.StrictIndex, diagnostics, graph,
-                    recordExpressions: _options.GenericLints || _options.LintRules.Count > 0, moduleType: expected);
+                    recordExpressions: _options.GenericLints || _options.LintRules.Count > 0 || _options.Attributes.Count > 0, moduleType: expected);
                 dependencies = graph.Dependencies;
             }
             if (binding != null && kind == SourceKind.Lluna)
@@ -155,8 +155,8 @@ namespace Lluna
 
         /// <summary>
         /// The key of a compiled file: the compiler's <paramref name="fingerprint"/>, the file (path, kind, bytes) and the
-        /// files it required as they are now (and the <c>moduleType</c> it was compiled with). A host keeps an output with its key and dependencies, and reuses the output
-        /// while the key computed again (dependencies hashed afresh) matches.
+        /// requires it followed (and the <c>moduleType</c> it was compiled with). A host keeps an output with its key and
+        /// dependencies, and reuses it while <see cref="CurrentCacheKey"/> gives the same key.
         /// </summary>
         public static string CacheKey(string fingerprint, SourceText source, SourceKind kind, IReadOnlyList<ModuleDependency> dependencies,
             string? moduleType = null)
@@ -164,8 +164,29 @@ namespace Lluna
             ulong h = Hash(Encoding.UTF8.GetBytes(fingerprint + "\n" + source.Path + "\n" + (int)kind + "\n" + moduleType));
             h = Mix(h, Hash(source.Bytes));
             for (int i = 0; i < dependencies.Count; i++)
-                h = Mix(h, Mix(Hash(Encoding.UTF8.GetBytes(dependencies[i].Path)), dependencies[i].Hash));
+            {
+                ModuleDependency d = dependencies[i];
+                h = Mix(h, Mix(Hash(Encoding.UTF8.GetBytes(d.Request + "\n" + d.From + "\n" + d.Path + "\n" + (int)d.Kind)), d.Hash));
+            }
             return Hex(h);
+        }
+
+        /// <summary>
+        /// The key a file compiled earlier with <paramref name="recorded"/> dependencies would have now: each of its
+        /// requires is resolved again (a new file that shadows a module, or one that was missing, changes it) and hashed
+        /// afresh. A host reuses its cached output while this equals the key it stored.
+        /// </summary>
+        public string CurrentCacheKey(SourceText source, SourceKind kind, IReadOnlyList<ModuleDependency> recorded, string? moduleType = null)
+        {
+            var now = new List<ModuleDependency>(recorded.Count);
+            foreach (ModuleDependency d in recorded)
+            {
+                if (_resolver != null && _resolver.TryResolve(d.Request, d.From, out SourceText found, out SourceKind foundKind))
+                    now.Add(new ModuleDependency(d.Request, d.From, found.Path, foundKind, Hash(found.Bytes)));
+                else
+                    now.Add(new ModuleDependency(d.Request, d.From, "", SourceKind.Lua, 0));
+            }
+            return CacheKey(Fingerprint, source, kind, now, moduleType);
         }
 
         /// <summary>64-bit FNV-1a of <paramref name="bytes"/> (not a cryptographic hash: it tells versions of a file apart).</summary>

@@ -133,7 +133,7 @@ namespace Lluna.Cli
                 {
                     result = compiler.Compile(source, kind ?? LlunaCompiler.KindOf(file), moduleType);
                 }
-                catch (ArgumentException e)
+                catch (ArgumentException e) when (moduleType != null)
                 {
                     Console.Error.WriteLine("--expect: " + e.Message);
                     return 2;

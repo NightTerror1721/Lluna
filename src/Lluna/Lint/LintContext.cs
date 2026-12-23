@@ -29,7 +29,7 @@ namespace Lluna.Lint
 
         public SourceText Source => Tree.Source;
 
-        /// <summary><see cref="SourceKind.Lluna"/> or <see cref="SourceKind.Lua"/> (plain Lua files are linted too, without types).</summary>
+        /// <summary>Always <see cref="SourceKind.Lluna"/> today: plain Lua files pass through unlinted (P1).</summary>
         public SourceKind Kind => Tree.Kind;
 
         public BindResult Binding { get; }
@@ -59,24 +59,36 @@ namespace Lluna.Lint
             Binding.References.TryGetValue(name, out Reference r) ? r.Symbol : Binding.Declarations.TryGetValue(name, out Symbol? d) ? d : null;
 
         /// <summary>
-        /// The dotted path of a standard or host global an expression reads (<c>io</c>, <c>math.random</c>), or null when
-        /// it is not one (a local, a declared global, an index with a computed key).
+        /// The dotted path of a global an expression reads (<c>io</c>, <c>math.random</c>; also through <c>_G</c>, <c>_ENV</c>
+        /// and string keys: <c>_G["io"]</c>), or null when it is not one (a local, an index with a computed key). A value
+        /// copied to a local (<c>local m = math</c>) is not followed: lints help, the host's sandbox enforces.
         /// </summary>
         public string? GlobalPath(Expr e)
+        {
+            string? path = Path(e);
+            return path == null || path.Length == 0 ? null : path;
+        }
+
+        /// <summary>As <see cref="GlobalPath"/>; "" for <c>_G</c> and <c>_ENV</c> themselves (so <c>_G.io</c> is <c>io</c>).</summary>
+        private string? Path(Expr e)
         {
             switch (e)
             {
                 case NameExpr n:
-                    return Binding.References.TryGetValue(n.Name, out Reference r) && r.Symbol.Kind == SymbolKind.FreeGlobal ? r.Symbol.Name : null;
+                    if (!Binding.References.TryGetValue(n.Name, out Reference r) || !r.Symbol.IsGlobal) return null;
+                    return r.Symbol.Name == "_G" || r.Symbol.Name == "_ENV" ? "" : r.Symbol.Name;
                 case FieldExpr f:
-                    string? target = GlobalPath(f.Target);
-                    return target == null ? null : target + "." + Text(f.Name);
+                    return Join(Path(f.Target), Text(f.Name));
+                case IndexExpr x:
+                    return TryString(x.Key, out string key) ? Join(Path(x.Target), key) : null;
                 case ParenExpr p:
-                    return GlobalPath(p.Inner);
+                    return Path(p.Inner);
                 default:
                     return null;
             }
         }
+
+        private static string? Join(string? target, string name) => target == null ? null : target.Length == 0 ? name : target + "." + name;
 
         /// <summary>The text of a string literal, or false.</summary>
         public bool TryString(Expr e, out string value)

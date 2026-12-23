@@ -47,6 +47,9 @@ namespace Lluna.Checking
         /// <summary>Declared or inferred type of every local, parameter and declared global.</summary>
         public IReadOnlyDictionary<Symbol, TypeId> Symbols { get; }
 
+        /// <summary>How the file was checked (in nonstrict files nil fits every type).</summary>
+        public Strictness Strictness { get; internal set; }
+
         /// <summary>The type of every checked function (statements, literals, class members).</summary>
         public IReadOnlyDictionary<FunctionBody, TypeId> FunctionTypes { get; }
 
@@ -158,7 +161,8 @@ namespace Lluna.Checking
             if (recordExpressions) c._exprTypes = new Dictionary<Expr, TypeId>();
             c._moduleType = moduleType ?? TypeId.None;
             c.Run();
-            return new CheckResult(c._t, c._types, c._isTests, c.ModuleOf(), env.Enums, c._baseExprs, c._functionTypes, c._exprTypes);
+            return new CheckResult(c._t, c._types, c._isTests, c.ModuleOf(), env.Enums, c._baseExprs, c._functionTypes, c._exprTypes)
+                { Strictness = strictness };
         }
 
         private void Run()

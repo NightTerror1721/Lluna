@@ -291,5 +291,67 @@ return M
             Assert.That(Script("return {}\n").CacheKey, Is.Not.EqualTo(compiler.Compile(SourceText.FromString("level.lluna", "return {}\n"), SourceKind.Lluna).CacheKey));
             Assert.Throws<ArgumentException>(() => compiler.Compile(SourceText.FromString("x.lluna", "return 1\n"), SourceKind.Lluna, "Nope"));
         }
+
+        [Test]
+        public void SandboxRulesSeeAliasesFunctionStatementsAndStaticFieldsAndCannotBeSuppressed()
+        {
+            var o = new LlunaOptions();
+            o.RemovedGlobals.Add("io");
+            o.RemovedGlobals.Add("math.random");
+            o.ForbiddenMetamethods.Add("__gc");
+            o.ForbiddenMetamethods.Add("__mode");
+            const string src = @"local a = _G.io
+local b = _ENV['io']
+local c = math['random']
+local d = require('io')
+local mt = {}
+function mt.__gc() end
+function mt:__mode() end
+class C
+  static __mode: string = 'k'
+end
+--@lluna-ignore LN5004
+io.write('x')
+";
+            CompileResult r = Compile(src, o);
+            Assert.That(r.Diagnostics.Items.Select(d => d.Id + "@" + r.Tree.Source.GetLinePosition(d.Span.Start).Line),
+                Is.EqualTo(new[] { "LN5004@1", "LN5004@2", "LN5004@3", "LN5004@4", "LN4008@6", "LN4008@7", "LN4008@9", "LN0003@11", "LN5004@12" }));
+        }
+
+        [Test]
+        public void MisspeltHooksInTablesBuiltStepByStep()
+        {
+            var compiler = new LlunaCompiler(new[] { SourceText.FromString("pop.d.lluna", Hooks) });
+            CompileResult Script(string src) => compiler.Compile(SourceText.FromString("level.lluna", src), SourceKind.Lluna, "LevelScript");
+            Assert.That(Codes(Script("local M = {}\nfunction M.OnTik() end\nreturn M\n")), Is.EqualTo(new[] { "LN2007" }));
+            Assert.That(Codes(Script("local M = {}\nfunction M.OnTick(t: integer) end\nreturn M\n")), Is.Empty);
+            Assert.That(Codes(Script("class S\n  OnTik()\n  end\nend\nreturn S.new()\n")), Is.EqualTo(new[] { "LN2007" }));
+        }
+
+        [Test]
+        public void CacheKeysFollowHowRequiresResolve()
+        {
+            var files = new MemoryResolver();
+            files.Files["b.lluna"] = "return { n = 1 }\n";
+            const string src = "local b = require('b')\nlocal c = require('c')\nreturn b.n\n";
+            var compiler = new LlunaCompiler(Array.Empty<SourceText>(), files);
+            var source = SourceText.FromString("a.lluna", src);
+            CompileResult r = compiler.Compile(source, SourceKind.Lluna);
+            Assert.That(r.Dependencies.Select(d => d.Request + ":" + d.Found), Is.EqualTo(new[] { "b:True", "c:False" }));
+            Assert.That(compiler.CurrentCacheKey(source, SourceKind.Lluna, r.Dependencies), Is.EqualTo(r.CacheKey));
+            files.Files["c.lluna"] = "return {}\n"; // a module that was missing appears
+            Assert.That(compiler.CurrentCacheKey(source, SourceKind.Lluna, r.Dependencies), Is.Not.EqualTo(r.CacheKey));
+            files.Files.Remove("c.lluna");
+            files.Files["b.lluna"] = "return { n = 2 }\n";
+            Assert.That(compiler.CurrentCacheKey(source, SourceKind.Lluna, r.Dependencies), Is.Not.EqualTo(r.CacheKey));
+        }
+
+        [Test]
+        public void CheckedModeLetsNilThroughInNonstrictFilesAndHostObjectsThroughRecords()
+        {
+            const string src = "--!nonstrict\nlocal function f(x: integer, r: { hp: integer }, t: integer[])\nend\nreturn f\n";
+            string lua = Encoding.UTF8.GetString(Compile(src, new LlunaOptions { CheckedMode = true }).Output!);
+            Assert.That(lua, Does.Contain("__lluna_arg(x, \"in\"").And.Contain("__lluna_arg(r, \"tun\"").And.Contain("__lluna_arg(t, \"tn\""));
+        }
     }
 }

@@ -32,6 +32,7 @@ namespace Lluna.Emit
                     continue;
                 string? mask = Mask(_checked.Table, t, 0);
                 if (mask == null || mask.Length == 0) continue;
+                if (_checked.Strictness != Strictness.Strict && mask.IndexOf('n') < 0) mask += "n"; // nil fits every type in nonstrict files
                 _needsArgHelper = true;
                 sb.Append(" __lluna_arg(").Append(Text(p.Name)).Append(", \"").Append(mask).Append("\", ").Append(index).Append(", ")
                   .Append(Quote(name)).Append(", ").Append(Quote(_checked.Table.Display(t))).Append(')');
@@ -62,10 +63,10 @@ namespace Lluna.Emit
                 case TypeKind.String:
                 case TypeKind.StringLiteral: return "s";
                 case TypeKind.Table:
+                case TypeKind.Shape: return "tu"; // a host object (userdata) may fit a record type or 'table'
                 case TypeKind.Array:
                 case TypeKind.Map:
-                case TypeKind.Tuple:
-                case TypeKind.Shape: return "t";
+                case TypeKind.Tuple: return "t";
                 case TypeKind.Function:
                 case TypeKind.Func: return "F";
                 case TypeKind.Thread: return "T";

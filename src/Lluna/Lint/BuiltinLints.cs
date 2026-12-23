@@ -41,6 +41,8 @@ namespace Lluna.Lint
                     return true;
                 case FunctionStat f:
                     Attributes(f.Attributes, f, PathText(f), _c.TypeOf(f.Body));
+                    if (f.Method != null) Metamethod(_c.Text(f.Method), f.Method.Span); // function mt:__close()
+                    else if (f.Path.Count > 1) Metamethod(_c.Text(f.Path[f.Path.Count - 1]), f.Path[f.Path.Count - 1].Span); // function mt.__gc()
                     return true;
                 case NamedFunctionStat f:
                     Attributes(f.Attributes, f, _c.Text(f.Name), _c.TypeOf(f.Body));
@@ -54,6 +56,7 @@ namespace Lluna.Lint
                     return false;
                 case NameExpr _:
                 case FieldExpr _:
+                case IndexExpr _:
                     return !Removed((Expr)node);
                 case TableField f:
                     if (f.Kind == TableFieldKind.Named) Metamethod(_c.Text(f.Name!), f.Name!.Span);
@@ -166,8 +169,9 @@ namespace Lluna.Lint
 
         private void ClassMetamethods(ClassDecl c)
         {
-            foreach (MemberNode m in c.Members)
-                if (m.Kind == MemberKind.Method && m.Name != null) Metamethod(_c.Text(m.Name), m.Name.Span);
+            foreach (MemberNode m in c.Members) // methods, and static fields (they live in the class table, the instances' metatable)
+                if (m.Name != null && (m.Kind == MemberKind.Method || (m.Kind == MemberKind.Field && (m.Modifiers & Modifiers.Static) != 0)))
+                    Metamethod(_c.Text(m.Name), m.Name.Span);
         }
 
         private void Call(CallExpr call)
@@ -176,6 +180,9 @@ namespace Lluna.Lint
             string? callee = _c.GlobalPath(call.Callee);
             if (callee == "rawset" && call.Arguments.Count >= 2 && _c.TryString(call.Arguments[1], out string key))
                 Metamethod(key, call.Arguments[1].Span);
+            if (callee == "require" && call.Arguments.Count == 1 && _o.RemovedGlobals.Count > 0 && _c.TryString(call.Arguments[0], out string lib) &&
+                _o.RemovedGlobals.Contains(lib))
+                _c.Report(5004, Severity.Error, call.Span, "'" + lib + "' is not available here (the host removes it).");
             if (_o.GenericLints && callee == "pairs" && call.Arguments.Count == 1)
             {
                 TypeKind k = _c.KindOf(_c.TypeOf(call.Arguments[0]));
