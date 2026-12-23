@@ -48,6 +48,8 @@ namespace Lluna.Checking
             Docs = shared.Docs;
             Modules = shared.Modules;
             Enums = shared.Enums;
+            TypeTest = shared.TypeTest;
+            ClassTags = shared.ClassTags;
         }
 
         /// <summary>
@@ -92,6 +94,15 @@ namespace Lluna.Checking
             }
             return null;
         }
+
+        /// <summary>
+        /// The path of the host function marked <c>@typetest</c> (plan §12.4): it returns the class tag of a host object
+        /// (its declared class name), so <c>x is Unit</c> tests the tag against <c>Unit</c> and its declared subclasses.
+        /// </summary>
+        public string? TypeTest { get; private set; }
+
+        /// <summary>Per declared class (its instance type's index): the tags <c>is</c> accepts, the class and its declared subclasses.</summary>
+        public Dictionary<int, string[]> ClassTags { get; } = new Dictionary<int, string[]>(); // read-only once shared
 
         /// <summary>The <c>---</c> documentation of the declarations, by the keys of <see cref="Deprecated"/> (editor hover).</summary>
         public Dictionary<string, string> Docs { get; } = new Dictionary<string, string>(StringComparer.Ordinal); // read-only once shared
@@ -345,6 +356,13 @@ namespace Lluna.Checking
                                 if (f.Method != null) fn = WithSelf(_t, fn);
                                 node.Overloads.Add(fn);
                                 if (u.Intrinsic && _env != null && HasAttribute(u.Source, f, "intrinsic")) _env.Intrinsics.Add(path);
+                                if (_env != null && HasAttribute(u.Source, f, "typetest"))
+                                {
+                                    if (_env.TypeTest != null && _env.TypeTest != path)
+                                        _diagnostics.Error(3018, f.Span, "Only one function may be marked '@typetest' ('" + _env.TypeTest + "' already is).");
+                                    else
+                                        _env.TypeTest = path;
+                                }
                                 _env?.Deprecate("G:" + path, u.Source, f.Attributes, f);
                                 break;
                             }
@@ -352,6 +370,36 @@ namespace Lluna.Checking
                     }
                 }
                 Resolver.CheckConstraints();
+                if (_env != null) ClassTags();
+            }
+
+            /// <summary>Each declared class accepts its own tag and those of the classes that extend it (directly or not).</summary>
+            private void ClassTags()
+            {
+                var tags = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+                foreach (var pair in _classes)
+                {
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    for (string? n = pair.Key; n != null && seen.Add(n); n = BaseName(n))
+                    {
+                        if (!tags.TryGetValue(n, out List<string>? list)) tags[n] = list = new List<string>();
+                        list.Add(pair.Key);
+                    }
+                }
+                foreach (var pair in _classes)
+                {
+                    List<string> list = tags[pair.Key];
+                    list.Sort(StringComparer.Ordinal);
+                    _env!.ClassTags[pair.Value.Instance.Index] = list.ToArray();
+                }
+            }
+
+            private string? BaseName(string name)
+            {
+                var (decl, source, _, _) = _classes[name];
+                return decl.Extends is NamedType bn && bn.Path.Count == 1 && _classes.ContainsKey(source.ToString(bn.Path[0].Span))
+                    ? source.ToString(bn.Path[0].Span)
+                    : null;
             }
 
             /// <summary>A host class: a nominal type whose shape is its members, its base's and its extensions'.</summary>

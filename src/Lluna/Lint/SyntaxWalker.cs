@@ -35,6 +35,10 @@ namespace Lluna.Lint
                     All(s.Targets);
                     All(s.Values);
                     break;
+                case CompoundAssignStat s:
+                    Walk(s.Target);
+                    Walk(s.Value);
+                    break;
                 case CallStat s:
                     Walk(s.Call);
                     break;
@@ -56,6 +60,15 @@ namespace Lluna.Lint
                 case IfClause c:
                     Walk(c.Condition);
                     Walk(c.Body);
+                    break;
+                case MatchStat s:
+                    Walk(s.Subject);
+                    All(s.Arms);
+                    Walk(s.Else);
+                    break;
+                case MatchArm a:
+                    foreach (MatchCase c in a.Cases) Walk(c.Value);
+                    Walk(a.Body);
                     break;
                 case NumericForStat s:
                     Walk(s.Start);

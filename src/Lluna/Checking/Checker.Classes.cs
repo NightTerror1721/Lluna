@@ -344,9 +344,10 @@ namespace Lluna.Checking
                 TypeId vararg = TypeId.None;
                 foreach (Param p in m.Parameters)
                 {
-                    TypeId type = p.Type != null ? _resolver.Resolve(p.Type) : _t.Any;
+                    TypeId type = p.Type != null ? _resolver.Resolve(p.Type)
+                        : p.Default != null ? DefaultType(p.Default, new List<(Symbol, TypeId)>()) : _t.Any;
                     if (p.IsVararg) { vararg = type; continue; }
-                    ps.Add(new FuncParam(p.Name != null ? Text(p.Name) : null, type, p.Optional));
+                    ps.Add(new FuncParam(p.Name != null ? Text(p.Name) : null, type, p.Optional || p.Default != null));
                 }
                 bool returnsValue = results == null && m.Returns == null && m.Body != null && ReturnsValue(m.Body);
                 TypePack pack = results ?? (m.Returns != null ? _resolver.Pack(m.Returns) : returnsValue ? _t.AnyPack : TypePack.Empty);
@@ -586,12 +587,15 @@ namespace Lluna.Checking
                         foreach (Expr target in a.Targets)
                             if (target is FieldExpr f && f.Target is NameExpr n && Text(n.Name) == "self") current.Add(Text(f.Name));
                         break;
+                    case CompoundAssignStat ca:
+                        if (ca.Target is FieldExpr cf && cf.Target is NameExpr cn && Text(cn.Name) == "self") current.Add(Text(cf.Name));
+                        break;
                     case CallStat c when c.Call is CallExpr call && call.Method == null && call.Callee is NameExpr fn && Text(fn.Name) == "error":
                         return null;
                     case ReturnStat r:
                         exit(current);
                         return null;
-                    case BreakStat _: case GotoStat _:
+                    case BreakStat _: case GotoStat _: case ContinueStat _:
                         return null;
                     case DoStat d:
                     {
@@ -613,6 +617,25 @@ namespace Lluna.Checking
                         }
                         foreach (IfClause clause in i.Clauses) Join(Assigned(clause.Body, new HashSet<string>(current, StringComparer.Ordinal), exit));
                         Join(i.Else != null ? Assigned(i.Else, new HashSet<string>(current, StringComparer.Ordinal), exit) : new HashSet<string>(current, StringComparer.Ordinal));
+                        if (!completes) return null;
+                        current = all!;
+                        break;
+                    }
+                    case MatchStat ms:
+                    {
+                        // like an 'if': every arm (and the else, or the fall-through without one) must assign
+                        HashSet<string>? all = null;
+                        bool completes = false;
+                        void JoinArm(HashSet<string>? r)
+                        {
+                            if (r == null) return;
+                            completes = true;
+                            if (all == null) all = r;
+                            else all.IntersectWith(r);
+                        }
+                        foreach (MatchArm arm in ms.Arms) JoinArm(Assigned(arm.Body, new HashSet<string>(current, StringComparer.Ordinal), exit));
+                        if (ms.Else != null) JoinArm(Assigned(ms.Else, new HashSet<string>(current, StringComparer.Ordinal), exit));
+                        else if (!_exhaustive.Contains(ms)) JoinArm(new HashSet<string>(current, StringComparer.Ordinal));
                         if (!completes) return null;
                         current = all!;
                         break;
@@ -640,6 +663,10 @@ namespace Lluna.Checking
                 switch (s)
                 {
                     case DoStat d: WalkStatements(d.Body, visit); break;
+                    case MatchStat ms:
+                        foreach (MatchArm arm in ms.Arms) WalkStatements(arm.Body, visit);
+                        if (ms.Else != null) WalkStatements(ms.Else, visit);
+                        break;
                     case WhileStat w: WalkStatements(w.Body, visit); break;
                     case RepeatStat r: WalkStatements(r.Body, visit); break;
                     case NumericForStat n: WalkStatements(n.Body, visit); break;

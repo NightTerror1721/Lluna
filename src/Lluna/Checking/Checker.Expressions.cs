@@ -121,6 +121,7 @@ namespace Lluna.Checking
                     TypeId to = _resolver.Resolve(c.Type);
                     if (!_rel.IsCastable(from, to))
                         Warning(2302, c.Span, "Cast from '" + Show(from) + "' to '" + Show(to) + "' is never valid at run time.");
+                    else if (_t.IsAnyLike(from) || !_rel.IsAssignable(from, to)) CastTests(c, from, to); // checked mode tests it
                     return to;
                 }
                 case IsExpr i:
@@ -574,7 +575,12 @@ namespace Lluna.Checking
                     return _t.Union(_t.RemoveNil(left, falsy: true), right);
                 }
             }
-            TypeId l = Expr(b.Left), r = Expr(b.Right);
+            return Operator(b, Expr(b.Left), Expr(b.Right));
+        }
+
+        /// <summary>The result of a binary operator other than <c>and</c>/<c>or</c> on operands of types <paramref name="l"/> and <paramref name="r"/>.</summary>
+        private TypeId Operator(BinaryExpr b, TypeId l, TypeId r)
+        {
             if (!_strict)
             {
                 l = _t.RemoveNil(l);

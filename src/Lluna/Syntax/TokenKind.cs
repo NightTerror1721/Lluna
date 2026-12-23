@@ -27,6 +27,9 @@ namespace Lluna.Syntax
 
         // Lluna symbols (not Lua tokens).
         Bang, Question, At,
+
+        // Lluna compound assignment (lexed only in Lluna files: none is a Lua token sequence that a program can use).
+        PlusEqual, MinusEqual, StarEqual, SlashEqual, SlashSlashEqual, PercentEqual, CaretEqual, DotDotEqual,
     }
 
     public static class TokenKinds
@@ -96,7 +99,32 @@ namespace Lluna.Syntax
                 case TokenKind.Bang: return "!";
                 case TokenKind.Question: return "?";
                 case TokenKind.At: return "@";
+                case TokenKind.PlusEqual: return "+=";
+                case TokenKind.MinusEqual: return "-=";
+                case TokenKind.StarEqual: return "*=";
+                case TokenKind.SlashEqual: return "/=";
+                case TokenKind.SlashSlashEqual: return "//=";
+                case TokenKind.PercentEqual: return "%=";
+                case TokenKind.CaretEqual: return "^=";
+                case TokenKind.DotDotEqual: return "..=";
                 default: return null;
+            }
+        }
+
+        /// <summary>The binary operator of a compound assignment token (<c>+=</c> → <c>+</c>); <see cref="TokenKind.BadToken"/> otherwise.</summary>
+        public static TokenKind CompoundOperator(TokenKind kind)
+        {
+            switch (kind)
+            {
+                case TokenKind.PlusEqual: return TokenKind.Plus;
+                case TokenKind.MinusEqual: return TokenKind.Minus;
+                case TokenKind.StarEqual: return TokenKind.Star;
+                case TokenKind.SlashEqual: return TokenKind.Slash;
+                case TokenKind.SlashSlashEqual: return TokenKind.SlashSlash;
+                case TokenKind.PercentEqual: return TokenKind.Percent;
+                case TokenKind.CaretEqual: return TokenKind.Caret;
+                case TokenKind.DotDotEqual: return TokenKind.DotDot;
+                default: return TokenKind.BadToken;
             }
         }
 

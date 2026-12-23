@@ -748,6 +748,8 @@ namespace Lluna.Checking
                     type = p.IsVararg ? (context.VarargParam.IsNone ? _t.Any : context.VarargParam)
                         : contextIndex < context.Params.Length ? context.Params[contextIndex].Type
                         : context.VarargParam.IsNone ? _t.Any : context.VarargParam;
+                else if (p.Default != null)
+                    type = DefaultType(p.Default, paramSymbols);
                 else
                 {
                     if (_strict && !p.IsVararg && !untyped)
@@ -761,11 +763,12 @@ namespace Lluna.Checking
                         paramSymbols.Add((vs, _t.Shape(new[] { new ShapeField("n", _t.Integer, false, false) }, _t.Integer, type)));
                     continue;
                 }
-                bool optional = p.Optional || (context != null && contextIndex < context.Params.Length && context.Params[contextIndex].Optional) ||
+                bool optional = p.Optional || p.Default != null ||
+                    (context != null && contextIndex < context.Params.Length && context.Params[contextIndex].Optional) ||
                     (p.Type == null && context == null && !_strict); // --!nonstrict: untyped parameters may be omitted, as in Lua
                 ps.Add(new FuncParam(p.Name != null ? Text(p.Name) : null, type, optional));
                 if (p.Name != null && _bind.Declarations.TryGetValue(p.Name, out Symbol? sym))
-                    paramSymbols.Add((sym, optional ? _t.Optional(type) : type));
+                    paramSymbols.Add((sym, p.Default != null ? DefaultedInside(type) : optional ? _t.Optional(type) : type));
                 contextIndex++;
             }
             bool inferResults = _inferResults;
@@ -812,6 +815,25 @@ namespace Lluna.Checking
         }
 
         /// <summary>What <see cref="Body"/> needs to check a function body (again, for a recursive one).</summary>
+        /// <summary>
+        /// The type of an unannotated parameter with a default: the default's widened type, read with the parameters
+        /// before it in scope (checked again, reporting, when the body is checked).
+        /// </summary>
+        private TypeId DefaultType(Expr value, List<(Symbol Symbol, TypeId Type)> earlier)
+        {
+            foreach (var (s, t) in earlier) _types[s] = t;
+            TypeId d = _t.Error;
+            Speculate(() => d = Expr(value));
+            return Widen(d);
+        }
+
+        /// <summary>Inside the function a defaulted parameter is never nil (unless nil is all its type allows).</summary>
+        private TypeId DefaultedInside(TypeId type)
+        {
+            TypeId noNil = _t.RemoveNil(type);
+            return _t.KindOf(_t.Resolve(noNil)) == TypeKind.Never ? type : noNil;
+        }
+
         private sealed class BodyShape
         {
             public BodyShape(FunctionBody body, TypePack? declared, TypeId vararg, TypeId self, List<(Symbol, TypeId)> parameters, TextSpan span, ClassInfo? constructor)
@@ -846,8 +868,9 @@ namespace Lluna.Checking
         {
             FuncCtx outerFn = _fn;
             Flow outerFlow = _flow;
-            List<Flow>? outerBreaks = _breaks;
+            List<Flow>? outerBreaks = _breaks, outerContinues = _continues;
             _breaks = null;
+            _continues = null;
             _fn = new FuncCtx(outerFn, b.Declared, b.Vararg.IsNone ? _t.Nil : b.Vararg) { Constructor = b.Constructor, Recursion = recursion };
             _flow = new Flow();
             foreach (var pair in outerFlow.Narrowings)
@@ -856,6 +879,12 @@ namespace Lluna.Checking
             if (!b.Self.IsNone && _bind.SelfParameters.TryGetValue(b.Body, out Symbol? selfSymbol))
                 _types[selfSymbol] = b.SelfOwner != null ? DeclaredType(b.SelfOwner) : b.Self;
             foreach (var (s, t) in b.Parameters) _types[s] = t;
+            foreach (Param p in b.Body.Parameters)
+                if (p.Default != null && p.Name != null && _bind.Declarations.TryGetValue(p.Name, out Symbol? ds))
+                {
+                    TypeId inside = DeclaredType(ds);
+                    CheckAssignable(Expr(p.Default, inside), inside, p.Default.Span);
+                }
             Block(b.Body.Body);
             TypePack? results;
             if (b.Declared is TypePack d2)
@@ -881,6 +910,7 @@ namespace Lluna.Checking
             }
             _fn = outerFn;
             _breaks = outerBreaks;
+            _continues = outerContinues;
             _flow = outerFlow;
             return results;
         }

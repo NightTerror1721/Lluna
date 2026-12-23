@@ -12,6 +12,20 @@ using Lluna.Types;
 namespace Lluna.Checking
 {
     /// <summary>Types the checker found (for tests and tools).</summary>
+    /// <summary>What checked mode tests for a narrowing <c>x as T</c>, and T as shown in its error.</summary>
+    public sealed class CastTest
+    {
+        internal CastTest(IsTest[] tests, string display)
+        {
+            Tests = tests;
+            Display = display;
+        }
+
+        public IsTest[] Tests { get; }
+
+        public string Display { get; }
+    }
+
     public sealed class CheckResult
     {
         private static readonly Dictionary<Expr, TypeId> NoExpressions = new Dictionary<Expr, TypeId>();
@@ -38,6 +52,9 @@ namespace Lluna.Checking
 
         /// <summary>What each <c>x is T</c> tests at run time (missing for the ones with errors).</summary>
         public IReadOnlyDictionary<IsExpr, IsTest[]> IsTests { get; }
+
+        /// <summary>What each <c>x as T</c> that narrows (its operand does not already fit) would test in checked mode, when T is testable.</summary>
+        public IReadOnlyDictionary<CastExpr, CastTest> CastTests { get; internal set; } = new Dictionary<CastExpr, CastTest>();
 
         public TypeTable Table { get; }
 
@@ -92,6 +109,8 @@ namespace Lluna.Checking
         private readonly GlobalEnvironment _env;
         private readonly Dictionary<DeclStat, TypeId> _aliasOf = new Dictionary<DeclStat, TypeId>();
         private List<Flow>? _breaks; // states at the 'break's of the innermost loop
+        private List<Flow>? _continues; // states at its 'continue's (they reach the condition of a 'repeat')
+        private readonly HashSet<MatchStat> _exhaustive = new HashSet<MatchStat>(); // matches without 'else' that cover their subject
         private bool _inferResults; // the next function literal infers its results (generic call inference)
         private readonly TypeTable _t;
         private readonly Relations _rel;
@@ -197,6 +216,7 @@ namespace Lluna.Checking
                 {
                     Strictness = strictness, TypeNames = (IReadOnlyCollection<NameNode>?)c._resolver.NameUses ?? System.Array.Empty<NameNode>(),
                     EnvironmentDocs = env.Docs, FileDocs = c._docsHere, EnvironmentDeprecated = env.Deprecated, FileDeprecated = c._deprecatedHere, FileHidden = c._notDeprecatedHere,
+                    CastTests = c._castTests,
                 };
         }
 
@@ -468,8 +488,23 @@ namespace Lluna.Checking
                     }
                     CollectAssignedExprs(s.Values, into);
                     break;
+                case CompoundAssignStat s:
+                    if (s.Target is NameExpr cn && _bind.References.TryGetValue(cn.Name, out Reference cr)) into.Add(cr.Symbol);
+                    else CollectAssignedExpr(s.Target, into);
+                    CollectAssignedExpr(s.Value, into);
+                    break;
                 case CallStat s: CollectAssignedExpr(s.Call, into); break;
                 case DoStat s: CollectAssigned(s.Body, into); break;
+                case MatchStat s:
+                    CollectAssignedExpr(s.Subject, into);
+                    foreach (MatchArm arm in s.Arms)
+                    {
+                        foreach (MatchCase c in arm.Cases)
+                            if (c.Value != null) CollectAssignedExpr(c.Value, into);
+                        CollectAssigned(arm.Body, into);
+                    }
+                    if (s.Else != null) CollectAssigned(s.Else, into);
+                    break;
                 case WhileStat s: CollectAssignedExpr(s.Condition, into); CollectAssigned(s.Body, into); break;
                 case RepeatStat s: CollectAssigned(s.Body, into); CollectAssignedExpr(s.Condition, into); break;
                 case IfStat s:

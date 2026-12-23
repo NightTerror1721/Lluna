@@ -19,18 +19,23 @@ namespace Lluna.Syntax
         private bool _lineBreakSeen;
         private bool _started;
 
-        public Lexer(SourceText source, DiagnosticBag diagnostics)
+        private readonly bool _compound;
+
+        /// <summary>A lexer; <paramref name="compound"/> lexes the Lluna compound assignment tokens (<c>+=</c>…), off for plain Lua.</summary>
+        public Lexer(SourceText source, DiagnosticBag diagnostics, bool compound = false)
         {
             _source = source;
             _diagnostics = diagnostics;
+            _compound = compound;
         }
 
         public IReadOnlyList<Comment> Comments => _comments;
 
         /// <summary>Lexes the whole source. The last token is always <see cref="TokenKind.EndOfFile"/>.</summary>
-        public static List<Token> Tokenize(SourceText source, DiagnosticBag diagnostics, out IReadOnlyList<Comment> comments)
+        public static List<Token> Tokenize(SourceText source, DiagnosticBag diagnostics, out IReadOnlyList<Comment> comments,
+            bool compound = false)
         {
-            var lexer = new Lexer(source, diagnostics);
+            var lexer = new Lexer(source, diagnostics, compound);
             var tokens = new List<Token>();
             Token token;
             do
@@ -154,18 +159,23 @@ namespace Lluna.Syntax
                     if (Peek(1) == '=') return Double(TokenKind.GreaterEqual);
                     if (Peek(1) == '>') return Double(TokenKind.GreaterGreater);
                     return Single(TokenKind.Greater);
-                case '/': return Peek(1) == '/' ? Double(TokenKind.SlashSlash) : Single(TokenKind.Slash);
+                case '/':
+                    if (Peek(1) == '/') return _compound && Peek(2) == '=' ? Triple(TokenKind.SlashSlashEqual) : Double(TokenKind.SlashSlash);
+                    return Compound(TokenKind.Slash, TokenKind.SlashEqual);
                 case '~': return Peek(1) == '=' ? Double(TokenKind.TildeEqual) : Single(TokenKind.Tilde);
                 case ':': return Peek(1) == ':' ? Double(TokenKind.ColonColon) : Single(TokenKind.Colon);
                 case '.':
                     if (Peek(1) == '.')
-                        return Peek(2) == '.' ? Triple(TokenKind.DotDotDot) : Double(TokenKind.DotDot);
+                    {
+                        if (Peek(2) == '.') return Triple(TokenKind.DotDotDot);
+                        return _compound && Peek(2) == '=' ? Triple(TokenKind.DotDotEqual) : Double(TokenKind.DotDot);
+                    }
                     return Single(TokenKind.Dot);
-                case '+': return Single(TokenKind.Plus);
-                case '-': return Single(TokenKind.Minus);
-                case '*': return Single(TokenKind.Star);
-                case '%': return Single(TokenKind.Percent);
-                case '^': return Single(TokenKind.Caret);
+                case '+': return Compound(TokenKind.Plus, TokenKind.PlusEqual);
+                case '-': return Compound(TokenKind.Minus, TokenKind.MinusEqual);
+                case '*': return Compound(TokenKind.Star, TokenKind.StarEqual);
+                case '%': return Compound(TokenKind.Percent, TokenKind.PercentEqual);
+                case '^': return Compound(TokenKind.Caret, TokenKind.CaretEqual);
                 case '#': return Single(TokenKind.Hash);
                 case '&': return Single(TokenKind.Ampersand);
                 case '|': return Single(TokenKind.Pipe);
@@ -189,6 +199,9 @@ namespace Lluna.Syntax
             _diagnostics.Error(1001, bad, "Unexpected character '" + _source.ToString(bad) + "'.");
             return Make(TokenKind.BadToken, s, _pos);
         }
+
+        private Token Compound(TokenKind single, TokenKind compound) =>
+            _compound && Peek(1) == '=' && Peek(2) != '=' ? Double(compound) : Single(single);
 
         private Token Make(TokenKind kind, int start, int end)
         {

@@ -12,8 +12,9 @@ namespace Lluna.Binding
     {
         internal BindResult(Dictionary<NameNode, Reference> references, Dictionary<NameNode, Symbol> declarations,
             Dictionary<string, Symbol> freeGlobals, List<FunctionBody?> functions, Dictionary<FunctionBody, Symbol> selfParameters,
-            HashSet<NameNode> supers)
+            HashSet<NameNode> supers, HashSet<Stat> continuedLoops)
         {
+            _continuedLoops = continuedLoops;
             Supers = supers;
             SelfParameters = selfParameters;
             References = references;
@@ -39,6 +40,11 @@ namespace Lluna.Binding
 
         /// <summary>Function bodies by index; index 0 is the main chunk (null).</summary>
         public IReadOnlyList<FunctionBody?> Functions { get; }
+
+        private readonly HashSet<Stat> _continuedLoops;
+
+        /// <summary>Whether a Lluna <c>continue</c> statement targets <paramref name="loop"/>.</summary>
+        public bool IsContinued(Stat loop) => _continuedLoops.Contains(loop);
     }
 
     /// <summary>
@@ -68,6 +74,13 @@ namespace Lluna.Binding
         private readonly List<FunctionBody?> _functions = new List<FunctionBody?>();
         private readonly Dictionary<FunctionBody, Symbol> _self = new Dictionary<FunctionBody, Symbol>();
         private Func _fs = null!;
+
+        /// <summary>Enclosing loop statements; null marks a function boundary ('continue' does not cross it).</summary>
+        private readonly List<Stat?> _loops = new List<Stat?>();
+        private readonly HashSet<Stat> _continued = new HashSet<Stat>();
+
+        /// <summary>While binding the 'until' of a loop with 'continue': the body's locals, which it must not use (LN1031).</summary>
+        private HashSet<Symbol>? _untilBody;
 
         private Binder(SourceText source, DiagnosticBag diagnostics)
         {
@@ -174,7 +187,7 @@ namespace Lluna.Binding
         {
             var b = new Binder(tree.Source, diagnostics);
             b.MainFunction(tree.Root);
-            return new BindResult(b._references, b._declarations, b._free, b._functions, b._self, b._supers);
+            return new BindResult(b._references, b._declarations, b._free, b._functions, b._self, b._supers, b._continued);
         }
 
         // ------------------------------------------------------------------ functions and blocks
@@ -191,10 +204,12 @@ namespace Lluna.Binding
         {
             _fs = new Func(_fs, index, _entries.Count, _labels.Count, span);
             EnterBlock(isLoop: false, span.End);
+            _loops.Add(null);
         }
 
         private void CloseFunction()
         {
+            _loops.RemoveAt(_loops.Count - 1);
             LeaveBlock();
             _fs = _fs.Previous!;
         }
@@ -276,6 +291,8 @@ namespace Lluna.Binding
                 }
                 BindType(p.Type);
             }
+            foreach (Param p in body.Parameters)
+                if (p.Default != null) Expr(p.Default); // runs first in the body, with every parameter in scope
             BindReturn(body.Returns);
             StatList(body.Body, repeatBody: false);
             CloseFunction();
@@ -356,6 +373,9 @@ namespace Lluna.Binding
 
         private Reference Use(NameNode name, Reference reference)
         {
+            if (_untilBody != null && _untilBody.Remove(reference.Symbol))
+                _diagnostics.Error(1031, name.Span, "'until' cannot use '" + reference.Symbol.Name +
+                                                    "', a local of the loop body, in a loop with 'continue'.");
             _references[name] = reference;
             return reference;
         }
@@ -409,6 +429,11 @@ namespace Lluna.Binding
                     }
                     Exprs(s.Values);
                     break;
+                case CompoundAssignStat s:
+                    if (s.Target is NameExpr cn) CheckAssignable(cn.Name, Resolve(cn.Name, true));
+                    else Expr(s.Target);
+                    Expr(s.Value);
+                    break;
                 case CallStat s:
                     Expr(s.Call);
                     break;
@@ -418,6 +443,10 @@ namespace Lluna.Binding
                 case BreakStat s:
                     if (!InLoop()) _diagnostics.Error(1017, s.Span, "'break' outside a loop.");
                     break;
+                case ContinueStat s:
+                    if (_loops[_loops.Count - 1] is Stat loop) _continued.Add(loop);
+                    else _diagnostics.Error(1030, s.Span, "'continue' outside a loop.");
+                    break;
                 case GotoStat s:
                     _gotos.Add(new Goto(_source.ToString(s.Label.Span), s.Span, Line(s.Span), NActVar));
                     break;
@@ -426,21 +455,50 @@ namespace Lluna.Binding
                     break;
                 case WhileStat s:
                     Expr(s.Condition);
+                    _loops.Add(s);
                     Block(s.Body, isLoop: true);
+                    _loops.RemoveAt(_loops.Count - 1);
                     break;
                 case RepeatStat s:
+                {
                     EnterBlock(isLoop: true, s.Span.End);
                     EnterBlock(isLoop: false);
+                    int bodyFirst = _entries.Count;
+                    _loops.Add(s);
                     StatList(s.Body, repeatBody: true);
+                    _loops.RemoveAt(_loops.Count - 1);
+                    HashSet<Symbol>? outerUntil = _untilBody;
+                    if (_continued.Contains(s))
+                    {
+                        // the lowering moves the body into 'do … end' (before the label 'continue' jumps to)
+                        _untilBody = new HashSet<Symbol>();
+                        for (int i = bodyFirst; i < _entries.Count; i++)
+                            if (!_entries[i].IsGlobal && _entries[i].Symbol != null) _untilBody.Add(_entries[i].Symbol!);
+                    }
                     Expr(s.Condition); // 'until' sees the body's locals
+                    _untilBody = outerUntil;
                     LeaveBlock();
                     LeaveBlock();
                     break;
+                }
                 case IfStat s:
                     foreach (IfClause c in s.Clauses)
                     {
                         Expr(c.Condition);
                         Block(c.Body, isLoop: false);
+                    }
+                    if (s.Else != null) Block(s.Else, isLoop: false);
+                    break;
+                case MatchStat s:
+                    Expr(s.Subject);
+                    foreach (MatchArm arm in s.Arms)
+                    {
+                        foreach (MatchCase c in arm.Cases)
+                        {
+                            if (c.Value != null) Expr(c.Value);
+                            if (c.Test != null) BindType(c.Test.Type);
+                        }
+                        Block(arm.Body, isLoop: false);
                     }
                     if (s.Else != null) Block(s.Else, isLoop: false);
                     break;
@@ -453,7 +511,9 @@ namespace Lluna.Binding
                     EnterBlock(isLoop: false);
                     Declare(s.Variable.Name, SymbolKind.ForVariable, VarAttrib.Const, false);
                     BindType(s.Variable.Type);
+                    _loops.Add(s);
                     Block(s.Body, isLoop: false);
+                    _loops.RemoveAt(_loops.Count - 1);
                     LeaveBlock();
                     LeaveBlock();
                     break;
@@ -467,7 +527,9 @@ namespace Lluna.Binding
                         Declare(s.Variables[i].Name, SymbolKind.ForVariable, i == 0 ? VarAttrib.Const : VarAttrib.Regular, false);
                         BindType(s.Variables[i].Type);
                     }
+                    _loops.Add(s);
                     Block(s.Body, isLoop: false);
+                    _loops.RemoveAt(_loops.Count - 1);
                     LeaveBlock();
                     LeaveBlock();
                     break;

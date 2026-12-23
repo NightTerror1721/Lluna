@@ -67,6 +67,27 @@ namespace Lluna.Syntax
         public IReadOnlyList<Expr> Values { get; }
     }
 
+    /// <summary>
+    /// Lluna compound assignment <c>x += e</c> (also <c>-= *= /= //= %= ^= ..=</c>): <see cref="Operation"/> is
+    /// <c>x + e</c> with the target as its left operand (the same node), so checking reads it like Lua would.
+    /// </summary>
+    public sealed class CompoundAssignStat : Stat
+    {
+        public CompoundAssignStat(TextSpan span, BinaryExpr operation, TextSpan operatorSpan) : base(span)
+        {
+            Operation = operation;
+            OperatorSpan = operatorSpan;
+        }
+
+        public BinaryExpr Operation { get; }
+
+        /// <summary>The span of the <c>+=</c> token.</summary>
+        public TextSpan OperatorSpan { get; }
+
+        public Expr Target => Operation.Left;
+        public Expr Value => Operation.Right;
+    }
+
     public sealed class CallStat : Stat
     {
         public CallStat(TextSpan span, Expr call) : base(span) => Call = call;
@@ -82,6 +103,12 @@ namespace Lluna.Syntax
     public sealed class BreakStat : Stat
     {
         public BreakStat(TextSpan span) : base(span) { }
+    }
+
+    /// <summary>Lluna <c>continue</c>: the next iteration of the innermost loop (a contextual word at statement start).</summary>
+    public sealed class ContinueStat : Stat
+    {
+        public ContinueStat(TextSpan span) : base(span) { }
     }
 
     public sealed class GotoStat : Stat
@@ -142,6 +169,57 @@ namespace Lluna.Syntax
         }
 
         public IReadOnlyList<IfClause> Clauses { get; }
+        public Block? Else { get; }
+    }
+
+    /// <summary>One case of a <c>when</c>: a value compared with <c>==</c>, or <c>is T</c>.</summary>
+    public sealed class MatchCase : Node
+    {
+        public MatchCase(TextSpan span, Expr? value, IsExpr? test) : base(span)
+        {
+            Value = value;
+            Test = test;
+        }
+
+        public Expr? Value { get; }
+
+        /// <summary><c>is T</c>: an <see cref="IsExpr"/> whose operand is the match's subject (the same node).</summary>
+        public IsExpr? Test { get; }
+
+        /// <summary>For a value: <c>subject == value</c> (built by the checker for narrowing).</summary>
+        internal BinaryExpr? Equality { get; set; }
+    }
+
+    /// <summary><c>when A, B then body</c>.</summary>
+    public sealed class MatchArm : Node
+    {
+        public MatchArm(TextSpan span, IReadOnlyList<MatchCase> cases, TextSpan head, Block body) : base(span)
+        {
+            Cases = cases;
+            Head = head;
+            Body = body;
+        }
+
+        public IReadOnlyList<MatchCase> Cases { get; }
+
+        /// <summary>From <c>when</c> to the end of <c>then</c>.</summary>
+        public TextSpan Head { get; }
+
+        public Block Body { get; }
+    }
+
+    /// <summary>Lluna <c>match e when … then … else … end</c> (plan §12.6 D1).</summary>
+    public sealed class MatchStat : Stat
+    {
+        public MatchStat(TextSpan span, Expr subject, IReadOnlyList<MatchArm> arms, Block? elseBody) : base(span)
+        {
+            Subject = subject;
+            Arms = arms;
+            Else = elseBody;
+        }
+
+        public Expr Subject { get; }
+        public IReadOnlyList<MatchArm> Arms { get; }
         public Block? Else { get; }
     }
 
@@ -549,13 +627,17 @@ namespace Lluna.Syntax
 
     public sealed class Param : Node
     {
-        public Param(TextSpan span, NameNode? name, bool isVararg, bool optional, TypeNode? type) : base(span)
+        public Param(TextSpan span, NameNode? name, bool isVararg, bool optional, TypeNode? type, Expr? defaultValue = null) : base(span)
         {
             Name = name;
             IsVararg = isVararg;
             Optional = optional;
             Type = type;
+            Default = defaultValue;
         }
+
+        /// <summary>Lluna <c>n: integer = 1</c>: callers may omit the argument; inside, a nil argument becomes this value.</summary>
+        public Expr? Default { get; }
 
         /// <summary>Null for an anonymous <c>...</c>.</summary>
         public NameNode? Name { get; }

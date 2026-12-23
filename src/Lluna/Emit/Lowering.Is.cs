@@ -16,15 +16,38 @@ namespace Lluna.Emit
         private bool _needsIsHelper;
         private IReadOnlyDictionary<IsExpr, IsTest[]>? _isTests;
 
-        private void IsTest(IsExpr i)
+        /// <summary>The tests of <paramref name="i"/> (from the checker, or syntactic without one); null after reporting.</summary>
+        private IsTest[]? TestsOf(IsExpr i)
         {
             IsTest[]? tests = null;
             if (_isTests != null) _isTests.TryGetValue(i, out tests);
             else tests = SyntacticTests(i);
-            if (tests == null || tests.Length == 0)
+            if (tests != null && tests.Length > 0) return tests;
+            if (_isTests == null)
+                _diagnostics.Error(4017, i.Type.Span, "'is' needs the type checker for this type (the file is not checked).");
+            return null;
+        }
+
+        /// <summary>The Lua condition of <paramref name="tests"/> on a simple operand (written once per test); "true" for none.</summary>
+        private string IsCondition(IReadOnlyList<IsTest> tests, string operand, bool inHelper = false)
+        {
+            if (tests.Count == 0) return "true";
+            var sb = new StringBuilder();
+            if (tests.Count > 1) sb.Append('(');
+            for (int k = 0; k < tests.Count; k++)
             {
-                if (_isTests == null)
-                    _diagnostics.Error(4017, i.Type.Span, "'is' needs the type checker for this type (the file is not checked).");
+                (string prefix, string suffix) = Wrap(tests[k], inHelper);
+                sb.Append(k > 0 ? " or " : "").Append(prefix).Append(operand).Append(suffix);
+            }
+            if (tests.Count > 1) sb.Append(')');
+            return sb.ToString();
+        }
+
+        private void IsTest(IsExpr i)
+        {
+            IsTest[]? tests = TestsOf(i);
+            if (tests == null)
+            {
                 Expr(i.Operand);
                 return;
             }
@@ -37,23 +60,31 @@ namespace Lluna.Emit
                 return;
             }
             // a union: the operand is a name or a field (checked), so it can be written once per test
-            string operand = LoweredText(i.Operand).Trim();
-            var sb = new StringBuilder("(");
-            for (int k = 0; k < tests.Length; k++)
-            {
-                (string prefix, string suffix) = Wrap(tests[k]);
-                sb.Append(k > 0 ? " or " : "").Append(prefix).Append(operand).Append(suffix);
-            }
-            Replace(i.Span, sb.Append(')').ToString());
+            Replace(i.Span, IsCondition(tests, LoweredText(i.Operand).Trim()));
         }
 
-        private (string Prefix, string Suffix) Wrap(IsTest t)
+        /// <summary>
+        /// The text around an operand that tests it. Inside a helper (<paramref name="inHelper"/>) classes are the helper's
+        /// parameters; at a use site a structured test passes the classes its helpers need (filled in at the end).
+        /// </summary>
+        private (string Prefix, string Suffix) Wrap(IsTest t, bool inHelper = false)
         {
             switch (t.Kind)
             {
                 case IsTestKind.Class:
                     _needsIsHelper = true;
-                    return ("__lluna_is(", ", " + t.Text + ")");
+                    return ("__lluna_is(", ", " + (inHelper ? ClassParam(t.Text) : t.Text) + ")");
+                case IsTestKind.Shape:
+                case IsTestKind.Array:
+                case IsTestKind.Map:
+                case IsTestKind.Tuple:
+                    return (Helper(t) + "(", (inHelper ? ClassParams() : ClassArguments) + ")");
+                case IsTestKind.Host:
+                {
+                    string fn = G(t.Text);
+                    if (t.Parts!.Count == 1) return ("(" + fn + "(", ") == " + EnumLayout.Quote(t.Parts[0].Name!) + ")");
+                    return ("(" + TagSet(t) + "[" + fn + "(", ")] == true)");
+                }
                 case IsTestKind.LuaType:
                     return ("(" + G("type") + "(", ") == \"" + t.Text + "\")");
                 case IsTestKind.MathType:
@@ -62,6 +93,155 @@ namespace Lluna.Emit
                     return ("(", " == " + t.Text + ")");
             }
         }
+
+        // ------------------------------------------------------------------ structured tests (plan §12.4)
+
+        /// <summary>Stands for <c>, C1, C2</c> (the classes the helpers test) in use-site text until the file is lowered.</summary>
+        private const string ClassArguments = "\u0001";
+
+        /// <summary>Helpers by test key: their names and full tests, in the order they were first used.</summary>
+        private readonly Dictionary<string, (string Name, IsTest Test)> _helpers = new Dictionary<string, (string, IsTest)>();
+        private readonly List<string> _helperClasses = new List<string>();
+        private readonly Dictionary<string, string> _tagSets = new Dictionary<string, string>(System.StringComparer.Ordinal);
+
+        private string Helper(IsTest t)
+        {
+            if (_helpers.TryGetValue(t.Text, out var h)) return h.Name;
+            string name = "__lluna_is" + (_helpers.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _helpers[t.Text] = (name, t); // a recursive reference (no parts) only appears inside its own full test, met first
+            if (t.Parts != null)
+                foreach (IsTestPart p in t.Parts)
+                    foreach (IsTest a in p.Tests)
+                    {
+                        if (a.Kind == IsTestKind.Class && !_helperClasses.Contains(a.Text)) _helperClasses.Add(a.Text);
+                        else if (a.IsStructured) Helper(a);
+                    }
+            return name;
+        }
+
+        private string ClassParam(string cls) => "__lluna_c" + (_helperClasses.IndexOf(cls) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        private string ClassParams()
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < _helperClasses.Count; i++) sb.Append(", ").Append(ClassParam(_helperClasses[i]));
+            return sb.ToString();
+        }
+
+        private string TagSet(IsTest t)
+        {
+            var sb = new StringBuilder("{ ");
+            for (int i = 0; i < t.Parts!.Count; i++) sb.Append(i > 0 ? ", " : "").Append(t.Parts[i].Name).Append(" = true");
+            string set = sb.Append(" }").ToString();
+            if (!_tagSets.TryGetValue(set, out string? name))
+                _tagSets[set] = name = "__lluna_tags" + (_tagSets.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return name;
+        }
+
+        /// <summary>Use sites get the classes now that every helper of the file is known.</summary>
+        private void FillClassArguments()
+        {
+            var sb = new StringBuilder();
+            foreach (string c in _helperClasses) sb.Append(", ").Append(c);
+            string args = sb.ToString();
+            for (int i = 0; i < _edits.Count; i++)
+            {
+                Edit e = _edits[i];
+                if (e.Text.IndexOf(ClassArguments, System.StringComparison.Ordinal) >= 0)
+                    _edits[i] = new Edit(e.Start, e.End, e.Text.Replace(ClassArguments, args), e.Order);
+            }
+        }
+
+        /// <summary>The helpers' definitions (after forward declarations, so they may call each other).</summary>
+        private string HelperDefinitions()
+        {
+            if (_helpers.Count == 0) return "";
+            var bodies = new List<string>();
+            var all = new List<(string Name, IsTest Test)>(_helpers.Values);
+            for (int i = 0; i < all.Count; i++) bodies.Add(all[i].Name + " = " + HelperBody(all[i].Test));
+            var sb = new StringBuilder("local ");
+            for (int i = 0; i < all.Count; i++) sb.Append(i > 0 ? ", " : "").Append(all[i].Name);
+            sb.Append(' ');
+            foreach (string b in bodies) sb.Append(b).Append(' ');
+            return sb.ToString();
+        }
+
+        private string HelperBody(IsTest t)
+        {
+            string type = G("type");
+            var sb = new StringBuilder("function(v").Append(ClassParams()).Append(") ");
+            IReadOnlyList<IsTestPart> parts = t.Parts!;
+            switch (t.Kind)
+            {
+                case IsTestKind.Shape:
+                    sb.Append("return ").Append(type).Append("(v) == \"table\"");
+                    foreach (IsTestPart p in parts)
+                    {
+                        string field = Field("v", p.Name!);
+                        string test = IsCondition(p.Tests, field, inHelper: true);
+                        sb.Append(" and ").Append(p.Optional ? "(" + field + " == nil or " + test + ")" : test);
+                    }
+                    sb.Append(" end");
+                    break;
+                case IsTestKind.Array:
+                    if (parts[0].Tests.Length == 0)
+                    {
+                        sb.Append("return ").Append(type).Append("(v) == \"table\" end");
+                        break;
+                    }
+                    sb.Append("if ").Append(type).Append("(v) ~= \"table\" then return false end for i = 1, #v do if not ")
+                      .Append(IsCondition(parts[0].Tests, "v[i]", inHelper: true)).Append(" then return false end end return true end");
+                    break;
+                case IsTestKind.Map:
+                {
+                    if (parts[0].Tests.Length == 0 && parts[1].Tests.Length == 0)
+                    {
+                        sb.Append("return ").Append(type).Append("(v) == \"table\" end");
+                        break;
+                    }
+                    sb.Append("if ").Append(type).Append("(v) ~= \"table\" then return false end for k, e in ").Append(G("next"))
+                      .Append(", v do if not ").Append(IsCondition(parts[0].Tests, "k", inHelper: true)).Append(" or not ")
+                      .Append(IsCondition(parts[1].Tests, "e", inHelper: true)).Append(" then return false end end return true end");
+                    break;
+                }
+                default:
+                {
+                    int min = 0;
+                    for (int i = 0; i < parts.Count; i++)
+                        if (!parts[i].Optional) min = i + 1;
+                    sb.Append("if ").Append(type).Append("(v) ~= \"table\" then return false end local n = #v if n < ")
+                      .Append(min).Append(" or n > ").Append(parts.Count).Append(" then return false end return ");
+                    bool first = true;
+                    for (int i = 0; i < parts.Count; i++)
+                    {
+                        if (parts[i].Tests.Length == 0) continue;
+                        string slot = "v[" + (i + 1) + "]";
+                        string test = IsCondition(parts[i].Tests, slot, inHelper: true);
+                        sb.Append(first ? "" : " and ").Append(parts[i].Optional ? "(" + slot + " == nil or " + test + ")" : test);
+                        first = false;
+                    }
+                    sb.Append(first ? "true end" : " end");
+                    break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        /// <summary><c>v.name</c>, or <c>v["name"]</c> when the name is not a Lua identifier.</summary>
+        private static string Field(string v, string name)
+        {
+            bool ident = name.Length > 0 && !(name[0] >= '0' && name[0] <= '9');
+            foreach (char c in name)
+                if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) ident = false;
+            if (ident && LuaKeywords.Contains(name)) ident = false;
+            return ident ? v + "." + name : v + "[" + EnumLayout.Quote(name) + "]";
+        }
+
+        private static readonly HashSet<string> LuaKeywords = new HashSet<string>(System.StringComparer.Ordinal)
+        {
+            "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in", "local", "nil", "not",
+            "or", "repeat", "return", "then", "true", "until", "while",
+        };
 
         /// <summary>Without types (<c>--!nocheck</c>): classes of this file, primitive names and literals.</summary>
         private IsTest[]? SyntacticTests(IsExpr i)
@@ -118,13 +298,17 @@ namespace Lluna.Emit
         /// </summary>
         private void InsertPrelude()
         {
+            string casts = CastDefinitions(); // first: they may need helpers, the class helper and standard aliases
+            FillClassArguments();
+            string structured = HelperDefinitions();
             string helper = !_needsIsHelper ? "" :
                 "local function __lluna_is(v, c) local m, i = " + G("getmetatable") + "(v), 0 while m and i < 64 do if m == c then return true end " +
                 "local p = " + G("getmetatable") + "(m) m = p and " + G("rawget") + "(p, \"__index\") i = i + 1 end return false end ";
-            helper += CheckedHelpers();
+            helper += structured + casts + CheckedHelpers();
             if (_runtime.Count == 0 && helper.Length == 0) return;
             var sb = new StringBuilder();
             foreach (var pair in _runtime) sb.Append("local ").Append(pair.Key).Append(" = ").Append(pair.Value).Append(' ');
+            foreach (var pair in _tagSets) sb.Append("local ").Append(pair.Value).Append(" = ").Append(pair.Key).Append(' ');
             sb.Append(helper);
             System.ReadOnlySpan<byte> src = _src.Bytes;
             int at = src.Length >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF ? 3 : 0;

@@ -121,6 +121,15 @@ namespace Lluna.Diagnostics
             HasErrors = false;
         }
 
+        /// <summary>Drops the diagnostics after the first <paramref name="count"/> (a speculative parse that is undone).</summary>
+        internal void Truncate(int count)
+        {
+            _items.RemoveRange(count, _items.Count - count);
+            HasErrors = false;
+            foreach (Diagnostic d in _items)
+                if (d.Severity == Severity.Error) { HasErrors = true; break; }
+        }
+
         public Diagnostic this[int index] => _items[index];
 
         public IEnumerator<Diagnostic> GetEnumerator() => _items.GetEnumerator();

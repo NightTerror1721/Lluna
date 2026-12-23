@@ -19,21 +19,64 @@ namespace Lluna.Checking
         MathType,
         /// <summary><c>x == literal</c>.</summary>
         Equals,
+        /// <summary>A table whose fields pass their tests (optional ones when present).</summary>
+        Shape,
+        /// <summary>A table whose elements <c>1..#x</c> pass the element's tests.</summary>
+        Array,
+        /// <summary>A table whose keys and values pass their tests.</summary>
+        Map,
+        /// <summary>A table of the tuple's length whose slots pass their tests.</summary>
+        Tuple,
+        /// <summary>A host object: the <c>@typetest</c> function's tag is one of the parts' names.</summary>
+        Host,
     }
 
     /// <summary>One run-time check of an <c>is</c> test (a union tests several, joined with <c>or</c>).</summary>
     public readonly struct IsTest
     {
-        public IsTest(IsTestKind kind, string text)
+        public IsTest(IsTestKind kind, string text, IsTestPart[]? parts = null)
         {
             Kind = kind;
             Text = text;
+            Parts = parts;
         }
 
         public IsTestKind Kind { get; }
 
-        /// <summary>The class name, the Lua type name or the literal's Lua text.</summary>
+        /// <summary>
+        /// The class name, the Lua type name or the literal's Lua text; for a structured test (shape, array, map,
+        /// tuple) the key of its helper function, one per type and form; for a host test the <c>@typetest</c> function.
+        /// </summary>
         public string Text { get; }
+
+        /// <summary>
+        /// Shape: its fields; array: the element; map: the key and the value; tuple: the slots; host: the accepted tags
+        /// (names). Null in a structured test met again inside itself (a recursive type): the helper of its key.
+        /// </summary>
+        public IReadOnlyList<IsTestPart>? Parts { get; }
+
+        /// <summary>Shape, array, map and tuple tests are helper functions (they read fields or loop).</summary>
+        public bool IsStructured => Kind == IsTestKind.Shape || Kind == IsTestKind.Array || Kind == IsTestKind.Map || Kind == IsTestKind.Tuple;
+    }
+
+    /// <summary>A field, element, key, value or slot of a structured test, or a tag of a host test.</summary>
+    public readonly struct IsTestPart
+    {
+        public IsTestPart(string? name, bool optional, IsTest[] tests)
+        {
+            Name = name;
+            Optional = optional;
+            Tests = tests;
+        }
+
+        /// <summary>The field's name (or the tag); null for elements, keys, values and slots.</summary>
+        public string? Name { get; }
+
+        /// <summary>An optional field (tested when present), or a tuple slot that may be missing (it accepts nil).</summary>
+        public bool Optional { get; }
+
+        /// <summary>Alternatives, joined with <c>or</c>; empty: any value passes.</summary>
+        public IsTest[] Tests { get; }
     }
 
     /// <summary><c>x is T</c> (plan §4.8, §4.11): what it tests at run time, and how it narrows <c>x</c>.</summary>
@@ -42,28 +85,52 @@ namespace Lluna.Checking
         private readonly Dictionary<IsExpr, IsTest[]> _isTests = new Dictionary<IsExpr, IsTest[]>();
         private readonly Dictionary<IsExpr, TypeId> _isTargets = new Dictionary<IsExpr, TypeId>();
 
-        private TypeId Is(IsExpr i)
+        private TypeId Is(IsExpr i) => IsTests(i, Expr(i.Operand), IsSimple(i.Operand));
+
+        /// <summary>The run-time tests of <paramref name="i"/> for an operand of type <paramref name="operand"/> (a match case: its subject).</summary>
+        private TypeId IsTests(IsExpr i, TypeId operand, bool simpleOperand)
         {
-            TypeId operand = Expr(i.Operand);
             TypeId target = IsTarget(i);
             if (_isTests.ContainsKey(i)) return _t.Boolean;
             var tests = new List<IsTest>();
             bool ok = true;
             foreach (TypeId m in _t.MembersOf(target))
-                if (!TestFor(m, tests, i.Type.Span)) ok = false;
+            {
+                if (Tag(m, operand) is IsTest tag) tests.Add(tag);
+                else if (!TestFor(m, tests, i.Type.Span)) ok = false;
+            }
             if (!ok) return _t.Boolean;
             if (Indistinct(operand, target, tests) is TypeId alike)
             {
                 Error(4017, i.Type.Span, "'is' cannot tell '" + Show(alike) + "' from '" + Show(target) + "' at run time: both pass the same test.");
                 return _t.Boolean;
             }
-            if (tests.Count > 1 && !IsSimple(i.Operand))
+            if (tests.Count > 1 && !simpleOperand)
             {
                 Error(4018, i.Operand.Span, "'is' with a union type tests its operand several times: use a local variable or a field.");
                 return _t.Boolean;
             }
             _isTests[i] = tests.ToArray();
             return _t.Boolean;
+        }
+
+        private readonly Dictionary<CastExpr, CastTest> _castTests = new Dictionary<CastExpr, CastTest>();
+
+        /// <summary>A narrowing <c>x as T</c>: what checked mode tests (nothing when T cannot be tested; no diagnostics).</summary>
+        private void CastTests(CastExpr c, TypeId from, TypeId to)
+        {
+            if (_castTests.ContainsKey(c)) return;
+            var tests = new List<IsTest>();
+            bool ok = true;
+            DiagnosticBagSwap(() =>
+            {
+                foreach (TypeId m in _t.MembersOf(to))
+                {
+                    if (Tag(m, from) is IsTest tag) tests.Add(tag);
+                    else if (!TestFor(m, tests, c.Type.Span)) { ok = false; break; }
+                }
+            });
+            if (ok && tests.Count > 0) _castTests[c] = new CastTest(tests.ToArray(), Show(to));
         }
 
         private TypeId IsTarget(IsExpr i)
@@ -110,7 +177,9 @@ namespace Lluna.Checking
         /// <summary>Whether some value passes both tests: same Lua type, and no two different math types or literals.</summary>
         private static bool Overlap(IsTest a, IsTest b)
         {
-            if (a.Kind == IsTestKind.Class || b.Kind == IsTestKind.Class) return false;
+            if (a.Kind == IsTestKind.Class || b.Kind == IsTestKind.Class || a.Kind == IsTestKind.Host || b.Kind == IsTestKind.Host ||
+                a.IsStructured || b.IsStructured)
+                return false;
             LuaClass(a, out string ta, out string? ma, out string? la);
             LuaClass(b, out string tb, out string? mb, out string? lb);
             if (ta != tb) return false;
@@ -174,7 +243,14 @@ namespace Lluna.Checking
                     }
                     if (!_classByNode.TryGetValue(r.Index, out ClassInfo? ci))
                     {
-                        Error(4017, span, "'is' cannot test host class '" + Show(r) + "' at run time (it is declared, not a Lluna class).");
+                        if (_env.TypeTest != null && _env.ClassTags.TryGetValue(r.Index, out string[]? tags))
+                        {
+                            var parts = new IsTestPart[tags.Length];
+                            for (int k = 0; k < tags.Length; k++) parts[k] = new IsTestPart(tags[k], false, System.Array.Empty<IsTest>());
+                            tests.Add(new IsTest(IsTestKind.Host, _env.TypeTest, parts));
+                            return true;
+                        }
+                        Error(4017, span, "'is' cannot test host class '" + Show(r) + "' at run time: the host declarations mark no function '@typetest'.");
                         return false;
                     }
                     if (!ReferenceEquals(ci.Source, _src))
@@ -189,10 +265,121 @@ namespace Lluna.Checking
                 }
                 case TypeKind.Distinct:
                     return TestFor(info.Element, tests, span); // nominal types are their base at run time
+                case TypeKind.Shape:
+                case TypeKind.Array:
+                case TypeKind.Map:
+                case TypeKind.Tuple:
+                    return Structured(r, info, tests, span);
                 default:
-                    Error(4017, span, "'is' cannot test '" + Show(r) + "' at run time: test a class, a primitive type or a literal.");
+                    Error(4017, span, "'is' cannot test '" + Show(r) + "' at run time: test a class, a primitive type, a literal, a table type or a union of them.");
                     return false;
             }
+        }
+
+        private readonly Dictionary<int, IsTest> _structured = new Dictionary<int, IsTest>();
+        private readonly HashSet<int> _building = new HashSet<int>();
+
+        /// <summary>
+        /// A shape (each required field; optional ones when present; methods as functions), an array (each element),
+        /// a map (each pair) or a tuple (its length, each slot): one helper per type. Index signatures of shapes are not tested.
+        /// </summary>
+        private bool Structured(TypeId r, TypeInfo info, List<IsTest> tests, TextSpan span)
+        {
+            IsTestKind kind = info.Kind == TypeKind.Shape ? IsTestKind.Shape : info.Kind == TypeKind.Array ? IsTestKind.Array
+                : info.Kind == TypeKind.Map ? IsTestKind.Map : IsTestKind.Tuple;
+            string key = "t" + r.Index.ToString(CultureInfo.InvariantCulture);
+            if (_structured.TryGetValue(r.Index, out IsTest done)) { tests.Add(done); return true; }
+            if (!_building.Add(r.Index)) { tests.Add(new IsTest(kind, key)); return true; } // recursive: its own helper
+            var parts = new List<IsTestPart>();
+            try
+            {
+                switch (kind)
+                {
+                    case IsTestKind.Shape:
+                        foreach (ShapeField f in info.Fields)
+                        {
+                            if (!PartTests(f.Type, span, out IsTest[] alternatives)) return false;
+                            if (alternatives.Length > 0) parts.Add(new IsTestPart(f.Name, f.Optional, alternatives));
+                        }
+                        break;
+                    case IsTestKind.Array:
+                    {
+                        if (!PartTests(info.Element, span, out IsTest[] element)) return false;
+                        parts.Add(new IsTestPart(null, false, element));
+                        break;
+                    }
+                    case IsTestKind.Map:
+                    {
+                        if (!PartTests(info.Key, span, out IsTest[] k) || !PartTests(info.Element, span, out IsTest[] v)) return false;
+                        parts.Add(new IsTestPart(null, false, k));
+                        parts.Add(new IsTestPart(null, false, v));
+                        break;
+                    }
+                    default:
+                        foreach (TypeId slot in info.Members)
+                        {
+                            if (!PartTests(slot, span, out IsTest[] alternatives)) return false;
+                            parts.Add(new IsTestPart(null, alternatives.Length == 0 || _t.ContainsNil(slot), alternatives));
+                        }
+                        break;
+                }
+            }
+            finally
+            {
+                _building.Remove(r.Index);
+            }
+            var test = new IsTest(kind, key, parts.ToArray());
+            _structured[r.Index] = test;
+            tests.Add(test);
+            return true;
+        }
+
+        /// <summary>The alternatives a part's value must pass (none: anything, for <c>any</c> and <c>unknown</c>); false after reporting.</summary>
+        private bool PartTests(TypeId t, TextSpan span, out IsTest[] alternatives)
+        {
+            alternatives = System.Array.Empty<IsTest>();
+            var list = new List<IsTest>();
+            foreach (TypeId m in _t.MembersOf(t))
+            {
+                TypeKind k = _t.KindOf(_t.Resolve(m));
+                if (k == TypeKind.Any || k == TypeKind.Unknown) return true;
+                if (!TestFor(m, list, span)) return false;
+            }
+            alternatives = list.ToArray();
+            return true;
+        }
+
+        /// <summary>
+        /// A tagged shape of a discriminated union (every table member of <paramref name="operand"/> has the same required
+        /// literal field): only that field is tested. Null otherwise.
+        /// </summary>
+        private IsTest? Tag(TypeId m, TypeId operand)
+        {
+            TypeInfo info = _t[_t.Resolve(m)];
+            if (info.Kind != TypeKind.Shape) return null;
+            IReadOnlyList<TypeId> others = _t.MembersOf(operand);
+            int shapes = 0;
+            foreach (TypeId o in others)
+                if (_t.KindOf(_t.Resolve(o)) == TypeKind.Shape) shapes++;
+            if (shapes < 2) return null;
+            foreach (ShapeField f in info.Fields)
+            {
+                if (f.Optional || !IsUnit(_t.Resolve(f.Type)) || _t.KindOf(_t.Resolve(f.Type)) == TypeKind.Nil) continue;
+                bool all = true;
+                foreach (TypeId o in others)
+                {
+                    TypeInfo oi = _t[_t.Resolve(o)];
+                    if (oi.Kind != TypeKind.Shape) continue;
+                    int at = Relations.FindField(oi.Fields, f.Name);
+                    if (at < 0 || oi.Fields[at].Optional || !IsUnit(_t.Resolve(oi.Fields[at].Type))) { all = false; break; }
+                }
+                if (!all) continue;
+                var literal = new List<IsTest>();
+                if (!TestFor(f.Type, literal, default)) return null;
+                return new IsTest(IsTestKind.Shape, "g" + _t.Resolve(m).Index.ToString(CultureInfo.InvariantCulture),
+                    new[] { new IsTestPart(f.Name, false, literal.ToArray()) });
+            }
+            return null;
         }
 
         /// <summary>Narrowing by <c>x is T</c>: the members of x that fit T (or T where it refines a member), or the others.</summary>
@@ -202,7 +389,14 @@ namespace Lluna.Checking
             if (s == null) return input.Clone();
             TypeId t = CurrentOf(s, input);
             if (t == _unassigned) return input.Clone();
-            TypeId target = IsTarget(i);
+            Flow f = input.Clone();
+            f.Set(s, ByIs(t, IsTarget(i), truth));
+            return f;
+        }
+
+        /// <summary>What a value of <paramref name="t"/> is when <c>is target</c> gave <paramref name="truth"/>.</summary>
+        private TypeId ByIs(TypeId t, TypeId target, bool truth)
+        {
             var kept = new List<TypeId>();
             foreach (TypeId m in _t.MembersOf(t))
             {
@@ -219,9 +413,7 @@ namespace Lluna.Checking
                     kept.Add(m);
                 }
             }
-            Flow f = input.Clone();
-            f.Set(s, kept.Count == 0 ? _t.Never : _t.Union(kept));
-            return f;
+            return kept.Count == 0 ? _t.Never : _t.Union(kept);
         }
     }
 }

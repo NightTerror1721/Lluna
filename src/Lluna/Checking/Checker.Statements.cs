@@ -2,6 +2,7 @@
 
 using System.Collections.Generic;
 using Lluna.Binding;
+using Lluna.Diagnostics;
 using Lluna.Syntax;
 using Lluna.Text;
 using Lluna.Types;
@@ -79,6 +80,9 @@ namespace Lluna.Checking
                 case AssignStat s:
                     Assign(s);
                     break;
+                case CompoundAssignStat s:
+                    CompoundAssign(s);
+                    break;
                 case CallStat s:
                 {
                     TypePack results = s.Call is CallExpr c ? Call(c, TypeId.None) : new TypePack(new[] { Expr(s.Call) }, TypeId.None);
@@ -93,6 +97,9 @@ namespace Lluna.Checking
                 case IfStat s:
                     If(s);
                     break;
+                case MatchStat s:
+                    Match(s);
+                    break;
                 case WhileStat s:
                 {
                     var assigned = new HashSet<Symbol>();
@@ -101,7 +108,7 @@ namespace Lluna.Checking
                     Flow entry = LoopEntry(_flow, assigned);
                     _flow = entry;
                     Expr(s.Condition);
-                    List<Flow>? outer = EnterLoop();
+                    var outer = EnterLoop();
                     _flow = Narrow(s.Condition, true, entry);
                     Block(s.Body);
                     _flow = ExitLoop(Narrow(s.Condition, false, entry), outer);
@@ -113,8 +120,9 @@ namespace Lluna.Checking
                     CollectAssigned(s.Body, assigned);
                     Flow entry = LoopEntry(_flow, assigned);
                     _flow = entry.Clone();
-                    List<Flow>? outer = EnterLoop();
+                    var outer = EnterLoop();
                     Block(s.Body);
+                    foreach (Flow c in _continues!) _flow = Merge(_flow, c); // 'continue' jumps to the condition
                     Expr(s.Condition);
                     // the body ran from the widened entry, so its narrowings (and the condition's) hold at the exit
                     _flow = ExitLoop(Narrow(s.Condition, true, _flow), outer);
@@ -149,6 +157,10 @@ namespace Lluna.Checking
                     break;
                 case BreakStat _:
                     if (!_flow.Unreachable) _breaks?.Add(_flow.Clone());
+                    _flow.Unreachable = true;
+                    break;
+                case ContinueStat _:
+                    if (!_flow.Unreachable) _continues?.Add(_flow.Clone());
                     _flow.Unreachable = true;
                     break;
                 case GotoStat _:
@@ -402,33 +414,55 @@ namespace Lluna.Checking
             for (int i = 0; i < slots.Length; i++) slots[i] = Slot(s.Targets[i]);
             TypePack values = List(s.Values, slots, TypeId.None);
             for (int i = 0; i < slots.Length; i++)
+                AssignTo(s.Targets[i], slots[i], At(values, i), i < s.Values.Count ? s.Values[i].Span : s.Targets[i].Span);
+        }
+
+        /// <summary>
+        /// <c>x += e</c>: <c>x = x + e</c>, the target checked as a place and as a value (where both report, the
+        /// place's diagnostic stays); the operator sees the value's type (narrowings included).
+        /// </summary>
+        private void CompoundAssign(CompoundAssignStat s)
+        {
+            int mark = _diagnostics.Count;
+            TypeId slot = Slot(s.Target);
+            var reported = new HashSet<TextSpan>();
+            for (int i = mark; i < _diagnostics.Count; i++) reported.Add(_diagnostics[i].Span);
+            DiagnosticBag saved = _diagnostics;
+            var read = new DiagnosticBag();
+            _diagnostics = read;
+            TypeId current;
+            try { current = Expr(s.Target); }
+            finally { _diagnostics = saved; }
+            foreach (Diagnostic d in read.Items)
+                if (!reported.Contains(d.Span)) _diagnostics.Add(d);
+            TypeId value = Operator(s.Operation, current, Expr(s.Value));
+            AssignTo(s.Target, slot, value, s.Operation.Span);
+        }
+
+        private void AssignTo(Expr target, TypeId slot, TypeId value, TextSpan span)
+        {
+            CheckAssignable(value, slot, span);
+            if (target is NameExpr n && _bind.References.TryGetValue(n.Name, out Reference r))
             {
-                TypeId value = At(values, i);
-                TextSpan span = i < s.Values.Count ? s.Values[i].Span : s.Targets[i].Span;
-                CheckAssignable(value, slots[i], span);
-                Expr target = s.Targets[i];
-                if (target is NameExpr n && _bind.References.TryGetValue(n.Name, out Reference r))
+                TypeId narrowed = NarrowByAssignment(DeclaredType(r.Symbol), value);
+                if (narrowed != DeclaredType(r.Symbol)) _flow.Set(r.Symbol, narrowed);
+                else _flow.Reset(r.Symbol);
+                ResetPaths(r.Symbol);
+            }
+            else if (target is FieldExpr f)
+            {
+                RefineField(f.Target, Text(f.Name), value);
+                if (Target(f) is Symbol path)
                 {
-                    TypeId narrowed = NarrowByAssignment(DeclaredType(r.Symbol), value);
-                    if (narrowed != DeclaredType(r.Symbol)) _flow.Set(r.Symbol, narrowed);
-                    else _flow.Reset(r.Symbol);
-                    ResetPaths(r.Symbol);
+                    ResetPaths(path);
+                    TypeId narrowed = NarrowByAssignment(DeclaredType(path), value);
+                    if (narrowed != DeclaredType(path)) _flow.Set(path, narrowed);
+                    else _flow.Reset(path);
                 }
-                else if (target is FieldExpr f)
-                {
-                    RefineField(f.Target, Text(f.Name), value);
-                    if (Target(f) is Symbol path)
-                    {
-                        ResetPaths(path);
-                        TypeId narrowed = NarrowByAssignment(DeclaredType(path), value);
-                        if (narrowed != DeclaredType(path)) _flow.Set(path, narrowed);
-                        else _flow.Reset(path);
-                    }
-                }
-                else if (target is IndexExpr ix && Target(ix.Target) is Symbol owner)
-                {
-                    ResetPaths(owner); // u["target"] = nil (or any key): forget what was narrowed under u
-                }
+            }
+            else if (target is IndexExpr ix && Target(ix.Target) is Symbol owner)
+            {
+                ResetPaths(owner); // u["target"] = nil (or any key): forget what was narrowed under u
             }
         }
 
@@ -445,6 +479,60 @@ namespace Lluna.Checking
                 _flow = otherwise;
             }
             if (s.Else != null) Block(s.Else);
+            _flow = Merge(end, _flow);
+        }
+
+        /// <summary>
+        /// <c>match</c> (plan §12.6 D1): the subject is read once; each arm narrows it like <c>if s == A or s == B</c>
+        /// (or <c>s is C</c>) would, the next arms see what is left. Without <c>else</c>, a subject of an enum or union
+        /// type must be covered (LN4107), and then nothing falls through.
+        /// </summary>
+        private void Match(MatchStat s)
+        {
+            TypeId subject = Expr(s.Subject);
+            TypeId remaining = subject;
+            Flow rest = _flow;
+            Flow end = new Flow { Unreachable = true };
+            foreach (MatchArm arm in s.Arms)
+            {
+                Flow taken = new Flow { Unreachable = true };
+                foreach (MatchCase c in arm.Cases)
+                {
+                    Expr cond;
+                    if (c.Test != null)
+                    {
+                        IsTests(c.Test, subject, simpleOperand: true); // the lowering keeps the subject in a local
+                        remaining = ByIs(remaining, IsTarget(c.Test), false);
+                        cond = c.Test;
+                    }
+                    else
+                    {
+                        Expr(c.Value!);
+                        TypeId literal = LiteralOf(c.Value!);
+                        if (!literal.IsNone) remaining = ByLiteral(remaining, literal, false);
+                        cond = c.Equality ??= new BinaryExpr(c.Span, TokenKind.EqualEqual, s.Subject, c.Value!);
+                    }
+                    taken = Merge(taken, Narrow(cond, true, rest));
+                    rest = Narrow(cond, false, rest);
+                }
+                _flow = taken;
+                Block(arm.Body);
+                end = Merge(end, _flow);
+            }
+            _flow = rest;
+            if (s.Else != null)
+            {
+                Block(s.Else);
+            }
+            else if (_t.KindOf(_t.Resolve(remaining)) == TypeKind.Never)
+            {
+                _exhaustive.Add(s);
+                _flow.Unreachable = true;
+            }
+            else if (_strict && _t.MembersOf(subject).Count > 1 && !_t.IsAnyLike(subject))
+            {
+                Error(4107, s.Subject.Span, "'match' does not cover " + Show(remaining) + ": add 'when' cases for it or an 'else'.");
+            }
             _flow = Merge(end, _flow);
         }
 
@@ -511,7 +599,7 @@ namespace Lluna.Checking
             CollectAssigned(body, assigned);
             Flow entry = LoopEntry(_flow, assigned);
             _flow = entry.Clone();
-            List<Flow>? outer = EnterLoop();
+            var outer = EnterLoop();
             Block(body);
             _flow = ExitLoop(entry, outer);
         }
@@ -525,18 +613,19 @@ namespace Lluna.Checking
             return i >= 0 && _t.IsAnyLike(info.Fields[i].Type);
         }
 
-        private List<Flow>? EnterLoop()
+        private (List<Flow>? Breaks, List<Flow>? Continues) EnterLoop()
         {
-            List<Flow>? outer = _breaks;
+            var outer = (_breaks, _continues);
             _breaks = new List<Flow>();
+            _continues = new List<Flow>();
             return outer;
         }
 
         /// <summary>The state after a loop: its normal exit joined with every <c>break</c>.</summary>
-        private Flow ExitLoop(Flow exit, List<Flow>? outer)
+        private Flow ExitLoop(Flow exit, (List<Flow>? Breaks, List<Flow>? Continues) outer)
         {
             foreach (Flow b in _breaks!) exit = Merge(exit, b);
-            _breaks = outer;
+            (_breaks, _continues) = outer;
             return exit;
         }
 
@@ -850,7 +939,9 @@ namespace Lluna.Checking
                 }
                 else if (!same)
                 {
-                    kept.Add(m);
+                    TypeInfo li = _t.Info(literal);
+                    // b ~= true on a boolean: false
+                    kept.Add(li.Kind == TypeKind.BoolLiteral && _t.KindOf(_t.Resolve(m)) == TypeKind.Boolean ? _t.BoolLiteral(!li.Bool) : m);
                 }
             }
             return _t.Union(kept);
