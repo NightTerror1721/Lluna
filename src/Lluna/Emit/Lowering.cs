@@ -54,9 +54,10 @@ namespace Lluna.Emit
 
         /// <summary>The edits for <paramref name="tree"/>, in no particular order and never overlapping.</summary>
         public static List<Edit> Lower(SyntaxTree tree, BindResult bind, DiagnosticBag diagnostics,
-            IReadOnlyDictionary<IsExpr, IsTest[]>? isTests = null)
+            IReadOnlyDictionary<IsExpr, IsTest[]>? isTests = null, IReadOnlyDictionary<string, EnumLayout>? hostEnums = null,
+            IReadOnlyDictionary<ClassDecl, string>? baseExpressions = null)
         {
-            var l = new Lowering(tree, bind, diagnostics) { _isTests = isTests };
+            var l = new Lowering(tree, bind, diagnostics) { _isTests = isTests, _hostEnums = hostEnums, _baseExpressions = baseExpressions };
             l.Run();
             return l._edits;
         }
@@ -185,7 +186,11 @@ namespace Lluna.Emit
                 case null:
                     return;
                 case NameExpr n:
-                    if (EnumOf(n) is Symbol en) _enumValues.Add(en); // the enum itself as a value: its table is needed
+                    if (EnumOf(n) is Symbol en)
+                    {
+                        _enumValues.Add(en); // the enum itself as a value: its table is needed
+                        if (en.Kind == SymbolKind.FreeGlobal) Replace(n.Span, "(" + EnumTable(_enums[en]) + ")"); // a host enum has no table: build one
+                    }
                     else if (_class?.BaseName != null && IsSuper(n)) Replace(n.Span, _class.BaseName);
                     return;
                 case FieldExpr f:
@@ -280,8 +285,17 @@ namespace Lluna.Emit
 
         // ------------------------------------------------------------------ enums
 
-        private Symbol? EnumOf(NameExpr n) =>
-            _bind.References.TryGetValue(n.Name, out Reference r) && _enums.ContainsKey(r.Symbol) ? r.Symbol : null;
+        private IReadOnlyDictionary<string, EnumLayout>? _hostEnums;
+
+        /// <summary>The enum a name refers to: one of the file, or a host enum (<c>declare enum</c>, a global).</summary>
+        private Symbol? EnumOf(NameExpr n)
+        {
+            if (!_bind.References.TryGetValue(n.Name, out Reference r)) return null;
+            if (_enums.ContainsKey(r.Symbol)) return r.Symbol;
+            if (r.Symbol.Kind != SymbolKind.FreeGlobal || _hostEnums == null || !_hostEnums.TryGetValue(r.Symbol.Name, out EnumLayout? layout)) return null;
+            _enums[r.Symbol] = layout;
+            return r.Symbol;
+        }
 
         /// <summary><c>Stance.Guard</c> → <c>2</c>.</summary>
         private bool EnumConstant(FieldExpr f)
@@ -292,6 +306,7 @@ namespace Lluna.Emit
             if (i < 0)
             {
                 _enumValues.Add(s); // 'E.values' as a value, or a missing member: the lookup needs the table
+                if (s.Kind == SymbolKind.FreeGlobal) Replace(n.Span, "(" + EnumTable(layout) + ")");
                 return true;
             }
             string lua = layout.Members[i].Lua;
@@ -350,21 +365,25 @@ namespace Lluna.Emit
         /// <summary>The declaration: nothing, or (used as a value) its table with <c>values</c>/<c>name</c> behind <c>__index</c>.</summary>
         private void EnumDeclaration(EnumDecl e)
         {
-            if (e.Export == ExportMode.Export)
-                _diagnostics.Error(9004, e.Name.Span, "'export enum' is not supported yet by this compiler version (modules arrive in L5).");
             if (!_bind.Declarations.TryGetValue(e.Name, out Symbol? s) || !_enumValues.Contains(s))
             {
                 Replace(e.Span, "");
                 return;
             }
             EnumLayout layout = _enums[s];
-            var sb = new StringBuilder("local ").Append(layout.Name).Append(" = ").Append(G("setmetatable")).Append("({ ");
+            Replace(e.Span, "local " + layout.Name + " = " + EnumTable(layout) + ";");
+        }
+
+        /// <summary>The enum's table: its members, with <c>values</c>/<c>name</c> behind <c>__index</c>.</summary>
+        private string EnumTable(EnumLayout layout)
+        {
+            var sb = new StringBuilder(G("setmetatable")).Append("({ ");
             for (int i = 0; i < layout.Members.Count; i++)
                 sb.Append(i > 0 ? ", " : "").Append(layout.Members[i].Name).Append(" = ").Append(layout.Members[i].Lua);
             sb.Append(layout.Members.Count > 0 ? " }" : "}");
             sb.Append(", { __index = { values = function() return ").Append(ValuesTable(layout))
-              .Append(" end, name = function(_, v) return (").Append(NamesTable(layout)).Append(")[v] end } });");
-            Replace(e.Span, sb.ToString());
+              .Append(" end, name = function(_, v) return (").Append(NamesTable(layout)).Append(")[v] end } })");
+            return sb.ToString();
         }
     }
 }

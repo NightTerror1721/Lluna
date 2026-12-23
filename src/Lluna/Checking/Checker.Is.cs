@@ -172,7 +172,18 @@ namespace Lluna.Checking
                         Error(4017, span, "'is' cannot test the type arguments of '" + Show(r) + "' (they are erased): test a class that is not generic.");
                         return false;
                     }
-                    if (!_classByNode.TryGetValue(r.Index, out ClassInfo? ci)) return false;
+                    if (!_classByNode.TryGetValue(r.Index, out ClassInfo? ci))
+                    {
+                        Error(4017, span, "'is' cannot test host class '" + Show(r) + "' at run time (it is declared, not a Lluna class).");
+                        return false;
+                    }
+                    if (!ReferenceEquals(ci.Source, _src))
+                    {
+                        // a class of another module: its table is a field of the module's value ('squads.Squad')
+                        if (!(ForeignClass(ci, span) is string expr)) return false;
+                        tests.Add(new IsTest(IsTestKind.Class, expr));
+                        return true;
+                    }
                     tests.Add(new IsTest(IsTestKind.Class, ci.Name));
                     return true;
                 }

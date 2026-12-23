@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using Lluna.Modules;
 using Lluna.Text;
 using NUnit.Framework;
 
@@ -50,6 +51,72 @@ namespace Lluna.Tests.Emit
         }
 
         private static string Run(string source) => Run(Encoding.UTF8.GetBytes(source));
+
+        private static string Exec(string lua, string arguments, string directory)
+        {
+            var start = new ProcessStartInfo(lua, arguments)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                WorkingDirectory = directory,
+            };
+            using Process p = Process.Start(start)!;
+            string stdout = p.StandardOutput.ReadToEnd();
+            string stderr = p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            Assert.That(p.ExitCode, Is.EqualTo(0), stderr);
+            return stdout.Replace("\r\n", "\n");
+        }
+
+        [Test]
+        public void ModulesRequireEachOther()
+        {
+            string lua = Interpreter()!;
+            string dir = Path.Combine(Path.GetTempPath(), "lluna-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(dir, "lib"));
+            try
+            {
+                File.WriteAllText(Path.Combine(dir, "lib", "squads.lluna"), @"export class Squad
+  size: integer = 0
+  grow(n: integer)
+    self.size = self.size + n
+  end
+  __tostring(): string
+    return ""squad "" .. self.size
+  end
+end
+export enum Stance
+  Hold, Guard
+end
+return { Squad = Squad, Stance = Stance }
+");
+                File.WriteAllText(Path.Combine(dir, "main.lluna"), @"local squads = require(""lib.squads"")
+class Elite extends squads.Squad
+  override grow(n: integer)
+    super.grow(self, n * 2)
+  end
+end
+local e = Elite.new()
+e:grow(2)
+local s: squads.Squad = e
+print(tostring(s), e is squads.Squad, squads.Stance.Guard, squads.Stance:name(squads.Stance.Hold))
+");
+                var compiler = new LlunaCompiler(Array.Empty<SourceText>(), new DirectorySourceResolver(dir));
+                foreach (string name in new[] { "lib/squads", "main" })
+                {
+                    string path = Path.Combine(dir, name + ".lluna");
+                    CompileResult r = compiler.Compile(new SourceText(path, File.ReadAllBytes(path)), SourceKind.Lluna);
+                    Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty, name);
+                    File.WriteAllBytes(Path.Combine(dir, name + ".lua"), r.Output!);
+                }
+                Assert.That(Exec(lua, "main.lua", dir), Is.EqualTo("squad 4\ttrue\t2\tHold\n"));
+            }
+            finally
+            {
+                Directory.Delete(dir, true);
+            }
+        }
 
         [Test]
         public void ClassesEnumsAndIsRun()

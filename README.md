@@ -16,7 +16,11 @@ L4: classes (fields, `new`, methods, statics, single inheritance with `super`, `
 `abstract`, `override`, `implements`, `get`/`set` properties, generic classes, typed metamethod operators) lowered to the
 plain Lua metatable idiom on the same lines; enums (inlined constants, auto-numbering, `@flags`, `E:values()`/`E:name(v)`,
 `assertNever`) and `x is T` (class, primitive or literal tests, with narrowing).
-Modules come in L5 (`export class` reports LN9004 until then).
+L5: modules: `require("x")` gives the type of the module's final `return`; `export type/interface/class/enum` are
+reached as `mod.T` through a top-level `local mod = require("x")` (classes may extend classes of other modules);
+declaration files (`declare global/function/type/class/enum/extension/module`); `lluna build --declarations` writes a
+module's `.d.lluna`. The compiler takes host declarations and an `ISourceResolver` (`DirectorySourceResolver` follows
+Lua's `?.lluna;?.d.lluna;?.lua;?/init.*` paths).
 
 ## CLI
 ```
@@ -25,6 +29,8 @@ dotnet run --project src/Lluna.Cli -c Release -- build file.lluna        # write
 dotnet run --project src/Lluna.Cli -c Release -- build x.lluna -o out.lua
 ```
 `--kind lua|lluna|d` overrides the kind given by the extension (`.lua`, `.lluna`, `.d.lluna`).
+`--path dir` (repeatable) is where `require` looks; `--decl api.d.lluna` (repeatable) adds host declarations;
+`build --declarations` also writes the module's `.d.lluna`.
 
 ## Tests
 `dotnet test Lluna.sln -c Release`. Golden files in `tests/golden` (`LLUNA_UPDATE_GOLDEN=1` rewrites them);

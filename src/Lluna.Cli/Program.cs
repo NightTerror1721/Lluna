@@ -4,13 +4,16 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Lluna.Diagnostics;
+using Lluna.Modules;
 using Lluna.Text;
 
 namespace Lluna.Cli
 {
     /// <summary>
     /// <c>lluna check [--kind lua|lluna|d] files…</c>: report diagnostics.
-    /// <c>lluna build [--kind …] file [-o out.lua]</c>: write Lua 5.5 (default: same name with .lua).
+    /// <c>lluna build [--kind …] file [-o out.lua] [--declarations]</c>: write Lua 5.5 (default: same name with .lua), and
+    /// with <c>--declarations</c> the module's <c>.d.lluna</c> next to it.
+    /// Both take <c>--path dir</c> (where <c>require</c> looks, repeatable) and <c>--decl file.d.lluna</c> (host declarations, repeatable).
     /// Exit codes: 0 ok, 1 errors in the sources, 2 bad usage or I/O error.
     /// </summary>
     public static class Program
@@ -29,6 +32,9 @@ namespace Lluna.Cli
             SourceKind? kind = null;
             string? output = null;
             var files = new List<string>();
+            var roots = new List<string>();
+            var declarationFiles = new List<string>();
+            bool declarations = false;
             for (int i = 1; i < args.Length; i++)
             {
                 if (args[i] == "--kind" && i + 1 < args.Length)
@@ -41,16 +47,49 @@ namespace Lluna.Cli
                 {
                     output = args[++i];
                 }
+                else if (args[i] == "--path" && i + 1 < args.Length)
+                {
+                    roots.Add(args[++i]);
+                }
+                else if (args[i] == "--decl" && i + 1 < args.Length)
+                {
+                    declarationFiles.Add(args[++i]);
+                }
+                else if (args[i] == "--declarations")
+                {
+                    declarations = true;
+                }
                 else
                 {
                     files.Add(args[i]);
                 }
             }
             if (files.Count == 0 || (command != "check" && command != "build") || (command == "build" && files.Count != 1) ||
-                (command == "check" && output != null))
+                (command == "check" && (output != null || declarations)))
                 return Usage();
 
-            var compiler = new LlunaCompiler();
+            var hostDeclarations = new List<SourceText>();
+            foreach (string d in declarationFiles)
+            {
+                try
+                {
+                    hostDeclarations.Add(new SourceText(d, File.ReadAllBytes(d)));
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine(d + ": " + e.Message);
+                    return 2;
+                }
+            }
+            var compiler = new LlunaCompiler(hostDeclarations, roots.Count > 0 ? new DirectorySourceResolver(roots.ToArray()) : null);
+            if (compiler.DeclarationDiagnostics.HasErrors)
+            {
+                // say which file: read each one alone
+                foreach (SourceText d in hostDeclarations)
+                    foreach (Diagnostic diag in new LlunaCompiler(new[] { d }).DeclarationDiagnostics.Items)
+                        Console.Error.WriteLine(diag.Format(d));
+                return 1;
+            }
             bool errors = false;
             foreach (string file in files)
             {
@@ -83,6 +122,28 @@ namespace Lluna.Cli
                     try
                     {
                         File.WriteAllBytes(target, result.Output);
+                        if (declarations)
+                        {
+                            if (result.Check == null)
+                            {
+                                Console.Error.WriteLine(file + ": --declarations needs a type-checked .lluna file (not --!nocheck or plain Lua).");
+                                return 1;
+                            }
+                            string? text = LlunaCompiler.WriteDeclarations(result);
+                            if (text == null)
+                            {
+                                foreach (Diagnostic d in result.Diagnostics.Items) if (d.Code == 3013) Console.Error.WriteLine(d.Format(source));
+                                return 1;
+                            }
+                            string name = Path.GetFileName(file);
+                            foreach (string ext in new[] { ".d.lluna", ".lluna", ".lua" })
+                                if (name.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    name = name.Substring(0, name.Length - ext.Length); // 'n.v2.lluna' → 'n.v2.d.lluna'
+                                    break;
+                                }
+                            File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(target)) ?? ".", name + ".d.lluna"), text);
+                        }
                     }
                     catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
                     {
@@ -96,7 +157,8 @@ namespace Lluna.Cli
 
         private static int Usage()
         {
-            Console.Error.WriteLine("usage: lluna --version | lluna check [--kind lua|lluna|d] files... | lluna build [--kind lua|lluna|d] file [-o out.lua]");
+            Console.Error.WriteLine("usage: lluna --version | lluna check [options] files... | lluna build [options] file [-o out.lua] [--declarations]\n" +
+                                    "options: --kind lua|lluna|d, --path dir (require roots), --decl file.d.lluna (host declarations)");
             return 2;
         }
     }

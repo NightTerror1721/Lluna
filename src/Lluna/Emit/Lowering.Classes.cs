@@ -45,8 +45,11 @@ namespace Lluna.Emit
         }
 
         /// <summary>The Lua expression of a base class: its name path without type arguments (<c>Pool&lt;T&gt;</c> → <c>Pool</c>).</summary>
+        private IReadOnlyDictionary<ClassDecl, string>? _baseExpressions;
+
         private string? BaseExpr(ClassDecl c)
         {
+            if (_baseExpressions != null && _baseExpressions.TryGetValue(c, out string? foreign)) return foreign; // 'squads.Squad'
             if (!(c.Extends is NamedType n)) return null;
             var sb = new StringBuilder();
             for (int i = 0; i < n.Path.Count; i++) sb.Append(i > 0 ? "." : "").Append(Text(n.Path[i]));
@@ -82,8 +85,6 @@ namespace Lluna.Emit
             _class = ctx;
             try
             {
-                if (c.Export == ExportMode.Export)
-                    _diagnostics.Error(9004, c.Name.Span, "'export class' is not supported yet by this compiler version (modules arrive in L5).");
                 ctx.Defaults = Defaults(c);
                 Header(c, ctx);
                 MemberNode? ctor = null;
