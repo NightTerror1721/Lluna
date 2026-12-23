@@ -282,10 +282,26 @@ namespace Lluna.Checking
             }
         }
 
+        /// <summary><c>void</c> (plan §12.1): "no results", unless the file names a type <c>void</c>.</summary>
+        private bool IsVoid(TypeNode t)
+        {
+            if (!(t is NamedType n) || n.Path.Count != 1 || n.TypeArgs.Count > 0) return false;
+            string name = Source.ToString(n.Path[0].Span);
+            if (name != "void" || Names.ContainsKey(name)) return false;
+            foreach (Dictionary<string, TypeId> scope in _typeParams)
+                if (scope.ContainsKey(name)) return false;
+            return true;
+        }
+
         private TypeId Named(NamedType n)
         {
             string name = Source.ToString(n.Path[0].Span);
             if (n.Path.Count > 1) return Qualified(n, name);
+            if (IsVoid(n))
+            {
+                Diagnostics.Error(2018, n.Span, "'void' is only a result type (after ':' of a function); for a value that may be missing, write T?.");
+                return _t.Error;
+            }
             for (int i = _typeParams.Count - 1; i >= 0; i--)
                 if (_typeParams[i].TryGetValue(name, out TypeId param))
                 {
@@ -586,6 +602,7 @@ namespace Lluna.Checking
             foreach (TypeNode t in r.Types)
             {
                 if (t is ParenType p && p.Inner == null && r.Types.Count == 1 && !r.HasVararg) return TypePack.Empty; // ': ()'
+                if (r.Types.Count == 1 && !r.HasVararg && IsVoid(t)) return TypePack.Empty; // ': void', the same
                 types.Add(Resolve(t));
             }
             TypeId tail = r.HasVararg ? (r.VarargType == null ? _t.Any : Resolve(r.VarargType)) : TypeId.None;

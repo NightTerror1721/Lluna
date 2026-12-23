@@ -132,7 +132,7 @@ namespace Lluna.Checking
                         bool table = bare is TableExpr;
                         if (i == c.Arguments.Count - 1 && IsMulti(arg))
                         {
-                            TypePack pack = Pack(arg, TypeId.None);
+                            TypePack pack = ValuesOf(arg, TypeId.None);
                             pre[arg] = pack;
                             for (int k = 0; k < pack.Count; k++)
                                 _t.Infer(at + k < ps.Length ? ps[at + k].Type : info.VarargParam, pack.Types[k], candidates);
@@ -454,7 +454,7 @@ namespace Lluna.Checking
                 bool last = i == c.Arguments.Count - 1;
                 if (last && IsMulti(arg))
                 {
-                    if (!pre.TryGetValue(arg, out TypePack p)) p = Pack(arg, slot < ps.Length ? ps[slot].Type : info.VarargParam);
+                    if (!pre.TryGetValue(arg, out TypePack p)) p = ValuesOf(arg, slot < ps.Length ? ps[slot].Type : info.VarargParam);
                     foreach (TypeId v in p.Types) Argument(v, info, ref slot, arg.Span);
                     given = slot;
                     if (p.HasTail)
@@ -688,7 +688,7 @@ namespace Lluna.Checking
         /// Checks a function body and returns its type. <paramref name="expected"/> gives contextual parameter and
         /// result types; <paramref name="self"/> is the type of the implicit <c>self</c> of a method.
         /// </summary>
-        private TypeId Function(FunctionBody body, TypeId expected, TypeId self, TextSpan span, Symbol? recursive = null)
+        private TypeId Function(FunctionBody body, TypeId expected, TypeId self, TextSpan span, Symbol? recursive = null, Symbol? owner = null, string? field = null)
         {
             TypeInfo? context = null;
             bool untyped = false; // expected 'function' or 'any': parameters are 'any' without a strict-mode error
@@ -746,29 +746,101 @@ namespace Lluna.Checking
             bool inferResults = _inferResults;
             _inferResults = false; // only the literal being inferred, not the functions inside it
             TypePack? declared = body.Returns != null ? _resolver.Pack(body.Returns) : inferResults ? null : context?.Results;
-            if (recursive != null)
-                _types[recursive] = _t.Func(ps.ToArray(), vararg, declared ?? _t.AnyPack, typeParams);
+            if (body.Returns == null && declared is TypePack ctx && IsVoid(ctx)) declared = null; // a callback may return a value where void is expected
+            FuncParam[] parameters = ps.ToArray();
+            var shape = new BodyShape(body, declared, vararg, self, paramSymbols, span, _ctorPending);
+            _ctorPending = null;
+            Recursion? self2 = null;
+            if (recursive != null) self2 = new Recursion(recursive);
+            else if (owner != null && field != null)
+            {
+                // 'function M:f()' calls itself as 'self:f()': 'self' follows the table while its type is assumed
+                Symbol? selfSymbol = null;
+                if (!self.IsNone) _bind.SelfParameters.TryGetValue(body, out selfSymbol);
+                self2 = new Recursion(owner, field, selfSymbol);
+            }
+            if (self2 != null)
+            {
+                TypePack assumed = declared ?? _t.AnyPack;
+                if (declared == null && _strict && Mentions(body.Body, self2))
+                {
+                    if (self2.Self != null) shape.SelfOwner = self2.Owner;
+                    assumed = RecursiveResults(shape, self2, parameters, typeParams);
+                }
+                if (recursive != null) _types[recursive] = _t.Func(parameters, vararg, assumed, typeParams);
+                else Assume(self2, _t.Func(parameters, vararg, assumed, typeParams));
+            }
+            TypePack results = Body(shape, null)!.Value;
+            if (self2 != null && self2.Owner != null) AddField(self2.Owner, self2.Field!, _t.Any); // pending again: the caller refines it
+            _resolver.PopTypeParams();
+            TypeId fn = _t.Func(parameters, vararg, results, typeParams);
+            _functionTypes[body] = fn;
+            return fn;
+        }
 
-            // the body
+        /// <summary>What <see cref="Body"/> needs to check a function body (again, for a recursive one).</summary>
+        private sealed class BodyShape
+        {
+            public BodyShape(FunctionBody body, TypePack? declared, TypeId vararg, TypeId self, List<(Symbol, TypeId)> parameters, TextSpan span, ClassInfo? constructor)
+            {
+                Body = body;
+                Declared = declared;
+                Vararg = vararg;
+                Self = self;
+                Parameters = parameters;
+                Span = span;
+                Constructor = constructor;
+            }
+
+            public readonly FunctionBody Body;
+            public readonly TypePack? Declared;
+            public readonly TypeId Vararg;
+            public readonly TypeId Self;
+            public readonly List<(Symbol Symbol, TypeId Type)> Parameters;
+            public readonly TextSpan Span;
+            public readonly ClassInfo? Constructor;
+
+            /// <summary>A method of a module table whose results are being inferred: <c>self</c> is the table as it is now.</summary>
+            public Symbol? SelfOwner;
+        }
+
+        /// <summary>
+        /// Checks a function body and gives its results: the declared ones, or the merge of its returns. With
+        /// <paramref name="recursion"/>, only the returns that do not come from a call of that (recursive) function count,
+        /// and null means there are none (plan §12.1).
+        /// </summary>
+        private TypePack? Body(BodyShape b, Recursion? recursion)
+        {
             FuncCtx outerFn = _fn;
             Flow outerFlow = _flow;
             List<Flow>? outerBreaks = _breaks;
             _breaks = null;
-            _fn = new FuncCtx(outerFn, declared, vararg.IsNone ? _t.Nil : vararg) { Constructor = _ctorPending };
-            _ctorPending = null;
+            _fn = new FuncCtx(outerFn, b.Declared, b.Vararg.IsNone ? _t.Nil : b.Vararg) { Constructor = b.Constructor, Recursion = recursion };
             _flow = new Flow();
             foreach (var pair in outerFlow.Narrowings)
                 if (!_reassigned.Contains(pair.Key) && pair.Value != _unassigned && pair.Key.Kind != SymbolKind.Hidden)
                     _flow.Set(pair.Key, pair.Value); // closures keep the narrowings of variables nobody reassigns
-            if (!self.IsNone && _bind.SelfParameters.TryGetValue(body, out Symbol? selfSymbol)) _types[selfSymbol] = self;
-            foreach (var (s, t) in paramSymbols) _types[s] = t;
-            Block(body.Body);
-            TypePack results;
-            if (declared is TypePack d2)
+            if (!b.Self.IsNone && _bind.SelfParameters.TryGetValue(b.Body, out Symbol? selfSymbol))
+                _types[selfSymbol] = b.SelfOwner != null ? DeclaredType(b.SelfOwner) : b.Self;
+            foreach (var (s, t) in b.Parameters) _types[s] = t;
+            Block(b.Body.Body);
+            TypePack? results;
+            if (b.Declared is TypePack d2)
             {
                 results = d2;
                 if (!_flow.Unreachable && RequiresValue(d2))
-                    Error(2011, span, "Not all code paths return a value.");
+                    Error(2011, b.Span, "Not all code paths return a value.");
+            }
+            else if (recursion != null)
+            {
+                // a return that names the function uses its result; one with an 'any' or an error (its result is an error
+                // here) probably does too, unless it is all there is ('return x' with 'x: any')
+                var kept = new List<TypePack>();
+                var vague = new List<TypePack>();
+                for (int i = 0; i < _fn.Returns.Count; i++)
+                    if (!_fn.Tainted.Contains(i)) (AnyLike(_fn.Returns[i]) ? vague : kept).Add(_fn.Returns[i]);
+                if (kept.Count == 0 && _flow.Unreachable) kept = vague;
+                results = kept.Count == 0 && _flow.Unreachable ? (TypePack?)null : MergeReturns(kept, !_flow.Unreachable);
             }
             else
             {
@@ -777,10 +849,124 @@ namespace Lluna.Checking
             _fn = outerFn;
             _breaks = outerBreaks;
             _flow = outerFlow;
-            _resolver.PopTypeParams();
-            TypeId fn = _t.Func(ps.ToArray(), vararg, results, typeParams);
-            _functionTypes[body] = fn;
-            return fn;
+            return results;
+        }
+
+        /// <summary>
+        /// The results of a recursive function without written ones (plan §12.1): first from the returns that do not
+        /// use its own result, then once more assuming those, so that <c>return n * fact(n - 1)</c> counts too. When
+        /// every return uses its own result, LN2020 asks for the annotation.
+        /// </summary>
+        private TypePack RecursiveResults(BodyShape b, Recursion recursive, FuncParam[] parameters, TypeId[] typeParams)
+        {
+            TypeId vararg = b.Vararg;
+            Assume(recursive, _t.Func(parameters, vararg, new TypePack(System.Array.Empty<TypeId>(), _t.Error), typeParams));
+            TypePack? guess = null;
+            Speculate(() => guess = Body(b, recursive));
+            if (!(guess is TypePack first))
+            {
+                Error(2020, recursive.Local?.Declaration?.Span ?? b.Span, "Cannot infer the results of recursive function '" + recursive.Name +
+                    "': every return uses its own result. Write them: 'function " + recursive.Name + "(...): T'.");
+                return _t.AnyPack;
+            }
+            Assume(recursive, _t.Func(parameters, vararg, first, typeParams));
+            TypePack again = first;
+            Speculate(() => again = Body(b, null)!.Value);
+            return SamePack(again, first) ? first : again;
+        }
+
+        private bool AnyLike(TypePack p)
+        {
+            foreach (TypeId t in p.Types) if (_t.IsAnyLike(t)) return true;
+            return p.HasTail && _t.IsAnyLike(p.Tail);
+        }
+
+        private static bool SamePack(TypePack a, TypePack b)
+        {
+            if (a.Count != b.Count || a.Tail != b.Tail) return false;
+            for (int i = 0; i < a.Count; i++) if (a.Types[i] != b.Types[i]) return false;
+            return true;
+        }
+
+        /// <summary>A function whose results are inferred while it calls itself: a local one, or a field of a module table (<c>function M.f</c>).</summary>
+        private sealed class Recursion
+        {
+            public Recursion(Symbol local)
+            {
+                Local = local;
+                Name = local.Name;
+            }
+
+            public Recursion(Symbol owner, string field, Symbol? self)
+            {
+                Owner = owner;
+                Field = field;
+                Self = self;
+                Name = owner.Name + "." + field;
+            }
+
+            public readonly Symbol? Local;
+            public readonly Symbol? Owner;
+            public readonly Symbol? Self;
+            public readonly string? Field;
+            public readonly string Name;
+        }
+
+        private void Assume(Recursion r, TypeId fn)
+        {
+            if (r.Local != null) _types[r.Local] = fn;
+            else AddField(r.Owner!, r.Field!, fn);
+        }
+
+        /// <summary>Whether <paramref name="node"/> names the function anywhere inside (also in nested functions).</summary>
+        private bool Mentions(Node node, Recursion symbol)
+        {
+            var w = new MentionWalker(_bind, _src, symbol);
+            w.Walk(node);
+            return w.Found;
+        }
+
+        private bool Mentions(IReadOnlyList<Expr> exprs, Recursion symbol)
+        {
+            var w = new MentionWalker(_bind, _src, symbol);
+            foreach (Expr e in exprs)
+            {
+                w.Walk(e);
+                if (w.Found) return true;
+            }
+            return false;
+        }
+
+        private sealed class MentionWalker : Lint.SyntaxWalker
+        {
+            private readonly BindResult _bind;
+            private readonly SourceText _src;
+            private readonly Recursion _symbol;
+
+            public MentionWalker(BindResult bind, SourceText src, Recursion symbol)
+            {
+                _bind = bind;
+                _src = src;
+                _symbol = symbol;
+            }
+
+            public bool Found { get; private set; }
+
+            protected override bool Enter(Node node)
+            {
+                if (Found) return false;
+                if (_symbol.Local != null ? node is NameExpr n && Is(n, _symbol.Local)
+                    : node is FieldExpr f && f.Target is NameExpr t && Is(t, _symbol.Owner!) && _src.ToString(f.Name.Span) == _symbol.Field ||
+                      node is CallExpr c && c.Method != null && c.Callee is NameExpr m && (Is(m, _symbol.Owner!) || _symbol.Self != null && Is(m, _symbol.Self)) &&
+                      _src.ToString(c.Method.Span) == _symbol.Field)
+                {
+                    Found = true;
+                    return false;
+                }
+                return true;
+            }
+
+            private bool Is(NameExpr n, Symbol s) => _bind.References.TryGetValue(n.Name, out Reference r) && r.Symbol == s;
         }
 
         private bool RequiresValue(TypePack p)

@@ -72,6 +72,34 @@ namespace Lluna.Types
             return false;
         }
 
+        /// <summary>The type arguments of a class instance type (the declaration's own parameters for the declaration itself).</summary>
+        public TypeId[] ClassArguments(TypeId t)
+        {
+            TypeInfo info = Get(Resolve(t).Index);
+            return info.Value.IsNone ? info.TypeParams : info.Members;
+        }
+
+        /// <summary>Whether <paramref name="sub"/> reaches <paramref name="super"/> with arguments that only differ by <c>any</c>.</summary>
+        public bool DerivesFromThroughAny(TypeId sub, TypeId super)
+        {
+            TypeId declaration = ClassDeclaration(super);
+            TypeId[] wanted = ClassArguments(super);
+            if (wanted.Length == 0) return false;
+            TypeId at = Resolve(sub);
+            for (int guard = 0; guard < 256 && !at.IsNone; guard++)
+            {
+                if (ClassDeclaration(at) == declaration)
+                {
+                    TypeId[] given = ClassArguments(at);
+                    for (int i = 0; i < wanted.Length; i++)
+                        if (Resolve(given[i]) != Resolve(wanted[i]) && Get(Resolve(given[i]).Index).Kind != TypeKind.Any && Get(Resolve(wanted[i]).Index).Kind != TypeKind.Any) return false;
+                    return true;
+                }
+                at = ClassBase(at);
+            }
+            return false;
+        }
+
         /// <summary><c>Pool&lt;integer&gt;</c>: the interned instantiation of a generic class declaration.</summary>
         public TypeId ClassInstance(TypeId declaration, TypeId[] args)
         {

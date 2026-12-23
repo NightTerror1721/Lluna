@@ -78,6 +78,10 @@ namespace Lluna.Cli
                 {
                     options.GenericLints = true;
                 }
+                else if (args[i] == "--written-results")
+                {
+                    options.WrittenResults = true;
+                }
                 else if (args[i] == "--remove" && i + 1 < args.Length)
                 {
                     foreach (string name in args[++i].Split(',')) if (name.Length > 0) options.RemovedGlobals.Add(name);
@@ -199,7 +203,7 @@ namespace Lluna.Cli
         {
             Console.Error.WriteLine("usage: lluna --version | lluna lsp | lluna check [options] files... | lluna build [options] file [-o out.lua] [--declarations]\n" +
                                     "options: --kind lua|lluna|d, --path dir (require roots), --decl file.d.lluna (host declarations),\n" +
-                                    "         --checked (run-time checks), --lint (LN5001-LN5003), --remove io,os.exit (removed globals),\n" +
+                                    "         --checked (run-time checks), --lint (LN5001-LN5003), --written-results (LN5005), --remove io,os.exit (removed globals),\n" +
                                     "         --forbid __gc,__mode (forbidden metamethods), --expect Type (what each file must return)");
             return 2;
         }

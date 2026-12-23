@@ -494,6 +494,9 @@ namespace Lluna.Types
                         foreach (TypeId m in ai.Members) Infer(p, m, candidates, depth + 1, contra);
                     }
                     return;
+                case TypeKind.Distinct:
+                    if (pi.Int == ClassMarker) InferClass(p, a, candidates, depth, contra);
+                    return;
                 case TypeKind.Func:
                     if (ai.Kind == TypeKind.Func)
                     {
@@ -513,6 +516,24 @@ namespace Lluna.Types
                             if (Get(Resolve(m).Index).Kind == TypeKind.Func) { Infer(p, m, candidates, depth + 1, contra); break; }
                     }
                     return;
+            }
+        }
+
+        /// <summary>
+        /// <c>Pool&lt;T&gt;</c> against <c>Pool&lt;Unit&gt;</c> or a class derived from it: the type arguments pair up.
+        /// </summary>
+        private void InferClass(TypeId p, TypeId a, Dictionary<int, List<TypeId>> candidates, int depth, bool contra)
+        {
+            TypeId declaration = ClassDeclaration(p);
+            for (int guard = 0; guard < 256 && !a.IsNone && IsClass(a); guard++)
+            {
+                if (ClassDeclaration(a) == declaration)
+                {
+                    TypeId[] wanted = ClassArguments(p), given = ClassArguments(a);
+                    for (int i = 0; i < wanted.Length && i < given.Length; i++) Infer(wanted[i], given[i], candidates, depth + 1, contra);
+                    return;
+                }
+                a = ClassBase(a);
             }
         }
 

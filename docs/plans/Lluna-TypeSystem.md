@@ -13,6 +13,7 @@
 ## Revision log
 | Rev | Date | Change |
 | --- | --- | --- |
+| 11 | 2026-12-23 | **Second round of types approved** (Marc, all recommended answers R1–R10, §12): L8 = 0.8 (results, `void`, `self`, utility types, linked results, the Lua API's needs), L9 = 0.9 (`is` for any type, `match`, parameter defaults, `continue`, compound assignment, checked `as`), L10 = 0.10 (`?.`/`??`, short functions, `@record`, interpolation, destructuring, reserved words as fields, integer ranges). |
 | 10 | 2026-12-23 | **L7 merged** (PR #9, v0.7.0; 14 review findings fixed: `lluna lsp --stdio`, Windows `file:` URIs, a bad message no longer stops the server, rename of classes and enums with their type names and refused on collisions or the implicit `self`, completion by scope, open files' unsaved text for `require`). Left: L6b (game repo, after F15.13–F15.16). |
 | 9 | 2026-12-23 | **L6a merged** (PR #8, 12 review findings fixed: userdata and nil in checked mode, misspelt hooks in tables built step by step, sandbox rules through `_G`, string keys, `require` and `function mt.__gc()`, not suppressible; cache keys follow every require). **L7** (v0.7.0): language service in the library, `lluna lsp` and the VS Code extension (§6.5). It needs nothing from L6b; built on L6a. |
 | 8 | 2026-12-23 | **L5 merged** (PR #7, 20 review findings fixed: modules keyed by full path, classes of other modules reached through the module's value, LN3014, declaration-writer fixes). **L6 split.** The game side needs the Lua runtime of F15.13–F15.16, still pending, so L6 is now L6a (Lluna repo: the hooks a host needs, v0.6.0) and L6b (game repo, after F15.16). L6a: `LlunaOptions`, host lint rules and attributes (attributes on function statements), host diagnostic prefixes, LN5001–LN5004, LN4008 in use, the expected type of a script's `return` (LN2017), checked mode, cache fingerprint and keys (§4.15, §6.3, §6.4). New codes LN2017, LN3015, LN3016, LN5004. |
@@ -606,6 +607,9 @@ Errors the checker reports on typical mistakes: `self.phase = 4` (LN2101 integer
 | L6a | Host hooks (Lluna repo) | `LlunaOptions` (checked mode, generic lints, removed globals, forbidden metamethods), `ILintRule` + `SyntaxWalker` + `LintContext`, `IAttributeHandler` and attributes on functions, host diagnostic prefixes, the expected type of a script's `return`, cache fingerprint and keys | M | L5 |
 | L6b | Game integration (game repo) | Package reference, `IScriptCompiler` in the loader (F15.16), bake step, mod load-time compile + cache, game lints and attributes (`POP` codes, `@hook`, `@budget`) on the L6a hooks, sandbox lists, `pop.d.lluna` from the F15.15 generator | M | L6a, F15.15–16 |
 | L7 | Tooling | CLI, VS Code extension (grammar + LSP) | L | L5 |
+| L8 | Second round: results and types (0.8) | §12.1–12.3 and §12.5 | M | L7 |
+| L9 | Second round: `is` and generated constructs (0.9) | §12.4, §12.6 (D1–D4), checked `as` | L | L8 |
+| L10 | Second round: more generated constructs (0.10) | §12.6 (D5–D8), integer ranges | M | L9 |
 Sizes as in the F15 plan (S < 1 day of PR work, M 1–2, L 3–5, XL > 5). Tests per task: golden files (`input.lluna` → `expected.lua` + `expected.diag`), the P3 line check, Lua 5.5 test-suite round-trip, fuzzing of the parser (random token streams must not crash), and performance probes (§5.8).
 
 ---
@@ -645,3 +649,55 @@ Sizes as in the F15 plan (S < 1 day of PR work, M 1–2, L 3–5, XL > 5). Tests
 - [ ] Assembly has no engine reference and no reflection; the package imports in Unity 6.3 without warnings.
 - [ ] Performance probes meet §5.8.
 - [ ] `pop.d.lluna` is generated, never hand-edited.
+
+## 12. Second round of types (approved 2026-12-23)
+Proposal (Spanish, for Marc): https://claude.ai/artifact/KkEAY35sd2D7vz1Y9UmAyr. Marc accepted every recommendation. The rules still hold: erasure, same lines, generated code only where used. **D5 is relaxed** (Marc): more constructs may emit code, each one the Lua a person would write.
+
+### 12.1 Function results (L8)
+- `void`: a result type, the same type as `()` (which stays valid); displayed `void`. Anywhere but a result: new error. A function that returns values still fits where `void` is expected.
+- Using the value of a call to a `void` function: new error (a call statement and `return f()` inside a `void` function are fine).
+- Inferred results already work; a recursive function without annotation is inferred from its non-recursive returns (no more silent `any`); when that is impossible, an error asks for the annotation.
+- Results may be omitted everywhere; hover and the declaration writer show the inferred type. Optional lint (off by default): exported functions and public methods without a written result.
+- `self` as a type in classes, interfaces and declared classes: as a result (chained methods) and as a parameter (hooks declared once in a base); in a subclass it is that subclass.
+
+### 12.2 Utility types and generics (L8)
+- Built-in aliases: `Record<K, V>` = `{[K]: V}`, `Set<T>` = `{[T]: true}`, `NonNil<T>`, `Exclude<T, U>`, `Extract<T, U>`, `ReturnType<F>`, `Parameters<F>` (a tuple), `Values<T>` = `T[keyof T]`.
+- Inside a generic, `t[k]` with `k: K` and `K: keyof T` is `T[K]`.
+- Type arguments inferred through generic classes and their bases; `C<X>` assignable to `Base<any>`.
+- No conditional or mapped types.
+
+### 12.3 Linked results (L8)
+A function result may be a union of packs, `(true) | (false, Refusal)`; locals assigned from one call stay linked, so narrowing one narrows the others (`if not ok then` gives `why: Refusal`). Erased.
+
+### 12.4 `is` for any testable type (L9)
+Tagged shapes in a union test only the literal field; shapes and interfaces test each required field (optional ones when present, methods as functions); arrays each element `1..#x`; maps each pair; tuples `#x` and each slot; host classes through a host function marked `@typetest` (agreed with F15.15), also accepting declared subclasses; enums and primitives as today. Generic class arguments cannot be tested; function signatures test only `type(x) == "function"`. Long tests are prelude helpers on line 1, one per type, only when used. In checked mode, `x as T` with a testable `T` checks at run time.
+
+### 12.5 For the Lua API v2 (L8; game plan F15.B)
+1 arithmetic with numeric `distinct` keeps the unit (`Ticks + Ticks`, `Ticks * n`, `Ticks // n` → `Ticks`; `Ticks // Ticks` → `integer`), also unary minus, `math.max`/`math.min` and a numeric `for` over `Ticks`; 2 inference through generic classes; 3 `C<any>`; 4 host class operators in files without classes; 5 optional parameters in overrides; 6 `self` (§12.1); 7 linked results (§12.3); 8 `@deprecated("use x")` warns at each use; 9 hover shows `---` documentation. Acceptance: `Tools/LuaApiSpec/check.sh` of the game's PR 405 compiles with 0.8.
+
+### 12.6 Generated constructs (L9, L10)
+| # | Construct | Lowering (same lines) | Task |
+| --- | --- | --- | --- |
+| D1 | `match e when A, B then … when is C then … else … end`, exhaustive over enums and unions without `else` | `do local __m = e if __m == A or __m == B then … elseif … end end` | L9 |
+| D2 | Parameter defaults `n: integer = 1` (optional for callers, non-nil inside) | `if n == nil then n = 1 end` after the header | L9 |
+| D3 | `continue` in loops (in `repeat` only if `until` uses no body local) | `goto __continue` and `::__continue::` before the loop's `end` | L9 |
+| D4 | `+= -= *= /= //= %= ^= ..=` | `x = x + e`; a target with a call is computed once through a local | L9 |
+| D5 | `a?.b`, `a?:m()`, `x ?? y` | `and`/`or` when no value can be `false`, else a prelude helper (no closures) | L10 |
+| D6 | `(x) => x * 2` | `function(x) return x * 2 end` | L10 |
+| D7 | `@record class` without `new`: `new { fields }` with defaults; a missing required field in the literal is an error | generated `new` | L10 |
+| D8 | Interpolation `` `n = {n}` ``; destructuring `local { x, z } = cell`; reserved words as field names `t.end` | `..`/`tostring`; `local x, z = cell.x, cell.z`; `t["end"]` | L10 |
+Integer ranges (`type Skill = integer range 0 .. 255`, literals checked, checked mode at run time): L10. New contextual keywords: `void`, `match`, `when`, `continue`, `range`.
+
+### 12.7 Decisions (Marc, 2026-12-23)
+| # | Question | Answer |
+| --- | --- | --- |
+| R1 | Writing "returns nothing" | `void`, `()` stays a synonym |
+| R2 | Using a `void` result | error |
+| R3 | Recursion without annotation | infer from the non-recursive returns; ask for the annotation only when impossible |
+| R4 | Omitted results in exported code | allowed everywhere, optional lint |
+| R5 | `is` on shapes, arrays, maps, tuples | everything in §12.4 |
+| R6 | `is` on host classes | a host function marked `@typetest` |
+| R7 | Short functions | `(x) => x * 2` |
+| R8 | Name of D1 | `match … when` |
+| R9 | Versions | 0.8 = §12.1–12.3, §12.5; 0.9 = §12.4, D1–D4; 0.10 = D5–D8 and ranges |
+| R10 | Integer ranges | later (0.10) |

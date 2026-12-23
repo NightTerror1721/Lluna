@@ -22,6 +22,12 @@ namespace Lluna
         public bool GenericLints { get; set; }
 
         /// <summary>
+        /// LN5005: exported functions (fields of the table the file returns, globals) and public methods of exported
+        /// classes must write their results (plan §12.1); for libraries whose signatures are their documentation.
+        /// </summary>
+        public bool WrittenResults { get; set; }
+
+        /// <summary>
         /// Standard names the host removes (a sandbox): <c>io</c>, <c>os</c>, <c>math.random</c>… Reading one is LN5004
         /// (a whole library, <c>io</c>, covers its fields), which a script cannot suppress. It is an early warning: the
         /// host's run-time sandbox must still remove them (a value copied to a local is not followed).
@@ -52,7 +58,7 @@ namespace Lluna
         /// <summary>A copy that later changes to this one do not reach.</summary>
         internal LlunaOptions Snapshot()
         {
-            var o = new LlunaOptions { CheckedMode = CheckedMode, GenericLints = GenericLints, HostKey = HostKey, RecordTypes = RecordTypes };
+            var o = new LlunaOptions { CheckedMode = CheckedMode, GenericLints = GenericLints, WrittenResults = WrittenResults, HostKey = HostKey, RecordTypes = RecordTypes };
             foreach (string s in RemovedGlobals) o.RemovedGlobals.Add(s);
             foreach (string s in ForbiddenMetamethods) o.ForbiddenMetamethods.Add(s);
             foreach (ILintRule r in LintRules) o.LintRules.Add(r);
@@ -64,7 +70,7 @@ namespace Lluna
         internal string Describe()
         {
             var sb = new System.Text.StringBuilder();
-            sb.Append("checked=").Append(CheckedMode ? 1 : 0).Append(" lints=").Append(GenericLints ? 1 : 0);
+            sb.Append("checked=").Append(CheckedMode ? 1 : 0).Append(" lints=").Append(GenericLints ? 1 : 0).Append(" results=").Append(WrittenResults ? 1 : 0);
             sb.Append(" removed=").Append(Sorted(RemovedGlobals)).Append(" metamethods=").Append(Sorted(ForbiddenMetamethods));
             sb.Append(" rules=").Append(LintRules.Count).Append(" attributes=");
             var names = new List<string>();

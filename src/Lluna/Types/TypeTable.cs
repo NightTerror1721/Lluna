@@ -724,7 +724,7 @@ namespace Lluna.Types
 
         private string DisplayPack(TypePack pack, int depth)
         {
-            if (pack.Count == 0 && !pack.HasTail) return "()";
+            if (pack.Count == 0 && !pack.HasTail) return "void";
             if (pack.Count == 1 && !pack.HasTail) return Display(pack.Types[0], depth);
             var sb = new StringBuilder("(");
             for (int i = 0; i < pack.Count; i++) sb.Append(i > 0 ? ", " : "").Append(Display(pack.Types[i], depth));

@@ -129,6 +129,11 @@ namespace Lluna.Checking
             public readonly TypeId Vararg;
             public readonly List<TypePack> Returns = new List<TypePack>();
 
+            /// <summary>The recursive function whose results are being inferred (plan §12.1), and its returns that use them.</summary>
+            public Recursion? Recursion;
+
+            public readonly HashSet<int> Tainted = new HashSet<int>();
+
             /// <summary>The class whose constructor this is (its read-only fields are assignable here).</summary>
             public ClassInfo? Constructor;
         }

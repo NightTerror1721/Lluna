@@ -227,7 +227,7 @@ namespace Lluna.Modules
 
             private string Pack(TypePack pack)
             {
-                if (pack.Count == 0 && !pack.HasTail) return "()";
+                if (pack.Count == 0 && !pack.HasTail) return "void";
                 if (pack.Count == 1 && !pack.HasTail) return Text(pack.Types[0]);
                 var sb = new StringBuilder("(");
                 for (int i = 0; i < pack.Count; i++) sb.Append(i > 0 ? ", " : "").Append(Text(pack.Types[i]));

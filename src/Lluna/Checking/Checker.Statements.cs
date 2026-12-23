@@ -416,8 +416,10 @@ namespace Lluna.Checking
             expected = MemberSlot(container, Text(field), field.Span, containerExpr);
             if (s.Method != null) self = container;
             // a new field of a module table ('function M.f(x)') gives no context: strict still wants typed parameters
-            TypeId context = IsPendingExpando(containerExpr, Text(field)) ? TypeId.None : expected;
-            TypeId fnType = Function(s.Body, context, self, s.Span);
+            bool pending = IsPendingExpando(containerExpr, Text(field));
+            TypeId context = pending ? TypeId.None : expected;
+            Symbol? owner = pending && _bind.References.TryGetValue(s.Path[0], out Reference root) ? root.Symbol : null;
+            TypeId fnType = Function(s.Body, context, self, s.Span, null, owner, owner != null ? Text(field) : null);
             CheckAssignable(fnType, expected, field.Span);
             RefineField(containerExpr, Text(field), fnType);
         }
@@ -426,7 +428,7 @@ namespace Lluna.Checking
         {
             if (_fn.Declared is TypePack declared)
             {
-                TypePack values = List(s.Values, declared.Types, declared.Tail);
+                TypePack values = List(s.Values, declared.Types, declared.Tail, forward: true);
                 int count = values.Count;
                 if (!declared.HasTail && count > declared.Count && !values.HasTail)
                     Error(2012, s.Span, "Wrong number of results: expected " + declared.Count + ", got " + count + ".");
@@ -451,7 +453,7 @@ namespace Lluna.Checking
             else if (_fn.Outer == null && !_moduleType.IsNone)
             {
                 // the host expects the chunk to return a given type (a script's hook table, plan §4.12)
-                TypePack values = List(s.Values, new[] { _moduleType }, TypeId.None);
+                TypePack values = List(s.Values, new[] { _moduleType }, TypeId.None, forward: true);
                 if (s.Values.Count == 0 && !values.HasTail) ModuleTypeMissing(s.Span);
                 else
                 {
@@ -464,7 +466,8 @@ namespace Lluna.Checking
             }
             else
             {
-                _fn.Returns.Add(List(s.Values, null, TypeId.None));
+                _fn.Returns.Add(List(s.Values, null, TypeId.None, forward: true));
+                if (_fn.Recursion is Recursion rec && Mentions(s.Values, rec)) _fn.Tainted.Add(_fn.Returns.Count - 1);
             }
             _flow.Unreachable = true;
         }

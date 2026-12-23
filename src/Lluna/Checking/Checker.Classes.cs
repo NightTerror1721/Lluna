@@ -873,7 +873,7 @@ namespace Lluna.Checking
         /// <summary>Operators on class instances through their metamethods (<c>__add</c>, <c>__lt</c>...); null when none applies.</summary>
         private TypeId? ClassOperator(BinaryExpr b, TypeId l, TypeId r)
         {
-            if (_classByNode.Count == 0 || (int)b.Op >= MetamethodOfBinary.Length || MetamethodOfBinary[(int)b.Op] == null) return null;
+            if ((int)b.Op >= MetamethodOfBinary.Length || MetamethodOfBinary[(int)b.Op] == null) return null;
             string name = MetamethodOfBinary[(int)b.Op];
             bool swap = b.Op == TokenKind.Greater || b.Op == TokenKind.GreaterEqual; // a > b is b < a
             TypeId first = swap ? r : l, second = swap ? l : r;
@@ -891,7 +891,6 @@ namespace Lluna.Checking
 
         private TypeId? ClassUnary(UnaryExpr u, TypeId t)
         {
-            if (_classByNode.Count == 0) return null;
             string? name = u.Op == TokenKind.Minus ? "__unm" : u.Op == TokenKind.Hash ? "__len" : u.Op == TokenKind.Tilde ? "__bnot" : null;
             if (name == null) return null;
             if (!_t.IsClass(t)) return null;

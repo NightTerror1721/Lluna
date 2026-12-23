@@ -90,7 +90,7 @@ namespace Lluna.Types
             if (tk == TypeKind.Distinct && ti.Int == TypeTable.ClassMarker)
             {
                 if (sk == TypeKind.TypeParam) return !si.Element.IsNone && IsAssignable(si.Element, t); // T: Unit fits Unit
-                return sk == TypeKind.Distinct && si.Int == TypeTable.ClassMarker && _t.DerivesFrom(s, t);
+                return sk == TypeKind.Distinct && si.Int == TypeTable.ClassMarker && (_t.DerivesFrom(s, t) || _t.DerivesFromThroughAny(s, t));
             }
             // nominal and generic types: a type parameter fits where its constraint fits; only T itself fits T
             if (tk == TypeKind.TypeParam || tk == TypeKind.Distinct || tk == TypeKind.Deferred || sk == TypeKind.Deferred) return false;
@@ -267,6 +267,7 @@ namespace Lluna.Types
                 TypeId tp = i < t.Params.Length ? t.Params[i].Type : t.VarargParam;
                 if (sp.IsNone || tp.IsNone) continue; // the source ignores extra arguments / the target never passes it
                 if (i < t.Params.Length && t.Params[i].Optional) tp = _t.Optional(tp);
+                if (i < s.Params.Length && s.Params[i].Optional) sp = _t.Optional(sp);
                 if (!Param(tp, sp)) return false;
             }
             // extra arguments the target's callers may pass: a source without varargs simply ignores them

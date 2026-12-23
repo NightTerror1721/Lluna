@@ -11,19 +11,25 @@ namespace Lluna.Lint
 {
     /// <summary>
     /// Lluna's own rules over a compiled file: attributes (LN3015, LN3016, host handlers), host sandbox rules (LN5004
-    /// removed globals, LN4008 forbidden metamethods) and the generic lints (LN5001–LN5003).
+    /// removed globals, LN4008 forbidden metamethods), the generic lints (LN5001–LN5003) and written results (LN5005).
     /// </summary>
     internal sealed class BuiltinLints : SyntaxWalker
     {
         private readonly LintContext _c;
         private readonly LlunaOptions _o;
         private readonly bool _lluna;
+        private readonly bool _results; // LN5005
+        private readonly Symbol? _module; // the table the chunk returns ('return M')
 
         private BuiltinLints(LintContext context)
         {
             _c = context;
             _o = context.Options;
             _lluna = context.Kind == SourceKind.Lluna;
+            _results = _lluna && _o.WrittenResults && context.Check != null;
+            if (_results && context.Tree.Root.Body.Return is ReturnStat r && r.Values.Count == 1 && r.Values[0] is NameExpr n &&
+                context.Binding.References.TryGetValue(n.Name, out Reference module))
+                _module = module.Symbol;
         }
 
         public static void Run(LintContext context)
@@ -41,15 +47,28 @@ namespace Lluna.Lint
                     return true;
                 case FunctionStat f:
                     Attributes(f.Attributes, f, PathText(f), _c.TypeOf(f.Body));
+                    if (_results && f.Body.Returns == null && _c.Binding.References.TryGetValue(f.Path[0], out Reference root) &&
+                        (root.Symbol == _module || root.Symbol.IsGlobal))
+                        NoResults(PathText(f), f.Method ?? f.Path[f.Path.Count - 1]);
                     if (f.Method != null) Metamethod(_c.Text(f.Method), f.Method.Span); // function mt:__close()
                     else if (f.Path.Count > 1) Metamethod(_c.Text(f.Path[f.Path.Count - 1]), f.Path[f.Path.Count - 1].Span); // function mt.__gc()
                     return true;
                 case NamedFunctionStat f:
                     Attributes(f.Attributes, f, _c.Text(f.Name), _c.TypeOf(f.Body));
+                    if (_results && f.Body.Returns == null && _c.Binding.Declarations.TryGetValue(f.Name, out Symbol? fs) && fs.IsGlobal)
+                        NoResults(_c.Text(f.Name), f.Name);
                     return true;
                 case DeclStat d:
                     if (_lluna) Attributes(d.Attributes, d, _c.Text(d.Name), TypeId.None);
-                    if (d is ClassDecl cd) ClassMetamethods(cd);
+                    if (d is ClassDecl cd)
+                    {
+                        ClassMetamethods(cd);
+                        if (_results && cd.Export == ExportMode.Export && !cd.IsDeclared)
+                            foreach (MemberNode m in cd.Members)
+                                if (m.Kind == MemberKind.Method && m.Returns == null && m.Name != null &&
+                                    (m.Modifiers & (Modifiers.Private | Modifiers.Protected)) == 0)
+                                    NoResults(_c.Text(cd.Name) + ":" + _c.Text(m.Name), m.Name);
+                    }
                     return true;
                 case AssignStat a:
                     Assignment(a);
@@ -72,6 +91,10 @@ namespace Lluna.Lint
                     return true;
             }
         }
+
+        /// <summary>LN5005 (<see cref="LlunaOptions.WrittenResults"/>): an exported function or public method infers its results.</summary>
+        private void NoResults(string name, Node at) =>
+            _c.Report(5005, Severity.Warning, at.Span, "'" + name + "' is exported without written results: write them (': void' when it returns nothing).");
 
         private string PathText(FunctionStat f)
         {

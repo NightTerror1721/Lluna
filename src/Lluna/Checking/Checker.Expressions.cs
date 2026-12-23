@@ -20,6 +20,7 @@ namespace Lluna.Checking
             if (e is CallExpr || (e is LiteralExpr l && l.Kind == LiteralKind.Vararg))
             {
                 TypePack p = Pack(e, expected);
+                if (e is CallExpr call && IsVoid(p)) return VoidUsed(call);
                 return At(p, 0);
             }
             TypeId t = Single(e, expected);
@@ -44,16 +45,42 @@ namespace Lluna.Checking
             }
         }
 
-        /// <summary>Values of an expression list (all but the last truncated to one value), with expected types per slot.</summary>
-        private TypePack List(IReadOnlyList<Expr> exprs, IReadOnlyList<TypeId>? expected, TypeId expectedTail)
+        /// <summary>
+        /// Values of an expression list (all but the last truncated to one value), with expected types per slot. A call
+        /// to a <c>void</c> function last in the list is an error (LN2019) unless <paramref name="forward"/> (a <c>return</c>).
+        /// </summary>
+        private TypePack List(IReadOnlyList<Expr> exprs, IReadOnlyList<TypeId>? expected, TypeId expectedTail, bool forward = false)
         {
             if (exprs.Count == 0) return TypePack.Empty;
             var types = new List<TypeId>(exprs.Count);
             for (int i = 0; i < exprs.Count - 1; i++)
                 types.Add(Expr(exprs[i], ExpectedAt(expected, expectedTail, i)));
             TypePack last = Pack(exprs[exprs.Count - 1], ExpectedAt(expected, expectedTail, exprs.Count - 1));
+            if (!forward && exprs[exprs.Count - 1] is CallExpr lastCall && IsVoid(last))
+            {
+                types.Add(VoidUsed(lastCall));
+                return new TypePack(types.ToArray(), TypeId.None);
+            }
             types.AddRange(last.Types);
             return new TypePack(types.ToArray(), last.Tail);
+        }
+
+        private static bool IsVoid(TypePack p) => p.Count == 0 && !p.HasTail;
+
+        /// <summary>The values of a multi-value expression whose values are used (an argument, a constructor item): a <c>void</c> call is LN2019.</summary>
+        private TypePack ValuesOf(Expr e, TypeId expected)
+        {
+            TypePack p = Pack(e, expected);
+            return e is CallExpr call && IsVoid(p) ? new TypePack(new[] { VoidUsed(call) }, TypeId.None) : p;
+        }
+
+        /// <summary>LN2019: the value of a call to a function that returns nothing (plan §12.1).</summary>
+        private TypeId VoidUsed(CallExpr call)
+        {
+            string callee = _src.ToString(call.Callee.Span) + (call.Method != null ? ":" + Text(call.Method) : "");
+            if (callee.Length > 40) callee = callee.Substring(0, 37) + "...";
+            Error(2019, call.Span, "'" + callee + "' returns nothing (void): its value cannot be used.");
+            return _t.Error;
         }
 
         private static TypeId ExpectedAt(IReadOnlyList<TypeId>? expected, TypeId tail, int i) =>
@@ -515,6 +542,7 @@ namespace Lluna.Checking
                 case TokenKind.Plus: case TokenKind.Minus: case TokenKind.Star: case TokenKind.Percent: case TokenKind.SlashSlash:
                     if (anyLike) return _t.Any;
                     if (!IsNumeric(l) || !IsNumeric(r)) return OperatorError(b, l, r);
+                    if (UnitResult(b.Op, l, r) is TypeId unit) return unit;
                     TypeKind lk = NumericKind(l), rk = NumericKind(r);
                     if (lk == TypeKind.Integer && rk == TypeKind.Integer) return _t.Integer;
                     if (lk == TypeKind.Float || rk == TypeKind.Float) return _t.Float;
@@ -541,6 +569,25 @@ namespace Lluna.Checking
                 default:
                     return _t.Error;
             }
+        }
+
+        /// <summary>
+        /// Distinct numbers are units of measure: <c>D + D</c>, <c>D - D</c>, <c>D % D</c>, <c>D * n</c>, <c>n * D</c>,
+        /// <c>D // n</c> and <c>D % n</c> give <c>D</c>; <c>D // D</c> gives the base. Null: no unit survives.
+        /// </summary>
+        private TypeId? UnitResult(TokenKind op, TypeId l, TypeId r)
+        {
+            bool lu = IsMeasure(l), ru = IsMeasure(r);
+            if (!lu && !ru) return null;
+            if (lu && ru) return _t.Resolve(l) == _t.Resolve(r) && op != TokenKind.Star && op != TokenKind.SlashSlash ? l : (TypeId?)null;
+            if (lu) return op == TokenKind.Star || op == TokenKind.SlashSlash || op == TokenKind.Percent ? l : (TypeId?)null;
+            return op == TokenKind.Star ? r : (TypeId?)null;
+        }
+
+        private bool IsMeasure(TypeId t)
+        {
+            TypeInfo info = _t[_t.Resolve(t)];
+            return info.Kind == TypeKind.Distinct && info.Int != TypeTable.ClassMarker && !info.Bool && IsNumeric(t);
         }
 
         /// <summary>
@@ -740,7 +787,7 @@ namespace Lluna.Checking
                 }
                 if (i == t.Fields.Count - 1 && IsMulti(f.Value))
                 {
-                    TypePack p = Pack(f.Value, info.Element);
+                    TypePack p = ValuesOf(f.Value, info.Element);
                     foreach (TypeId v in p.Types) CheckAssignable(v, info.Element, f.Value.Span);
                     if (p.HasTail) CheckAssignable(p.Tail, info.Element, f.Value.Span);
                     continue;
@@ -873,7 +920,7 @@ namespace Lluna.Checking
                 {
                     if (i == t.Fields.Count - 1 && IsMulti(f.Value))
                     {
-                        TypePack p = Pack(f.Value, TypeId.None);
+                        TypePack p = ValuesOf(f.Value, TypeId.None);
                         foreach (TypeId v in p.Types) positional.Add(Widen(v));
                         if (p.HasTail) positional.Add(Widen(p.Tail));
                     }

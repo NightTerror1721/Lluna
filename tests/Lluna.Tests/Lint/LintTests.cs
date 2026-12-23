@@ -187,7 +187,7 @@ return M
             CompileResult r = Compile(src, o);
             Assert.That(r.Diagnostics.Items.Select(d => d.Id + "@" + r.Tree.Source.GetLinePosition(d.Span.Start).Line),
                 Is.EqualTo(new[] { "POP0003@4", "POP0002@6", "LN3015@8", "LN3016@10" }));
-            Assert.That(hook.Seen, Is.EqualTo(new[] { "M.tick fun(dt: integer): ()" }));
+            Assert.That(hook.Seen, Is.EqualTo(new[] { "M.tick fun(dt: integer): void" }));
             r = Compile("@hook('OnTick')\nlocal function f() end\nreturn f\n", o);
             Assert.That(Codes(r), Is.Empty);
             string lua = Encoding.UTF8.GetString(r.Output!);

@@ -246,12 +246,12 @@ print(UnitKind:name(UnitKind.Brave), ok, u)
             Assert.That(lib.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
             string? d = LlunaCompiler.WriteDeclarations(lib);
             Assert.That(d, Is.Not.Null);
-            Assert.That(d, Does.Contain("declare class Squad\n  grow(n: integer): ()\n  size: integer\nend\n"));
+            Assert.That(d, Does.Contain("declare class Squad\n  grow(n: integer): void\n  size: integer\nend\n"));
             Assert.That(d, Does.Contain("declare type Id = distinct integer\n"));
             Assert.That(d, Does.Contain("declare enum Stance: integer\n  Hold = 1, Guard = 2\nend\n"));
             Assert.That(d, Does.Contain("declare function make(): Squad\n"));
             Assert.That(d, Does.Contain("declare function id(n: integer): Id\n"));
-            Assert.That(d, Does.Contain("declare global Squad: { readonly grow: fun(self: Squad, n: integer): (), readonly new: fun(): Squad }\n"));
+            Assert.That(d, Does.Contain("declare global Squad: { readonly grow: fun(self: Squad, n: integer): void, readonly new: fun(): Squad }\n"));
             Assert.That(d, Does.Not.Contain("declare global Stance"));
             var files = new Dictionary<string, string>(Files);
             files.Remove("lib/squads.lluna");
