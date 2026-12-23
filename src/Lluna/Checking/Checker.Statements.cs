@@ -787,15 +787,51 @@ namespace Lluna.Checking
                 }
                 default:
                 {
-                    Symbol? s = Target(cond, input);
-                    if (s == null) return input.Clone();
-                    TypeId t = CurrentOf(s, input);
-                    if (t == _unassigned) return input.Clone();
-                    Flow f = input.Clone();
+                    Flow f = truth ? LinksPresent(cond, input) : input.Clone();
+                    Symbol? s = Target(cond, f);
+                    if (s == null) return f;
+                    TypeId t = CurrentOf(s, f);
+                    if (t == _unassigned) return f;
                     f.Set(s, truth ? _t.RemoveNil(t, falsy: true) : _t.FalsyPart(t));
                     return f;
                 }
             }
+        }
+
+        /// <summary>
+        /// A copy of <paramref name="input"/> for when the value of <paramref name="e"/> is known not to be nil. If it is
+        /// an optional chain (v0.10), every link ran, so the target of each <c>?.</c>, <c>?.[k]</c> and <c>?:</c> is not
+        /// nil either: <c>if a?.b then a.b() end</c>.
+        /// </summary>
+        private Flow LinksPresent(Expr e, Flow input)
+        {
+            Flow f = input.Clone();
+            List<Expr>? targets = null;
+            for (int depth = 0; depth < 64; depth++)
+            {
+                Expr? target;
+                bool optional;
+                switch (e)
+                {
+                    case FieldExpr fe: target = fe.Target; optional = fe.Optional; break;
+                    case IndexExpr ie: target = ie.Target; optional = ie.Optional; break;
+                    case CallExpr ce: target = ce.Callee; optional = ce.Optional; break;
+                    case NonNilExpr nn: target = nn.Operand; optional = false; break;
+                    default: target = null; optional = false; break;
+                }
+                if (target == null) break;
+                if (optional) (targets ??= new List<Expr>()).Add(target);
+                e = target;
+            }
+            if (targets == null) return f;
+            for (int i = targets.Count - 1; i >= 0; i--) // the root first, so that a field path is read from its narrowed table
+            {
+                Symbol? s = Target(targets[i], f);
+                if (s == null) continue;
+                TypeId t = CurrentOf(s, f);
+                if (t != _unassigned) f.Set(s, _t.RemoveNil(t));
+            }
+            return f;
         }
 
         /// <summary>A narrowable reference: a name (local, parameter, global).</summary>
@@ -854,9 +890,18 @@ namespace Lluna.Checking
 
         private Flow Equality(BinaryExpr b, bool equal, Flow input)
         {
-            if (TryNarrowEquality(b.Left, b.Right, equal, input, out Flow? f) || TryNarrowEquality(b.Right, b.Left, equal, input, out f))
+            // 'a?.b ~= nil', 'a?.kind == "x"': the chain ran to its end
+            Flow present = Present(b.Right, equal) ? LinksPresent(b.Left, input) : Present(b.Left, equal) ? LinksPresent(b.Right, input) : input;
+            if (TryNarrowEquality(b.Left, b.Right, equal, present, out Flow? f) || TryNarrowEquality(b.Right, b.Left, equal, present, out f))
                 return f!;
-            return input.Clone();
+            return present == input ? input.Clone() : present;
+        }
+
+        /// <summary>Whether comparing with <paramref name="other"/> (<c>==</c> when <paramref name="equal"/>) shows the other side is not nil.</summary>
+        private bool Present(Expr other, bool equal)
+        {
+            TypeId literal = LiteralOf(other);
+            return !literal.IsNone && (literal == _t.Nil) != equal;
         }
 
         private bool TryNarrowEquality(Expr subject, Expr other, bool equal, Flow input, out Flow? result)

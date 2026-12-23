@@ -201,6 +201,33 @@ print(f)
 end
 print(f)
 ", new[] { 2005 }).SetName("optional_chain_tests_do_not_narrow_the_plain_path"),
+            new TestCaseData(@"local function f(a: { b: fun(): integer }?, c: { d: { e: integer }? }?, g: { h: integer?, flag: boolean }?,
+                 m: { [string]: integer }?, o: { x: integer, m: fun(self: any): integer? }?, v: { k: integer | string }?)
+  if a?.b then a.b() end
+  if a?.b ~= nil then a.b() end
+  if c?.d?.e then print(c.d.e + 1) end
+  if c?.d then print(c.d.e) end
+  if g?.h then print(g.h + 1) end
+  if g?.flag == false then print(g.h) end
+  if m?.[""k""] then print(m.k) end
+  if o?:m() then print(o.x) end
+  if v?.k is integer then print(v.k + 1) end
+  local ok = a?.b and a.b()
+  if not a?.b then return ok end
+  return a.b()
+end
+print(f)
+", System.Array.Empty<int>()).SetName("optional_chain_tests_narrow_their_links"),
+            new TestCaseData(@"local function f(a: { b: fun(): integer }?, g: { h: integer }?, v: { k: integer | string }?)
+  if not a?.b then print(a.b) end
+  if a?.b then else a.b() end
+  if a?.b or g then a.b() end
+  if v?.k is integer? then print(v.k) end
+  local x = a?.b
+  if x then a.b() end
+end
+print(f)
+", new[] { 2201, 2201, 2201, 2201, 2201 }).SetName("optional_chain_links_stay_nil_able_otherwise"),
             new TestCaseData(@"--!nocheck
 local function get() return nil end
 local flag = false

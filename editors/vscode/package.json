@@ -2,7 +2,7 @@
   "name": "lluna-vscode",
   "displayName": "Lluna",
   "description": "Lluna (typed Lua 5.5): highlighting, diagnostics, hover, go to definition, rename and completion.",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "publisher": "nightterror",
   "license": "MIT",
   "repository": {

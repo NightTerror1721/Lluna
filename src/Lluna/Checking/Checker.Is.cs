@@ -561,6 +561,7 @@ namespace Lluna.Checking
         /// <summary>Narrowing by <c>x is T</c>: the members of x that fit T (or T where it refines a member), or the others.</summary>
         private Flow NarrowIs(IsExpr i, bool truth, Flow input)
         {
+            if (truth && !_t.ContainsNil(IsTarget(i))) input = LinksPresent(i.Operand, input); // 'a?.b is T': the chain ran
             Symbol? s = Target(i.Operand, input);
             if (s == null) return input.Clone();
             TypeId t = CurrentOf(s, input);
