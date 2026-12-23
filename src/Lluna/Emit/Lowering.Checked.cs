@@ -1,5 +1,6 @@
 #nullable enable
 
+using System.Collections.Generic;
 using System.Text;
 using Lluna.Binding;
 using Lluna.Checking;
@@ -21,6 +22,7 @@ namespace Lluna.Emit
         /// <summary>Inserts the parameter checks of <paramref name="f"/>, named <paramref name="name"/> in messages.</summary>
         private void ParamChecks(FunctionBody f, string name)
         {
+            Defaults(f);
             if (_checked == null || f.HeaderEnd < 0) return;
             var sb = new StringBuilder();
             int index = 0;
@@ -113,6 +115,48 @@ namespace Lluna.Emit
             Expr(nn.Operand);
             Replace(nn.Operand.Span.End, nn.Span.End, ")");
             return true;
+        }
+
+        /// <summary>Checked-mode cast helpers by target: name, tests and the type's display.</summary>
+        private readonly Dictionary<string, (string Name, IsTest[] Tests, string Display)> _casts =
+            new Dictionary<string, (string, IsTest[], string)>(System.StringComparer.Ordinal);
+
+        /// <summary>
+        /// <c>x as T</c> in checked mode, when it narrows and T can be tested (plan §12.4): <c>__lluna_asN(x)</c> returns x
+        /// or raises "cast to 'T' failed". True when done.
+        /// </summary>
+        private bool CastCheck(CastExpr c)
+        {
+            if (_checked == null || !_checked.CastTests.TryGetValue(c, out CastTest? test)) return false;
+            IsTest[] tests = test.Tests;
+            string display = test.Display;
+            var key = new StringBuilder(display);
+            foreach (IsTest t in tests) key.Append('|').Append(t.Kind).Append(':').Append(t.Text);
+            if (!_casts.TryGetValue(key.ToString(), out var cast))
+            {
+                cast = ("__lluna_as" + (_casts.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), tests, display);
+                _casts[key.ToString()] = cast;
+                foreach (IsTest t in tests)
+                    if (t.IsStructured) Helper(t);
+            }
+            Replace(c.Operand.Span.Start, c.Operand.Span.Start, cast.Name + "(");
+            Expr(c.Operand);
+            Replace(c.Operand.Span.End, c.Span.End, ClassList(tests, false) + ")");
+            return true;
+        }
+
+        private string CastDefinitions()
+        {
+            if (_casts.Count == 0) return "";
+            var sb = new StringBuilder("local ");
+            int i = 0;
+            foreach (var cast in _casts.Values) sb.Append(i++ > 0 ? ", " : "").Append(cast.Name);
+            sb.Append(' ');
+            foreach (var cast in _casts.Values)
+                sb.Append(cast.Name).Append(" = function(v").Append(ClassList(cast.Tests, true)).Append(") if ").Append(IsCondition(cast.Tests, "v", inHelper: true))
+                  .Append(" then return v end ").Append(G("error")).Append('(').Append(Quote("cast to '" + cast.Display + "' failed (got "))
+                  .Append(" .. ").Append(G("type")).Append("(v) .. \")\", 2) end ");
+            return sb.ToString();
         }
 
         /// <summary><c>assertNever(x)</c> → <c>__lluna_never(x)</c> in checked mode; true when done.</summary>

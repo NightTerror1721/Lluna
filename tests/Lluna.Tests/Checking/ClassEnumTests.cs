@@ -363,7 +363,7 @@ local a = x is { n: integer }
 local b = x is Box<integer>
 local c = get() is (string | integer)
 local d = x is integer[]
-", new[] { 4017, 4017, 4018, 4017 }).SetName("is_errors"),
+", new[] { 4017, 4018 }).SetName("is_errors"), // table types are testable since 0.9 (plan §12.4)
             new TestCaseData(@"class K
   __index(k: string): integer
     return 1

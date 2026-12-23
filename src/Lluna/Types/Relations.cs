@@ -16,6 +16,9 @@ namespace Lluna.Types
 
         public Relations(TypeTable table) => _t = table;
 
+        /// <summary>Forgets the relations computed so far (a pending function type got its results).</summary>
+        public void Clear() => _cache.Clear();
+
         /// <summary>When true (<c>--!nonstrict</c>), function parameters are compared bivariantly.</summary>
         public bool BivariantParameters { get; set; }
 

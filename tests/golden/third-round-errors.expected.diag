@@ -1,0 +1,7 @@
+third-round-errors.lluna:8:9: error LN4107: 'match' does not cover Order.Build | Order.Attack: add 'when' cases for it or an 'else'.
+third-round-errors.lluna:11:9: error LN4107: 'match' does not cover string: add 'when' cases for it or an 'else'.
+third-round-errors.lluna:16:47: error LN2001: Type '"s"' is not assignable to type 'integer'.
+third-round-errors.lluna:17:60: error LN2009: Operator '+' cannot be applied to 'integer' and 'integer?'.
+third-round-errors.lluna:19:1: error LN2009: Operator '+' cannot be applied to 'string' and '1'.
+third-round-errors.lluna:21:3: error LN2006: Property 'n' is read-only.
+third-round-errors.lluna:22:73: warning LN2302: Cast from 'fun(): integer' to 'integer | string' is never valid at run time.

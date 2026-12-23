@@ -27,7 +27,9 @@ namespace Lluna.Syntax
         private int _pos;
         private int _depth;
         private int _blockDepth;
+        private int _armDepth = -1; // the block depth of the innermost match arm's body
         private bool _inVarargFunction = true; // the main chunk is vararg
+        private bool _inDefault; // a parameter default: its '...' would be the enclosing function's, but it runs inside the function
         private bool _depthReported;
 
         private Parser(SourceText source, SourceKind kind, DiagnosticBag diagnostics, List<Token> tokens)
@@ -43,7 +45,7 @@ namespace Lluna.Syntax
         /// <summary>Lexes and parses <paramref name="source"/>.</summary>
         public static SyntaxTree Parse(SourceText source, SourceKind kind, DiagnosticBag diagnostics)
         {
-            List<Token> tokens = Lexer.Tokenize(source, diagnostics, out IReadOnlyList<Comment> comments);
+            List<Token> tokens = Lexer.Tokenize(source, diagnostics, out IReadOnlyList<Comment> comments, compound: kind != SourceKind.Lua);
             int firstToken = tokens[0].Span.Start;
             // Bad tokens were reported by the lexer; the parser never sees them.
             tokens.RemoveAll(t => t.Kind == TokenKind.BadToken);
@@ -186,7 +188,7 @@ namespace Lluna.Syntax
             var statements = new List<Stat>();
             ReturnStat? ret = null;
             _blockDepth++;
-            while (!BlockFollow(Kind, true))
+            while (!BlockFollow(Kind, true) && !ArmEnds())
             {
                 if (Kind == TokenKind.Return)
                 {
@@ -257,7 +259,7 @@ namespace Lluna.Syntax
         {
             int mark = _pos;
             int depth = _depth;
-            bool vararg = _inVarargFunction;
+            bool vararg = _inVarargFunction, inDefault = _inDefault;
             int blockDepth = _blockDepth;
             try
             {
@@ -267,6 +269,7 @@ namespace Lluna.Syntax
             {
                 _depth = depth;
                 _inVarargFunction = vararg;
+                _inDefault = inDefault;
                 _blockDepth = blockDepth;
                 Recover(mark);
                 return null;
@@ -392,6 +395,13 @@ namespace Lluna.Syntax
                     {
                         if (IsWord("global") && IsGlobalStart(PeekToken()))
                             return ParseGlobal();
+                        if (Lluna && IsWord("match") && MayStartMatch() && TryParseMatch(start) is MatchStat match)
+                            return match;
+                        if (Lluna && IsWord("continue") && !ContinuesExpression())
+                        {
+                            Advance();
+                            return new ContinueStat(From(start));
+                        }
                         if (Lluna)
                         {
                             Stat? decl = TryParseDeclaration(start, Array.Empty<AttributeNode>());
@@ -406,6 +416,133 @@ namespace Lluna.Syntax
             finally
             {
                 Leave();
+            }
+        }
+
+        /// <summary>
+        /// After a name at statement start: whether the next token continues an expression statement (assignment, call,
+        /// field, index, method, <c>!</c>, explicit type arguments). Otherwise the name alone is no Lua statement, so a
+        /// contextual word there (<c>continue</c>) is the Lluna statement.
+        /// </summary>
+        private bool ContinuesExpression()
+        {
+            Token next = PeekToken();
+            switch (next.Kind)
+            {
+                case TokenKind.Equal:
+                case TokenKind.Comma:
+                case TokenKind.OpenParen:
+                case TokenKind.Dot:
+                case TokenKind.OpenBracket:
+                case TokenKind.Colon:
+                case TokenKind.String:
+                case TokenKind.OpenBrace:
+                case TokenKind.Bang:
+                case TokenKind.Question:
+                    return true;
+                case TokenKind.ColonColon:
+                    return PeekToken(2).Kind == TokenKind.Less;
+                default:
+                    return TokenKinds.CompoundOperator(next.Kind) != TokenKind.BadToken;
+            }
+        }
+
+        /// <summary>
+        /// <c>match</c> followed by a token that cannot start its subject is an expression statement (<c>match = 1</c>,
+        /// <c>match.x()</c>); <c>match (x)</c>, <c>match "s"</c> and <c>match {…}</c> may be either (a call in Lua).
+        /// </summary>
+        private bool MayStartMatch()
+        {
+            switch (PeekToken().Kind)
+            {
+                case TokenKind.Equal:
+                case TokenKind.Comma:
+                case TokenKind.Dot:
+                case TokenKind.OpenBracket:
+                case TokenKind.Colon:
+                case TokenKind.Bang:
+                case TokenKind.Question:
+                    return false;
+                case TokenKind.ColonColon:
+                    return PeekToken(2).Kind != TokenKind.Less;
+                default:
+                    return TokenKinds.CompoundOperator(PeekToken().Kind) == TokenKind.BadToken;
+            }
+        }
+
+        /// <summary>
+        /// <c>match exp {when case {',' case} then block} [else block] end</c>, <c>case ::= exp | 'is' type</c>. The
+        /// subject is parsed speculatively: when no <c>when</c> follows it, everything is undone and null returned
+        /// (the statement is Lua's: <c>match(x)</c>).
+        /// </summary>
+        private MatchStat? TryParseMatch(int start)
+        {
+            int pos = _pos, diagnostics = _diagnostics.Count, erasures = _erasures.Count, lowerings = _lowerings.Count, separators = _separators.Count;
+            Token open = Advance();
+            Expr? subject = null;
+            try { subject = ParseExpr(); }
+            catch (SyntaxError) { }
+            if (subject == null || !IsWord("when"))
+            {
+                _pos = pos;
+                _diagnostics.Truncate(diagnostics);
+                _erasures.RemoveRange(erasures, _erasures.Count - erasures);
+                _lowerings.RemoveRange(lowerings, _lowerings.Count - lowerings);
+                _separators.RemoveRange(separators, _separators.Count - separators);
+                return null;
+            }
+            var arms = new List<MatchArm>();
+            while (IsWord("when"))
+            {
+                int armStart = Current.Span.Start;
+                Advance();
+                var cases = new List<MatchCase>();
+                do
+                {
+                    int caseStart = Current.Span.Start;
+                    if (IsWord("is") && StartsType(PeekToken()))
+                    {
+                        Advance();
+                        TypeNode type = ParseType();
+                        cases.Add(new MatchCase(From(caseStart), null, new IsExpr(From(caseStart), subject, type)));
+                    }
+                    else
+                    {
+                        cases.Add(new MatchCase(From(caseStart), ParseExpr(), null));
+                    }
+                } while (Accept(TokenKind.Comma));
+                Expect(TokenKind.Then);
+                TextSpan head = From(armStart);
+                int outer = _armDepth;
+                _armDepth = _blockDepth + 1;
+                Block body;
+                try { body = ParseBlock(); }
+                finally { _armDepth = outer; }
+                arms.Add(new MatchArm(From(armStart), cases, head, body));
+            }
+            Block? elseBody = null;
+            if (Accept(TokenKind.Else)) elseBody = ParseBlock();
+            ExpectMatch(TokenKind.End, open);
+            return new MatchStat(From(start), subject, arms, elseBody);
+        }
+
+        /// <summary>The blocks of a match arm end at the next <c>when</c> (unless it starts an assignment: <c>when = 1</c>).</summary>
+        /// <summary>
+        /// <c>when</c> starts the next arm (R13): at the arm's own statement level and followed, on the same line, by a token
+        /// that can start a case (so <c>when = 1</c>, <c>t.when</c> and <c>return when</c> keep the name).
+        /// </summary>
+        private bool ArmEnds() => _blockDepth == _armDepth && IsWord("when") && !PeekToken().StartsLine && StartsCase(PeekToken().Kind);
+
+        private static bool StartsCase(TokenKind k)
+        {
+            switch (k)
+            {
+                case TokenKind.Name: case TokenKind.Number: case TokenKind.String: case TokenKind.Nil: case TokenKind.True: case TokenKind.False:
+                case TokenKind.OpenParen: case TokenKind.OpenBrace: case TokenKind.Minus: case TokenKind.Not: case TokenKind.Hash: case TokenKind.Tilde:
+                case TokenKind.Function: case TokenKind.DotDotDot:
+                    return true;
+                default:
+                    return false;
             }
         }
 
@@ -590,12 +727,12 @@ namespace Lluna.Syntax
         {
             int start = Current.Span.Start;
             Advance(); // return
-            IReadOnlyList<Expr> values = BlockFollow(Kind, true) || Kind == TokenKind.Semicolon
+            IReadOnlyList<Expr> values = BlockFollow(Kind, true) || ArmEnds() || Kind == TokenKind.Semicolon
                 ? (IReadOnlyList<Expr>)Array.Empty<Expr>()
                 : ParseExprList();
             Accept(TokenKind.Semicolon);
             var ret = new ReturnStat(From(start), values);
-            if (!BlockFollow(Kind, true))
+            if (!BlockFollow(Kind, true) && !ArmEnds())
                 throw Error(1010, Current.Span, "Expected <eof>, found " + Describe(Current) + "."); // return must end a block
             return ret;
         }
@@ -612,6 +749,16 @@ namespace Lluna.Syntax
                 Expect(TokenKind.Equal);
                 List<Expr> values = ParseExprList();
                 return new AssignStat(From(start), targets, values);
+            }
+            TokenKind op = TokenKinds.CompoundOperator(Kind);
+            if (op != TokenKind.BadToken)
+            {
+                Expr target = CheckAssignable(first);
+                if (_source.GetLinePosition(target.Span.Start).Line != _source.GetLinePosition(target.Span.End).Line)
+                    _diagnostics.Error(1036, target.Span, "The target of a compound assignment must be written on one line (it is read again there).");
+                Token opToken = Advance();
+                Expr value = ParseExpr();
+                return new CompoundAssignStat(From(start), new BinaryExpr(From(start), op, target, value), opToken.Span);
             }
             if (first is CallExpr)
                 return new CallStat(From(start), first);
@@ -644,8 +791,9 @@ namespace Lluna.Syntax
                 Erase(colon, LastEnd);
             }
             int headerEnd = LastEnd;
-            bool outer = _inVarargFunction;
+            bool outer = _inVarargFunction, outerDefault = _inDefault;
             _inVarargFunction = parameters.Count > 0 && parameters[parameters.Count - 1].IsVararg;
+            _inDefault = false;
             Block body;
             try
             {
@@ -655,6 +803,7 @@ namespace Lluna.Syntax
             finally
             {
                 _inVarargFunction = outer;
+                _inDefault = outerDefault;
             }
             return new FunctionBody(From(start), typeParams, parameters, returns, body) { HeaderEnd = headerEnd };
         }
@@ -688,7 +837,18 @@ namespace Lluna.Syntax
                 }
                 if (typeOnly)
                 {
-                    list.Add(ParseSignatureParam());
+                    Param p = ParseSignatureParam();
+                    list.Add(p);
+                    if (Lluna && Kind == TokenKind.Equal && p.Name != null)
+                    {
+                        Advance();
+                        bool outerDefault = _inDefault;
+                        _inDefault = true;
+                        Expr value;
+                        try { value = ParseExpr(); } // nothing runs it: only a function with a body sets a default
+                        finally { _inDefault = outerDefault; }
+                        NoBodyDefault(p.Name, value.Span);
+                    }
                 }
                 else
                 {
@@ -702,12 +862,32 @@ namespace Lluna.Syntax
                         optional = true;
                     }
                     TypeNode? type = ParseOptionalAnnotation();
-                    list.Add(new Param(From(start), name, false, optional, type));
+                    Expr? defaultValue = null;
+                    if (Lluna && Kind == TokenKind.Equal)
+                    {
+                        int equal = Current.Span.Start;
+                        Advance();
+                        bool outerDefault = _inDefault;
+                        _inDefault = true;
+                        try { defaultValue = ParseExpr(); }
+                        finally { _inDefault = outerDefault; }
+                        Erase(equal, LastEnd); // the lowering sets it after the header (plan §12.6 D2)
+                        if (optional)
+                            _diagnostics.Error(1034, TextSpan.FromBounds(equal, LastEnd), "Parameter '" + _source.ToString(name.Span) +
+                                                                                    "' has a default: write it without '?'.");
+                        if (_source.GetLinePosition(defaultValue.Span.Start).Line != _source.GetLinePosition(defaultValue.Span.End).Line)
+                            _diagnostics.Error(1032, defaultValue.Span, "A parameter default must be written on one line.");
+                    }
+                    list.Add(new Param(From(start), name, false, optional, type, defaultValue));
                 }
                 if (!Accept(TokenKind.Comma)) break;
             }
             return list;
         }
+
+        private void NoBodyDefault(NameNode name, TextSpan span) =>
+            _diagnostics.Error(1033, span, "Parameter '" + _source.ToString(name.Span) + "' has a default but its function has no body: write '" +
+                                           _source.ToString(name.Span) + "?' instead.");
 
         private TypeNode? ParseTypeOnlyColon() => Accept(TokenKind.Colon) ? ParseType() : null;
 
@@ -846,7 +1026,9 @@ namespace Lluna.Syntax
                     Advance();
                     return new LiteralExpr(From(start), LiteralKind.False);
                 case TokenKind.DotDotDot:
-                    if (!_inVarargFunction)
+                    if (_inDefault)
+                        _diagnostics.Error(1035, Current.Span, "A parameter default cannot use '...' (the default is set inside the function).");
+                    else if (!_inVarargFunction)
                         throw Error(1013, Current.Span, "Cannot use '...' outside a vararg function.");
                     Advance();
                     return new LiteralExpr(From(start), LiteralKind.Vararg);
@@ -1659,6 +1841,10 @@ namespace Lluna.Syntax
             }
             int headerEnd = LastEnd;
             Block? body = null;
+            if (!withBody)
+                foreach (Param p in parameters)
+                    if (p.Default != null)
+                        NoBodyDefault(p.Name!, p.Default.Span);
             if (withBody)
             {
                 bool outer = _inVarargFunction;

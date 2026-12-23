@@ -712,7 +712,8 @@ namespace Lluna.Checking
         /// Checks a function body and returns its type. <paramref name="expected"/> gives contextual parameter and
         /// result types; <paramref name="self"/> is the type of the implicit <c>self</c> of a method.
         /// </summary>
-        private TypeId Function(FunctionBody body, TypeId expected, TypeId self, TextSpan span, Symbol? recursive = null, Symbol? owner = null, string? field = null)
+        private TypeId Function(FunctionBody body, TypeId expected, TypeId self, TextSpan span, Symbol? recursive = null, Symbol? owner = null, string? field = null,
+            ClassMember? method = null)
         {
             TypeInfo? context = null;
             bool untyped = false; // expected 'function' or 'any': parameters are 'any' without a strict-mode error
@@ -737,6 +738,7 @@ namespace Lluna.Checking
             {
                 ps.Add(new FuncParam("self", self, false));
                 contextIndex = 1;
+                if (_bind.SelfParameters.TryGetValue(body, out Symbol? selfSymbol)) _types[selfSymbol] = self; // defaults may read it
             }
             TypeId vararg = TypeId.None;
             foreach (Param p in body.Parameters)
@@ -747,6 +749,8 @@ namespace Lluna.Checking
                     type = p.IsVararg ? (context.VarargParam.IsNone ? _t.Any : context.VarargParam)
                         : contextIndex < context.Params.Length ? context.Params[contextIndex].Type
                         : context.VarargParam.IsNone ? _t.Any : context.VarargParam;
+                else if (p.Default != null)
+                    type = DefaultType(p.Default, paramSymbols);
                 else
                 {
                     if (_strict && !p.IsVararg && !untyped)
@@ -760,11 +764,20 @@ namespace Lluna.Checking
                         paramSymbols.Add((vs, _t.Shape(new[] { new ShapeField("n", _t.Integer, false, false) }, _t.Integer, type)));
                     continue;
                 }
-                bool optional = p.Optional || (context != null && contextIndex < context.Params.Length && context.Params[contextIndex].Optional) ||
+                bool optional = p.Optional || p.Default != null ||
+                    (context != null && contextIndex < context.Params.Length && context.Params[contextIndex].Optional) ||
                     (p.Type == null && context == null && !_strict); // --!nonstrict: untyped parameters may be omitted, as in Lua
                 ps.Add(new FuncParam(p.Name != null ? Text(p.Name) : null, type, optional));
                 if (p.Name != null && _bind.Declarations.TryGetValue(p.Name, out Symbol? sym))
-                    paramSymbols.Add((sym, optional ? _t.Optional(type) : type));
+                {
+                    TypeId inside = optional ? _t.Optional(type) : type;
+                    if (p.Default != null)
+                    {
+                        _defaulted[sym] = type;
+                        inside = DefaultedInside(inside, p.Type == null && context == null ? type : DefaultType(p.Default, paramSymbols));
+                    }
+                    paramSymbols.Add((sym, inside));
+                }
                 contextIndex++;
             }
             bool inferResults = _inferResults;
@@ -772,10 +785,18 @@ namespace Lluna.Checking
             TypePack? declared = body.Returns != null ? _resolver.Pack(body.Returns) : inferResults ? null : context?.Results;
             if (body.Returns == null && declared is TypePack ctx && IsVoid(ctx)) declared = null; // a callback may return a value where void is expected
             FuncParam[] parameters = ps.ToArray();
-            var shape = new BodyShape(body, declared, vararg, self, paramSymbols, span, _ctorPending);
+            var shape = new BodyShape(body, declared, vararg, self, paramSymbols, span, _ctorPending) { Prepass = method != null && _methodPrepass > 0 };
             _ctorPending = null;
             Recursion? self2 = null;
             if (recursive != null) self2 = new Recursion(recursive);
+            else if (method != null)
+            {
+                // a class method without written results (plan §12.1): its type is pending until this body gives them
+                Symbol? selfSymbol = null;
+                if (!self.IsNone) _bind.SelfParameters.TryGetValue(body, out selfSymbol);
+                _bind.Declarations.TryGetValue(method.Owner.Decl.Name, out Symbol? classSymbol);
+                self2 = new Recursion(classSymbol, method.Name, selfSymbol, method.Type);
+            }
             else if (owner != null && field != null)
             {
                 // 'function M:f()' calls itself as 'self:f()': 'self' follows the table while its type is assumed
@@ -788,14 +809,14 @@ namespace Lluna.Checking
                 TypePack assumed = declared ?? _t.AnyPack;
                 if (declared == null && _strict && Mentions(body.Body, self2))
                 {
-                    if (self2.Self != null) shape.SelfOwner = self2.Owner;
+                    if (self2.Self != null && self2.Pending.IsNone) shape.SelfOwner = self2.Owner;
                     assumed = RecursiveResults(shape, self2, parameters, typeParams);
                 }
                 if (recursive != null) _types[recursive] = _t.Func(parameters, vararg, assumed, typeParams);
                 else Assume(self2, _t.Func(parameters, vararg, assumed, typeParams));
             }
             TypePack results = Body(shape, null)!.Value;
-            if (self2 != null && self2.Owner != null) AddField(self2.Owner, self2.Field!, _t.Any); // pending again: the caller refines it
+            if (self2 != null && self2.Owner != null && self2.Pending.IsNone) AddField(self2.Owner, self2.Field!, _t.Any); // pending again: the caller refines it
             _resolver.PopTypeParams();
             TypeId fn = _t.Func(parameters, vararg, results, typeParams);
             _functionTypes[body] = fn;
@@ -803,6 +824,31 @@ namespace Lluna.Checking
         }
 
         /// <summary>What <see cref="Body"/> needs to check a function body (again, for a recursive one).</summary>
+        /// <summary>
+        /// The type of an unannotated parameter with a default: the default's widened type, read with the parameters
+        /// before it in scope (checked again, reporting, when the body is checked).
+        /// </summary>
+        private TypeId DefaultType(Expr value, List<(Symbol Symbol, TypeId Type)> earlier)
+        {
+            foreach (var (s, t) in earlier) _types[s] = t;
+            TypeId d = _t.Error;
+            Speculate(() => d = Expr(value));
+            return Widen(d);
+        }
+
+        /// <summary>The declared type (with nil: the argument may be omitted) of each parameter with a default.</summary>
+        private readonly Dictionary<Symbol, TypeId> _defaulted = new Dictionary<Symbol, TypeId>();
+
+        /// <summary>
+        /// Inside the function a defaulted parameter is never nil, unless its default may be nil (or nil is all its type allows).
+        /// </summary>
+        private TypeId DefaultedInside(TypeId type, TypeId defaultType)
+        {
+            if (!_t.IsAnyLike(defaultType) && _t.ContainsNil(defaultType)) return type;
+            TypeId noNil = _t.RemoveNil(type);
+            return _t.KindOf(_t.Resolve(noNil)) == TypeKind.Never ? type : noNil;
+        }
+
         private sealed class BodyShape
         {
             public BodyShape(FunctionBody body, TypePack? declared, TypeId vararg, TypeId self, List<(Symbol, TypeId)> parameters, TextSpan span, ClassInfo? constructor)
@@ -824,6 +870,9 @@ namespace Lluna.Checking
             public readonly TextSpan Span;
             public readonly ClassInfo? Constructor;
 
+            /// <summary>A class method's first passes (<see cref="Checker.CheckClass"/>): returns of unknown results do not count.</summary>
+            public bool Prepass;
+
             /// <summary>A method of a module table whose results are being inferred: <c>self</c> is the table as it is now.</summary>
             public Symbol? SelfOwner;
         }
@@ -837,8 +886,9 @@ namespace Lluna.Checking
         {
             FuncCtx outerFn = _fn;
             Flow outerFlow = _flow;
-            List<Flow>? outerBreaks = _breaks;
+            List<Flow>? outerBreaks = _breaks, outerContinues = _continues;
             _breaks = null;
+            _continues = null;
             _fn = new FuncCtx(outerFn, b.Declared, b.Vararg.IsNone ? _t.Nil : b.Vararg) { Constructor = b.Constructor, Recursion = recursion };
             _flow = new Flow();
             foreach (var pair in outerFlow.Narrowings)
@@ -847,6 +897,12 @@ namespace Lluna.Checking
             if (!b.Self.IsNone && _bind.SelfParameters.TryGetValue(b.Body, out Symbol? selfSymbol))
                 _types[selfSymbol] = b.SelfOwner != null ? DeclaredType(b.SelfOwner) : b.Self;
             foreach (var (s, t) in b.Parameters) _types[s] = t;
+            foreach (Param p in b.Body.Parameters)
+                if (p.Default != null && p.Name != null && _bind.Declarations.TryGetValue(p.Name, out Symbol? ds))
+                {
+                    TypeId declared = _defaulted.TryGetValue(ds, out TypeId dt) ? dt : DeclaredType(ds);
+                    CheckAssignable(Expr(p.Default, declared), declared, p.Default.Span);
+                }
             Block(b.Body.Body);
             TypePack? results;
             if (b.Declared is TypePack d2)
@@ -866,12 +922,20 @@ namespace Lluna.Checking
                 if (kept.Count == 0 && _flow.Unreachable) kept = vague;
                 results = kept.Count == 0 && _flow.Unreachable ? (TypePack?)null : MergeReturns(kept, !_flow.Unreachable);
             }
+            else if (b.Prepass)
+            {
+                // a sibling method whose results are not known yet gives an error: such returns wait for the next pass
+                var kept = new List<TypePack>();
+                foreach (TypePack r in _fn.Returns) if (!HasError(r)) kept.Add(r);
+                results = kept.Count == 0 && _fn.Returns.Count > 0 ? UnknownResults : MergeReturns(kept, !_flow.Unreachable);
+            }
             else
             {
                 results = _strict ? MergeReturns(_fn.Returns, !_flow.Unreachable) : _t.AnyPack;
             }
             _fn = outerFn;
             _breaks = outerBreaks;
+            _continues = outerContinues;
             _flow = outerFlow;
             return results;
         }
@@ -922,6 +986,17 @@ namespace Lluna.Checking
             return SamePack(again, first) ? first : again;
         }
 
+        /// <summary>The results of a pending class method before its first pass gives them.</summary>
+        private TypePack UnknownResults => new TypePack(System.Array.Empty<TypeId>(), _t.Error);
+
+        private bool IsUnknownResults(TypePack p) => p.Count == 0 && p.Tail == _t.Error;
+
+        private bool HasError(TypePack p)
+        {
+            foreach (TypeId t in p.Types) if (_t.Resolve(t) == _t.Error) return true;
+            return p.HasTail && _t.Resolve(p.Tail) == _t.Error;
+        }
+
         private bool AnyLike(TypePack p)
         {
             foreach (TypeId t in p.Types) if (_t.IsAnyLike(t)) return true;
@@ -952,6 +1027,17 @@ namespace Lluna.Checking
                 Name = owner.Name + "." + field;
             }
 
+            /// <summary>A class method (<c>self:m()</c>, <c>C.m()</c>) whose pending function type <paramref name="pending"/> takes the results.</summary>
+            public Recursion(Symbol? owner, string field, Symbol? self, TypeId pending)
+            {
+                Owner = owner;
+                Field = field;
+                Self = self;
+                Pending = pending;
+                Name = (owner?.Name ?? "self") + ":" + field;
+            }
+
+            public readonly TypeId Pending = TypeId.None;
             public readonly Symbol? Local;
             public readonly Symbol? Owner;
             public readonly Symbol? Self;
@@ -961,8 +1047,16 @@ namespace Lluna.Checking
 
         private void Assume(Recursion r, TypeId fn)
         {
-            if (r.Local != null) _types[r.Local] = fn;
+            if (!r.Pending.IsNone) SetPendingResults(r.Pending, _t[fn].Results);
+            else if (r.Local != null) _types[r.Local] = fn;
             else AddField(r.Owner!, r.Field!, fn);
+        }
+
+        /// <summary>The results of a class method being inferred; relations computed with the old ones are dropped.</summary>
+        private void SetPendingResults(TypeId fn, TypePack results)
+        {
+            _t.SetPendingResults(fn, results);
+            _rel.Clear();
         }
 
         /// <summary>Whether <paramref name="node"/> names the function anywhere inside (also in nested functions).</summary>
@@ -1003,8 +1097,9 @@ namespace Lluna.Checking
             {
                 if (Found) return false;
                 if (_symbol.Local != null ? node is NameExpr n && Is(n, _symbol.Local)
-                    : node is FieldExpr f && f.Target is NameExpr t && Is(t, _symbol.Owner!) && _src.ToString(f.Name.Span) == _symbol.Field ||
-                      node is CallExpr c && c.Method != null && c.Callee is NameExpr m && (Is(m, _symbol.Owner!) || _symbol.Self != null && Is(m, _symbol.Self)) &&
+                    : node is FieldExpr f && f.Target is NameExpr t && _symbol.Owner != null && Is(t, _symbol.Owner) && _src.ToString(f.Name.Span) == _symbol.Field ||
+                      node is CallExpr c && c.Method != null && c.Callee is NameExpr m &&
+                      (_symbol.Owner != null && Is(m, _symbol.Owner) || _symbol.Self != null && Is(m, _symbol.Self)) &&
                       _src.ToString(c.Method.Span) == _symbol.Field)
                 {
                     Found = true;

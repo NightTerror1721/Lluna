@@ -64,6 +64,9 @@ namespace Lluna.Checking
             public TypeId Type;
 
             public bool HasGetter, HasSetter;
+
+            /// <summary>A method without written results: <see cref="Type"/> is pending until its body is checked.</summary>
+            public bool Pending;
             public bool IsStatic => (Node.Modifiers & Modifiers.Static) != 0;
             public bool IsAbstract => (Node.Modifiers & Modifiers.Abstract) != 0;
             public bool IsMethod => Node.Kind == MemberKind.Method;
@@ -286,12 +289,12 @@ namespace Lluna.Checking
             if (isStatic)
             {
                 TypeId fn = Signature(m, null, null, ci.TypeParams);
-                ci.Members[name] = new ClassMember(m, ci, name, fn);
+                ci.Members[name] = new ClassMember(m, ci, name, fn) { Pending = _t[fn].Pending };
                 Put(values, new ShapeField(name, fn, false, true));
                 return;
             }
             TypeId method = Signature(m, self, null, Array.Empty<TypeId>());
-            ci.Members[name] = new ClassMember(m, ci, name, method);
+            ci.Members[name] = new ClassMember(m, ci, name, method) { Pending = _t[method].Pending };
             Put(fields, new ShapeField(name, method, false, false)); // writable, as in Lua (and so it fits interfaces)
             // on the class value the method is generic in the class's parameters: 'Pool.add(p, x)' infers T from p
             Put(values, new ShapeField(name, ci.TypeParams.Length == 0 ? method : Generic(method, ci.TypeParams), false, true));
@@ -324,7 +327,7 @@ namespace Lluna.Checking
             var all = new TypeId[typeParams.Length + info.TypeParams.Length];
             typeParams.CopyTo(all, 0);
             info.TypeParams.CopyTo(all, typeParams.Length);
-            return _t.Func(info.Params, info.VarargParam, info.Results, all);
+            return info.Pending ? _t.PendingCopy(fn, all) : _t.Func(info.Params, info.VarargParam, info.Results, all);
         }
 
         /// <summary>
@@ -337,19 +340,28 @@ namespace Lluna.Checking
             try
             {
                 var ps = new List<FuncParam>();
-                if (self is FuncParam s) ps.Add(s);
+                var earlier = new List<(Symbol, TypeId)>(); // what an untyped default sees: 'self' and the parameters before it
+                if (self is FuncParam s)
+                {
+                    ps.Add(s);
+                    if (m.Function != null && _bind.SelfParameters.TryGetValue(m.Function, out Symbol? selfSymbol)) earlier.Add((selfSymbol, s.Type));
+                }
                 TypeId vararg = TypeId.None;
                 foreach (Param p in m.Parameters)
                 {
-                    TypeId type = p.Type != null ? _resolver.Resolve(p.Type) : _t.Any;
+                    TypeId type = p.Type != null ? _resolver.Resolve(p.Type)
+                        : p.Default != null ? DefaultType(p.Default, earlier) : _t.Any;
                     if (p.IsVararg) { vararg = type; continue; }
-                    ps.Add(new FuncParam(p.Name != null ? Text(p.Name) : null, type, p.Optional));
+                    ps.Add(new FuncParam(p.Name != null ? Text(p.Name) : null, type, p.Optional || p.Default != null));
+                    if (p.Name != null && _bind.Declarations.TryGetValue(p.Name, out Symbol? ps2)) earlier.Add((ps2, p.Optional ? _t.Optional(type) : type));
                 }
-                TypePack pack = results ?? (m.Returns != null ? _resolver.Pack(m.Returns)
-                    : m.Body != null && ReturnsValue(m.Body) ? _t.AnyPack : TypePack.Empty);
+                bool returnsValue = results == null && m.Returns == null && m.Body != null && ReturnsValue(m.Body);
+                TypePack pack = results ?? (m.Returns != null ? _resolver.Pack(m.Returns) : returnsValue ? _t.AnyPack : TypePack.Empty);
                 var tps = new TypeId[outerTypeParams.Length + own.Length];
                 outerTypeParams.CopyTo(tps, 0);
                 own.CopyTo(tps, outerTypeParams.Length);
+                // strict files infer a method's results from its body when it checks (until then they are 'any...')
+                if (returnsValue && _strict && (m.Modifiers & Modifiers.Abstract) == 0) return _t.PendingFunc(ps.ToArray(), vararg, pack, tps);
                 return _t.Func(ps.ToArray(), vararg, pack, tps);
             }
             finally
@@ -392,6 +404,7 @@ namespace Lluna.Checking
             TypeId outerSelf = _resolver.SelfMeaning;
             try
             {
+                InferMethods(ci, decl);
                 foreach (MemberNode m in decl.Members)
                 {
                     _resolver.SelfMeaning = IsInstanceMember(m) ? ci.Instance : TypeId.None; // in its own bodies 'self' is the class
@@ -411,11 +424,22 @@ namespace Lluna.Checking
                         if (ci.Constructor?.Node == m) CheckConstructor(ci, m);
                         continue;
                     }
+                    if (m.Name != null && ci.Members.TryGetValue(Text(m.Name), out ClassMember? method) && method.Pending && method.Node == m)
+                    {
+                        CheckMethod(ci, m, method);
+                        continue;
+                    }
                     bool outerStatic = _inStatic;
                     _inStatic = isStatic;
                     try { Function(m.Function, TypeId.None, self, m.Span); }
                     finally { _inStatic = outerStatic; }
                 }
+                foreach (ClassMember member in ci.Members.Values)
+                    if (member.Pending && member.Owner == ci)
+                    {
+                        _t.Settle(member.Type);
+                        member.Pending = false;
+                    }
                 _resolver.SelfMeaning = outerSelf;
                 if (ci.Constructor == null) CheckFieldsAssigned(ci, null);
                 CheckInheritance(ci);
@@ -426,6 +450,78 @@ namespace Lluna.Checking
                 _resolver.SelfMeaning = outerSelf;
                 _resolver.PopTypeParams();
                 _class = outer;
+            }
+        }
+
+        private int _methodPrepass; // inside InferMethods' first passes
+
+        /// <summary>
+        /// Methods without written results (plan §12.1): first passes give each one results its siblings can use, until
+        /// none changes (a chain <c>a → b → c</c> needs a pass per link). Results start unknown, so that a call to a
+        /// sibling not inferred yet does not count (mutual recursion: the returns that do not use it decide); a method
+        /// whose every return waits on a sibling that waits on it gets LN2020.
+        /// </summary>
+        private void InferMethods(ClassInfo ci, ClassDecl decl)
+        {
+            var methods = new List<(MemberNode Node, ClassMember Member)>();
+            foreach (MemberNode m in decl.Members)
+                if (m.Function != null && m.Name != null && ci.Members.TryGetValue(Text(m.Name), out ClassMember? cm) && cm.Pending && cm.Node == m)
+                    methods.Add((m, cm));
+            if (methods.Count < 2) return;
+            foreach (var (_, cm) in methods) SetPendingResults(cm.Type, UnknownResults);
+            _methodPrepass++;
+            try
+            {
+                for (int pass = 0; pass <= methods.Count; pass++)
+                {
+                    bool changed = false;
+                    foreach (var (m, cm) in methods)
+                    {
+                        TypePack before = _t[cm.Type].Results;
+                        Speculate(() => CheckMethod(ci, m, cm));
+                        if (!SamePack(before, _t[cm.Type].Results)) changed = true;
+                    }
+                    if (!changed) break;
+                }
+            }
+            finally
+            {
+                _methodPrepass--;
+            }
+            _bind.Declarations.TryGetValue(decl.Name, out Symbol? classSymbol);
+            foreach (var (m, cm) in methods)
+            {
+                if (!IsUnknownResults(_t[cm.Type].Results)) continue;
+                SetPendingResults(cm.Type, _t.AnyPack);
+                Symbol? selfSymbol = null;
+                if ((m.Modifiers & Modifiers.Static) == 0) _bind.SelfParameters.TryGetValue(m.Function!, out selfSymbol);
+                foreach (var (other, om) in methods)
+                    if (!ReferenceEquals(other, m) && Mentions(m.Function!.Body, new Recursion(classSymbol, om.Name, selfSymbol, om.Type)))
+                    {
+                        Error(2020, m.Name!.Span, "Cannot infer the results of method '" + ci.Name + ":" + cm.Name + "': every return uses the result of '" +
+                            om.Name + "', which uses it. Write them: '" + cm.Name + "(...): T'.");
+                        break;
+                    }
+            }
+        }
+
+        /// <summary>A method without written results: its body gives the results of its (pending) function type.</summary>
+        private void CheckMethod(ClassInfo ci, MemberNode m, ClassMember method)
+        {
+            bool isStatic = (m.Modifiers & Modifiers.Static) != 0;
+            TypeId outerMeaning = _resolver.SelfMeaning;
+            bool outerStatic = _inStatic;
+            _resolver.SelfMeaning = isStatic ? TypeId.None : ci.Instance;
+            _inStatic = isStatic;
+            try
+            {
+                TypeId fn = Function(m.Function!, TypeId.None, isStatic ? TypeId.None : ci.Instance, m.Span, method: method);
+                if (_t[fn].Kind == TypeKind.Func) SetPendingResults(method.Type, _t[fn].Results);
+            }
+            finally
+            {
+                _inStatic = outerStatic;
+                _resolver.SelfMeaning = outerMeaning;
             }
         }
 
@@ -543,12 +639,13 @@ namespace Lluna.Checking
                         foreach (Expr target in a.Targets)
                             if (target is FieldExpr f && f.Target is NameExpr n && Text(n.Name) == "self") current.Add(Text(f.Name));
                         break;
+                    // 'self.x += 1' reads x first: it assigns nothing that was not assigned before
                     case CallStat c when c.Call is CallExpr call && call.Method == null && call.Callee is NameExpr fn && Text(fn.Name) == "error":
                         return null;
                     case ReturnStat r:
                         exit(current);
                         return null;
-                    case BreakStat _: case GotoStat _:
+                    case BreakStat _: case GotoStat _: case ContinueStat _:
                         return null;
                     case DoStat d:
                     {
@@ -570,6 +667,25 @@ namespace Lluna.Checking
                         }
                         foreach (IfClause clause in i.Clauses) Join(Assigned(clause.Body, new HashSet<string>(current, StringComparer.Ordinal), exit));
                         Join(i.Else != null ? Assigned(i.Else, new HashSet<string>(current, StringComparer.Ordinal), exit) : new HashSet<string>(current, StringComparer.Ordinal));
+                        if (!completes) return null;
+                        current = all!;
+                        break;
+                    }
+                    case MatchStat ms:
+                    {
+                        // like an 'if': every arm (and the else, or the fall-through without one) must assign
+                        HashSet<string>? all = null;
+                        bool completes = false;
+                        void JoinArm(HashSet<string>? r)
+                        {
+                            if (r == null) return;
+                            completes = true;
+                            if (all == null) all = r;
+                            else all.IntersectWith(r);
+                        }
+                        foreach (MatchArm arm in ms.Arms) JoinArm(Assigned(arm.Body, new HashSet<string>(current, StringComparer.Ordinal), exit));
+                        if (ms.Else != null) JoinArm(Assigned(ms.Else, new HashSet<string>(current, StringComparer.Ordinal), exit));
+                        else if (!_exhaustive.Contains(ms)) JoinArm(new HashSet<string>(current, StringComparer.Ordinal));
                         if (!completes) return null;
                         current = all!;
                         break;
@@ -597,6 +713,10 @@ namespace Lluna.Checking
                 switch (s)
                 {
                     case DoStat d: WalkStatements(d.Body, visit); break;
+                    case MatchStat ms:
+                        foreach (MatchArm arm in ms.Arms) WalkStatements(arm.Body, visit);
+                        if (ms.Else != null) WalkStatements(ms.Else, visit);
+                        break;
                     case WhileStat w: WalkStatements(w.Body, visit); break;
                     case RepeatStat r: WalkStatements(r.Body, visit); break;
                     case NumericForStat n: WalkStatements(n.Body, visit); break;

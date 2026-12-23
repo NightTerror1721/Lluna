@@ -252,9 +252,11 @@ namespace Lluna.Emit
             bool outerNested = _inNested;
             _ctor = ctor ? m : null;
             _inNested = false;
+            _loopLabels.Add(0);
             try { Block(m.Function!.Body); }
             finally
             {
+                _loopLabels.RemoveAt(_loopLabels.Count - 1);
                 _ctor = outerCtor;
                 _inNested = outerNested;
             }

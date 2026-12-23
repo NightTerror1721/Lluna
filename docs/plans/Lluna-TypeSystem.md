@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | **Approved** (Marc, 2026-12-21) — L0 done (PR #2), L1 done (PR #3, v0.1.0), L2 done (PR #4, v0.2.0), L3 in review |
-| Revision | 5 |
-| Last updated | 2026-12-22 |
+| Status | **Approved** (Marc, 2026-12-21) — L0–L8 done (v0.8.0, PR #11); L9 in review (v0.9.0, PR #12); L6b waits for the game |
+| Revision | 13 |
+| Last updated | 2026-12-23 |
 | Repository | **github.com/NightTerror1721/Lluna** (own repo, Marc 2026-12-21); consumed by Populous: New Beginning as a Unity package (UPM, git URL pinned to a tag) |
 | Game roadmap | Before F15.15 (bindings generator emits Lluna declarations) and F19.3 (mods) |
 | Depends on | Lua 5.5 runtime (PR #379). Soft: F15.13–F15.17 (host, loader, `require`) |
@@ -13,6 +13,8 @@
 ## Revision log
 | Rev | Date | Change |
 | --- | --- | --- |
+| 13 | 2026-12-23 | **L9 built** (PR #12, v0.9.0): universal `is`, `match`, parameter defaults, `continue`, compound assignment, checked `as`, class methods' inferred results; as built in §12.9 (new LN1030–LN1036, LN3018, LN4026, LN4107); 15 review findings fixed (mutually recursive and lossy `is` tests, tags, classes before their declaration, helpers' classes, method chains and mutual recursion, defaults in method signatures and with `...`, multi-line `match` cases and compound targets, `self.x +=` in `new`, host objects in table tests, `return when`, boolean `match`). |
+| 12 | 2026-12-23 | **L8 merged** (PR #11, v0.8.0; 16 review findings fixed: units with floats, `self` through `super`, in type arguments, structural comparisons and written `.d.lluna`, `NonNil<T>`, linked results passed on, LN3017 coverage, nested recursion inferred once). L9 adds class methods' inferred results (§12.8). |
 | 11 | 2026-12-23 | **Second round of types approved** (Marc, all recommended answers R1–R10, §12): L8 = 0.8 (results, `void`, `self`, utility types, linked results, the Lua API's needs), L9 = 0.9 (`is` for any type, `match`, parameter defaults, `continue`, compound assignment, checked `as`), L10 = 0.10 (`?.`/`??`, short functions, `@record`, interpolation, destructuring, reserved words as fields, integer ranges). |
 | 10 | 2026-12-23 | **L7 merged** (PR #9, v0.7.0; 14 review findings fixed: `lluna lsp --stdio`, Windows `file:` URIs, a bad message no longer stops the server, rename of classes and enums with their type names and refused on collisions or the implicit `self`, completion by scope, open files' unsaved text for `require`). Left: L6b (game repo, after F15.13–F15.16). |
 | 9 | 2026-12-23 | **L6a merged** (PR #8, 12 review findings fixed: userdata and nil in checked mode, misspelt hooks in tables built step by step, sandbox rules through `_G`, string keys, `require` and `function mt.__gc()`, not suppressible; cache keys follow every require). **L7** (v0.7.0): language service in the library, `lluna lsp` and the VS Code extension (§6.5). It needs nothing from L6b; built on L6a. |
@@ -670,7 +672,7 @@ Proposal (Spanish, for Marc): https://claude.ai/artifact/KkEAY35sd2D7vz1Y9UmAyr.
 A function result may be a union of packs, `(true) | (false, Refusal)`; locals assigned from one call stay linked, so narrowing one narrows the others (`if not ok then` gives `why: Refusal`). Erased.
 
 ### 12.4 `is` for any testable type (L9)
-Tagged shapes in a union test only the literal field; shapes and interfaces test each required field (optional ones when present, methods as functions); arrays each element `1..#x`; maps each pair; tuples `#x` and each slot; host classes through a host function marked `@typetest` (agreed with F15.15), also accepting declared subclasses; enums and primitives as today. Generic class arguments cannot be tested; function signatures test only `type(x) == "function"`. Long tests are prelude helpers on line 1, one per type, only when used. In checked mode, `x as T` with a testable `T` checks at run time.
+Tagged shapes in a union test only the literal field; shapes and interfaces test each required field (optional ones when present, methods as functions); arrays each key (a positive integer) and element; maps each pair; tuples `#x` and each slot; host classes through a host function marked `@typetest` (agreed with F15.15), also accepting declared subclasses; enums and primitives as today. Generic class arguments cannot be tested; function signatures test only `type(x) == "function"`. Long tests are prelude helpers on line 1, one per type, only when used. In checked mode, `x as T` with a testable `T` checks at run time.
 
 ### 12.5 For the Lua API v2 (L8; game plan F15.B)
 1 arithmetic with numeric `distinct` keeps the unit (`Ticks + Ticks`, `Ticks * n`, `Ticks // n` → `Ticks`; `Ticks // Ticks` → `integer`), also unary minus, `math.max`/`math.min` and a numeric `for` over `Ticks`; 2 inference through generic classes; 3 `C<any>`; 4 host class operators in files without classes; 5 optional parameters in overrides; 6 `self` (§12.1); 7 linked results (§12.3); 8 `@deprecated("use x")` warns at each use; 9 hover shows `---` documentation. Acceptance: `Tools/LuaApiSpec/check.sh` of the game's PR 405 compiles with 0.8.
@@ -692,7 +694,7 @@ Integer ranges (`type Skill = integer range 0 .. 255`, literals checked, checked
 | Item | Built | Limits |
 | --- | --- | --- |
 | `void` | `: void` = `()` in results and function types; LN2018 elsewhere; LN2019 for a used void value; a `void` callback accepts functions that return values | a user type named `void` keeps its meaning |
-| Recursion | strict files infer from the returns that do not call the function (local, global, module field, method of a module table); LN2020 when every return does; nested recursive functions are inferred once per outer inference | class methods without written results stay `any...` (no inference yet: write them; LN5005 asks for it in API files) |
+| Recursion | strict files infer from the returns that do not call the function (local, global, module field, method of a module table); LN2020 when every return does; nested recursive functions are inferred once per outer inference | v0.9: class methods (instance and static) are inferred too, when their class's statement is checked: code checked before it (an earlier class or function using it) still sees `any...` |
 | Lint | LN5005 (`WrittenResults`, `--written-results`): functions of the returned table, globals, public methods of exported classes | not in `--lint` |
 | `self` | result and parameter of instance members of classes, interfaces, declared classes; resolved per receiver (subclass, `Pool<integer>`, `super:m()` = the current class); in structural comparisons it is the value compared; written `.d.lluna` class values use the class | a class implementing an interface method that returns `self` writes `self` too |
 | Utility types | §12.2 list; `ReturnType` = first result (or `nil`); `Parameters` = tuple (`T[]` for `fun(...: T)`); `T[K]` with `K: keyof T` in generic bodies; `x!` on `T` = `NonNil<T>`, which fits `T` and reads as T's constraint without nil | `Parameters` drops a vararg after fixed parameters |
@@ -700,6 +702,17 @@ Integer ranges (`type Skill = integer range 0 .. 255`, literals checked, checked
 | Units | unary `-` and `math.*` overloads that map a number type to itself (`abs`, `max`, `min`…) keep a common unit; `for t = a, b` over a unit gives it | an integer unit with a float operand or step is a float |
 | `@deprecated` | declarations, function statements, members (only attribute allowed on members); LN3017 at each use, also inherited members, class and enum values, `c["p"]`; a file's own declaration hides the environment's note | a value copied to another local is not followed; not across `require` nor in written `.d.lluna` |
 | Hover | `---` lines just above a declaration (attribute lines between are skipped), of this file or a declaration file; `@deprecated: note` | — |
+
+### 12.9 L9 as built (v0.9)
+| Item | Built | Limits |
+| --- | --- | --- |
+| `is` | shapes and interfaces (required fields, optional ones when present, methods as `function`), arrays (`next`: every key a positive integer, every element), maps (every pair), tuples (`#x` between the required and total slots, each slot), recursive and mutually recursive aliases, unions of all of these; a member of a union of shapes (≥ 2, and no other table type) whose required literal field no other member shares tests only that tag; host classes through the function marked `@typetest` (one tag: `f(x) == "Unit"`; with declared subclasses a line-1 set `__lluna_tagsN[f(x)] == true`); helpers `__lluna_isN(v, classes…)` on line 1, each passed only the classes it tests; a class tested before its declaration is LN4026 | `any`/`unknown` members, function signatures, nominal (`distinct`) fields, index signatures and generic class arguments are not tested: a test that loses one of them is LN4017 when another member of the operand may pass it (shapes are told apart by a common required field, a shape with a required field from an array); a host class is kept on the false branch of a table test (it may be userdata); `@typetest` must return the declared class name (`string?`); LN3018 for a second one |
+| `match` | `match e when a, b then … when is T then … else … end`; a name subject is used directly, others through `do local __lluna_m = e … end`; value cases `m == (a)`, lowered in place (their lines stay); narrowing like `if`/`elseif` (literals and `is`); without `else`, strict files need every member of a union, enum or boolean covered (LN4107) and an exhaustive `match` ends the flow | the subject is narrowed in the arms only when it is a name or a field path; `when` ends an arm only at that arm's statement start, followed on its line by a case (R13) |
+| Defaults | `p: T = e`, `p = e` (type of `e` widened, with `self` and the earlier parameters in scope, also in a method's signature), on functions, methods, constructors and function literals; `if p == nil then p = e end` after the header, before checked-mode argument checks; callers may omit `p`; inside it is `T` without nil unless the default may be nil; LN1032 (one line), LN1033 (no body: abstract, interface, function type, `declare`), LN1034 (`p?: T = e`), LN1035 (`...`) | the default is checked against `T` |
+| `continue` | `goto __continueN` and `::__continueN::` before the loop's `end`; in `repeat` the body becomes `do … ::__continueN:: end` so `until` sees no body local (LN1031); a final `return` before the label is wrapped in `do … end`; LN1030 outside a loop (a nested function is outside) | — |
+| Compound | `x op= e` → `x = x op (e)`; a target `a.b`/`a[k]` whose table or key has a call goes through `do local __lluna_o, __lluna_k = … end`; checked as `x = x op e` (read-only, nil target, operator rules); `self.x op= e` in `new` does not count as assigning `x` (LN4005) | `.lluna` only; one target per statement, on one line (LN1036) |
+| Checked `as` | in checked mode, `x as T` when `x` does not already fit `T` (or is `any`) and `T` is testable: `__lluna_asN(x, classes…)` returns `x` or raises "cast to 'T' failed (got <type>)" | not in normal builds; an untestable `T` is erased as before |
+| Class methods | §12.8: inferred results for methods without written results; first passes repeat until no result changes (chains in any order), starting from unknown results so that mutual recursion is inferred from the returns that do not wait on a sibling (LN2020 when all do) | as in §12.8 |
 
 ### 12.7 Decisions (Marc, 2026-12-23)
 | # | Question | Answer |

@@ -1,4 +1,4 @@
-# Lluna grammar (v0.1, Lua 5.5 base)
+# Lluna grammar (v0.9, Lua 5.5 base)
 
 EBNF as in the Lua manual: `{A}` = 0+ `A`, `[A]` = optional, `'x'` = terminal, `Name`/`Numeral`/`LiteralString` as in Lua 5.5 §3.1.
 **Marked `(L)`** = Lluna extension; everything else is the Lua 5.5.1 grammar unchanged (manual §9).
@@ -15,6 +15,9 @@ stat         ::= ';'
                | label
                | 'break'
                | 'goto' Name
+               | 'continue'                                                                (L, v0.9; R12)
+               | var compoundop exp                                                        (L, v0.9)
+               | 'match' exp matcharm {matcharm} ['else' block] 'end'                      (L, v0.9; R13)
                | 'do' block 'end'
                | 'while' exp 'do' block 'end'
                | 'repeat' block 'until' exp
@@ -40,8 +43,13 @@ funcname     ::= Name {'.' Name} [':' Name]
 varlist      ::= var {',' var}
 var          ::= Name | prefixexp '[' exp ']' | prefixexp '.' Name
 typednamelist::= Name [':' type] {',' Name [':' type]}                                     (L)
+compoundop   ::= '+=' | '-=' | '*=' | '/=' | '//=' | '%=' | '^=' | '..='                    (L)
+matcharm     ::= 'when' matchcase {',' matchcase} 'then' block                             (L)
+matchcase    ::= exp | 'is' casttype                                                        (L)
 explist      ::= exp {',' exp}
 ```
+v0.9: `continue` jumps to the end of the innermost loop's body (`goto` to a label the lowering adds; in `repeat` the body is closed before `until`, so `until` cannot use the body's locals: LN1031). `x op= e` is `x = x op (e)` with `x`'s table and key evaluated once. A `match` arm's case list is tested in order (`subject == value`, or `subject is T`); the subject is evaluated once.
+
 **Attribute before type** (`local x <const>: integer = 1`): a type may end in `<...>` (generic arguments), so `local x: Foo <const>` would be ambiguous. The attribute always precedes `:`. Prefix form `local <const> x: integer` is also valid (Lua 5.5 allows the attribute before the name).
 
 ## 2. Expressions
@@ -61,7 +69,7 @@ args         ::= '(' [explist] ')' | tableconstructor | LiteralString
 functiondef  ::= 'function' funcbody
 funcbody     ::= [typeparams] '(' [parlist] ')' [':' rettype] block 'end'                  (L: typeparams, rettype)
 parlist      ::= param {',' param} [',' varargparam] | varargparam
-param        ::= Name ['?'] [':' type]                                                     (L: '?', type)
+param        ::= Name ['?'] [':' type] ['=' exp]                                          (L: '?', type, default v0.9)
 varargparam  ::= '...' [Name] [':' type]                                                   (L: type; Lua 5.5 named varargs)
 tableconstructor ::= '{' [fieldlist] '}'
 fieldlist    ::= field {fieldsep field} [fieldsep]
@@ -152,7 +160,7 @@ modifier     ::= 'private' | 'protected' | 'public' | 'static' | 'readonly' | 'o
 enumdecl     ::= 'enum' Name [':' ('integer' | 'string')] enumitem {[','] enumitem} [','] 'end'
 enumitem     ::= Name ['=' (['-'] Numeral | LiteralString)]
 attributes   ::= attribute {attribute}
-attribute    ::= '@' Name ['(' [explist] ')']
+attribute    ::= '@' Name ['(' [explist] ')']                                 -- v0.9: '@typetest' on one 'declare function'
 declaration  ::= 'declare' ( 'global' Name ':' type
                            | 'function' funcname [typeparams] '(' [ftparams] ')' [':' rettype]
                            | 'type' Name [typeparams] '=' type
@@ -177,6 +185,8 @@ Global declarations with a type use the Lua 5.5 statement: `global pop: Pop` (at
 | R9 | `fun`, `readonly`, `distinct`, `opaque`, `keyof`, `typeof` are keywords only inside type expressions; `in`/`out` only at the start of a type parameter. |
 | R10 | In a type, `[` continues a postfix type (`T[]`, `T[K]`) only on the same line. So in an interface/class body `foo: T` + new line `[string]: V` is a field and then an index signature. |
 | R11 | After `as`/`is` the type is a `postfixtype`: a following `\|`, `&`, `<`… is an expression operator. `<` right after a type name still opens generic arguments (R7): `x as Foo<A>`. `typeof` takes only a name path. |
+| R12 | `continue` is a statement at statement start unless the next token continues an expression (`=`, `,`, `(`, `.`, `[`, `:`, a string, `{`, `!`, `?`, `::<` or a compound operator): `continue = 1` and `continue(x)` stay Lua. |
+| R13 | `match` at statement start starts a statement when the next token can start an expression (not `=`, `,`, `.`, `[`, `:`, `!`, `?`, a compound operator, or `::` without `<`) and the subject expression is followed by the name `when`; otherwise it is an ordinary name (`match(x)` is a call). Inside an arm, `when` at statement start of the arm's own block ends the arm when it is followed, on the same line, by a token that can start a case (a name, a literal, `(`, `{`, `-`, `not`, `#`, `~`, `function`, `...`); so `when = 1`, `t.when` and `return when` + new line keep the name. A default (`p = e`) ends at the first token after the expression; it must be on one line (LN1032) and cannot use `...` (LN1035). A compound assignment's target must be on one line (LN1036). |
 
 ## 6. Lexical additions
 | Token | Where | Note |
@@ -184,6 +194,7 @@ Global declarations with a type use the Lua 5.5 statement: `global pop: Pop` (at
 | `!` | postfix | new token (Lua has none) |
 | `?` | after a name or type | new token |
 | `@` | before a declaration or a function statement | new token |
+| `+=` `-=` `*=` `/=` `//=` `%=` `^=` `..=` | after a target | v0.9, `.lluna` only (`a+=1` in `.lua` is a syntax error as in Lua); `==` after the operator keeps Lua's tokens |
 | `--!word` | first comment lines | file directive (`strict`, `nonstrict`, `nocheck`, `strictIndex`, `target 5.5`) |
 | `--@lluna-ignore LNxxxx` | line comment | suppresses one diagnostic on the next line |
 No new reserved words: every Lluna keyword is contextual.

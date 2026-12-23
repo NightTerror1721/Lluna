@@ -69,6 +69,11 @@ namespace Lluna.Checking
                         continue;
                     }
                     if (!Literals.IsName(f.Name)) continue;
+                    if (span.Length > 0 && ns.Declaration != null && span.Start < ns.Declaration.Span.Start)
+                    {
+                        reason = "'" + pair.Key + "' is declared after this use";
+                        continue;
+                    }
                     return pair.Key + "." + f.Name;
                 }
             }

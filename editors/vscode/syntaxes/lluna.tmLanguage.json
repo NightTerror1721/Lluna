@@ -324,6 +324,18 @@
           "match": "\\b(break|do|else|elseif|end|for|goto|if|in|repeat|return|then|until|while)\\b"
         },
         {
+          "name": "keyword.control.lluna",
+          "match": "(?<![.:])\\b(continue)\\b(?!\\s*[=,(.\\[:{\\\"'!?+\\-*/%^])"
+        },
+        {
+          "name": "keyword.control.lluna",
+          "match": "^\\s*(match)\\b(?=\\s+[^\\s=,.\\[:!?])"
+        },
+        {
+          "name": "keyword.control.lluna",
+          "match": "(?<![.:])\\b(when)\\b(?!\\s*[=,.\\[:(])"
+        },
+        {
           "name": "keyword.operator.word.lua",
           "match": "\\b(and|or|not)\\b"
         },

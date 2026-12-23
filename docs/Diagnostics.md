@@ -51,6 +51,13 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN1027 | E | Multiple to-be-closed variables in local list. |
 | LN1028 | E | Attempt to assign to const variable '{0}'. (const/close locals, for-loop control variables, named varargs, `global<const>`) |
 | LN1029 | E | Variable '{0}' is not declared (a 'global' declaration is in scope). |
+| LN1030 | E | 'continue' outside a loop. (v0.9; a function inside the loop is outside it.) |
+| LN1031 | E | 'until' cannot use '{0}', declared in the loop body, in a loop with 'continue'. (v0.9: `continue` jumps over the rest of the body, so the body's locals may not be set; the lowering closes the body before `until`, which also ends the scope of a `global` declared there.) |
+| LN1032 | E | A parameter default must be written on one line. (v0.9: the default is set after the header, on the same line.) |
+| LN1033 | E | Parameter '{0}' has a default but its function has no body: write '{0}?' instead. (v0.9: abstract methods, interface members, function types and `declare function`.) |
+| LN1034 | E | Parameter '{0}' has a default: write it without '?'. |
+| LN1035 | E | A parameter default cannot use '...' (the default is set inside the function). (v0.9: a function inside the default may.) |
+| LN1036 | E | The target of a compound assignment must be written on one line (it is read again there). (v0.9) |
 
 LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports after parsing (lparser.c). The binder reports them in `.lua` and `.lluna` files alike, so they can never be suppressed (real Lua would reject the output).
 
@@ -76,7 +83,7 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2017 | E | The file must return a value of type '{0}' (its host expects one). (`Compile(source, kind, moduleType)`, CLI `--expect`: a script's hook table. Its returns are checked against the type, so a misspelt hook is LN2007, also in a table built step by step or a class instance: "'{0}' is not in type '{1}' (the host expects one: a misspelt name?)".) |
 | LN2018 | E | 'void' is only a result type (after ':' of a function); for a value that may be missing, write T?. (v0.8: `void` = `()`, the empty result list; also in function types `(x: T) -> void`. A user type named `void` keeps its meaning.) |
 | LN2019 | E | '{0}' returns nothing (void): its value cannot be used. (A call whose results are `()` used as a value: `local x = f()`, `g(f())` as a lone argument, `f() + 1`, `return f()` in a function with results. `return f()` in a `void` function and statement calls are fine.) |
-| LN2020 | E | Cannot infer the results of recursive function '{0}': every return uses its own result. Write them: 'function {0}(...): T'. (Strict files infer the results of a recursive function without written results from its returns that do not call it; LN2020 when each return does.) |
+| LN2020 | E | Cannot infer the results of recursive function '{0}': every return uses its own result. Write them: 'function {0}(...): T'. (Strict files infer the results of a recursive function without written results from its returns that do not call it; LN2020 when each return does. v0.9, class methods: "Cannot infer the results of method 'C:a': every return uses the result of 'b', which uses it. Write them: 'a(...): T'.") |
 | LN2021 | E | The type 'self' is only valid in the instance members of a class, interface or declared class. (`self` as a type is the receiver's type, resolved at each access: `Pool<T>:add(x: T): self` returns `Pool<integer>` on a `Pool<integer>`, a subclass on a subclass.) |
 | LN2101 | E | Integer literal {0} is not a member of enum '{1}'. |
 | LN2102 | E | String literal "{0}" is not assignable to '{1}'. |
@@ -93,6 +100,7 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2305 | E | Variable '{0}' needs a type annotation or an initial value (strict mode). |
 
 L2 modes: `--!strict` (default in `.lluna`) reports LN2301, LN2305, LN3001 and nil safety (LN2201). `--!nonstrict` is Luau-like: unannotated locals and results are `any`, untyped parameters optional, `{}` is `table`, nil fits every type, strings allowed in arithmetic. `--!nocheck` and `.lua` files skip checking. `--!strictIndex` makes `a[i]`/`m[k]` reads `T?`. Library functions marked `@intrinsic` (assert, ipairs, pairs, next, select, setmetatable, table.insert/remove/unpack) are typed by the checker (their types depend on the argument's kind).
+L9 (v0.9): `continue` (LN1030, LN1031); compound assignment `x op= e` for `+ - * / // % ^ ..` reads `x` once (a call in the target's table or key goes to a local) and is checked like `x = x op e`; parameter defaults `p: T = e` (also untyped: `p = e` gives `p` the default's type; `T` may include nil, inside the function `p` is `T` without nil) set when the argument is nil (LN1032–LN1034); `match subject when … then … else … end` with value cases (`==`, one evaluation of the subject) and `is T` cases, narrowing like `if`; without `else` a `match` must cover every member of its subject's union or enum (LN4107, strict mode only); `x as T` in checked mode tests T when the operand does not already fit and T can be tested (`is` rules), raising "cast to 'T' failed (got <type>)".
 L8 (v0.8): `void` results (LN2018, LN2019); results inferred also for recursive functions (LN2020); `self` type (LN2021); linked results `(true) | (false, Refusal)`: a return that fits no alternative is LN2010, and a test of one of the locals declared from such a call narrows the others; a numeric `distinct` keeps its type through unary `-` and `math.*` functions that map a number type to itself (`abs`, `max`, `min`…) when every argument has it, and a numeric `for` over it; an integer unit with a float (`t * 0.5`, a float step) gives a float.
 L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are not fields), LN4202 (strict only, when a result needs the parameter) and LN4203; type-parameter constraints at use sites are checked after all aliases resolve. `distinct` values mix only through `as` (LN2302 when the base does not fit).
 
@@ -113,9 +121,10 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN3012 | E | Type alias '{0}' circularly references itself. |
 | LN3013 | E | Module '{0}' returns '{1}': a declaration file can only describe a table (return one). (Declaration writer.) |
 | LN3014 | E | Class '{0}' of another module is not reachable at run time: {1}. (`extends`/`is` reach it as a field of the module's value through the top-level `require` local: "it is not in the table its module returns", "'m' is assigned or shadowed in this file".) |
-| LN3015 | W | Unknown attribute '@{0}'. (Built in: `@flags`, `@final`, `@intrinsic`; reserved: `@deprecated`, `@inline`; others need a host `IAttributeHandler`.) |
+| LN3015 | W | Unknown attribute '@{0}'. (Built in: `@flags`, `@final`, `@intrinsic`, `@deprecated`, `@typetest` (v0.9, a host `declare function` that returns the class name of a host object, `string?`); reserved: `@inline`; others need a host `IAttributeHandler`.) |
 | LN3016 | E | Attribute '@{0}' only applies to {1}. |
 | LN3017 | W | '{0}' is deprecated: {1}. (v0.8: each use of a declaration marked `@deprecated("note")`: globals, `declare function` paths, types (aliases, interfaces, classes, enums; a class's or enum's value too), class/interface/declared-class members (also inherited, also as `c["p"]`), module fields and local functions. The note is the attribute's first string argument; without one the message ends after "deprecated". Members take only `@deprecated`. A name the file declares again hides the environment's note. Not followed across `require` nor written by `build --declarations`.) |
+| LN3018 | E | Only one function may be marked '@typetest' ('{0}' already is). (v0.9: declaration files.) |
 
 ## LN4xxx — classes, interfaces, enums, generics
 | Code | Sev | Message |
@@ -136,7 +145,7 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4014 | E | 'new' cannot return a value: it returns the instance. |
 | LN4015 | E | The constructor of '{0}' must start with 'super.new(...)' (class '{1}' initialises the instance). (Also: "'super.new(...)' can only be the first statement of 'new'.") |
 | LN4016 | E | The default of field '{0}' must fit on one line (it is copied into 'new'). |
-| LN4017 | E | 'is' cannot test '{0}' at run time: test a class, a primitive type or a literal. (Generic classes: "cannot test the type arguments of …"; unchecked files: "'is' needs the type checker for this type"; host classes: "cannot test host class …";  a member of the operand that passes the same test: "'is' cannot tell '{0}' from '{1}' at run time: both pass the same test.") |
+| LN4017 | E | 'is' cannot test '{0}' at run time: test a class, a primitive type, a literal, a table type or a union of them. (v0.9: table types are shapes, interfaces, arrays, maps and tuples, tested field by field and element by element in prelude helpers `__lluna_isN`; members typed `any`/`unknown`, functions' signatures and generic type arguments are not tested, so a member of the operand that passes such a lossy test without being the target is the error below. Generic classes: "cannot test the type arguments of …"; unchecked files: "'is' needs the type checker for this type"; host classes without a function marked `@typetest`: "cannot test host class '{0}' at run time: the host declarations mark no function '@typetest'";  a member of the operand that passes the same test: "'is' cannot tell '{0}' from '{1}' at run time: both pass the same test.") |
 | LN4018 | E | 'is' with a union type tests its operand several times: use a local variable or a field. |
 | LN4019 | E | Class '{0}' must be declared before '{1}', which extends it (the base table is used when '{1}' is built). |
 | LN4020 | E | '{0}' is managed by the class (methods and properties): use 'get'/'set' properties instead. (`__index`, `__newindex`, `__get`, `__set`, `__init`.) |
@@ -145,12 +154,14 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4023 | E | 'super:{0}(...)' needs an instance: a static method has no 'self'. |
 | LN4024 | E | Modifier '{0}' is not allowed on {1}. (`static`/`abstract`/`override`/`readonly` on 'new'; `static`/`abstract`/`readonly` on a property; `abstract`/`override` on a field; `readonly` on a method.) |
 | LN4025 | E | Property '{0}' has no getter: it can only be assigned. |
+| LN4026 | E | 'is' uses class '{0}' before its declaration (line {1}): its table does not exist there. (v0.9: also inside a table type's test and a checked `as`; a class of another module before its `require` local is LN3014, "'m' is declared after this use".) |
 | LN4101 | E | Duplicate enum value {0} in '{1}'. |
 | LN4102 | E | Enum '{0}' mixes integer and string values. |
 | LN4103 | E | Operator '{0}' on enum '{1}' requires '@flags'. |
 | LN4104 | E | assertNever: '{0}' is not exhaustive, missing {1}. |
 | LN4105 | E | '{0}' cannot name an enum member: it is the enum's own method ('{1}:{0}(...)'). (Reserved: `values`, `name`.) |
 | LN4106 | E | The value of enum member '{0}' must be an integer or a string. (Also: "A '@flags' enum must have integer values.") |
+| LN4107 | E | 'match' does not cover {0}: add 'when' cases for it or an 'else'. (v0.9, strict mode: a `match` without `else` on a union, an enum or a boolean.) |
 | LN4201 | E | Type argument '{0}' does not satisfy the constraint '{1}'. |
 | LN4202 | E | Cannot infer type argument '{0}': give it with '::<...>'. |
 | LN4203 | E | Generic type '{0}' expects {1} type arguments, got {2}. (Calls: "Generic function '{0}' …"; a non-generic function given `::<...>`: "Function '{0}' is not generic: …".) |

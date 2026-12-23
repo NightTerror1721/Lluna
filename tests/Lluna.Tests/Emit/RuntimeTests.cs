@@ -91,6 +91,60 @@ print(fails(first, nil))
                 "non-nil assertion failed\n"));
         }
 
+        [Test]
+        public void CheckedCastsRaiseWhenTheValueDoesNotFit()
+        {
+            const string src = @"class Unit
+  hp: integer = 1
+end
+type Pt = { x: number, y: number }
+local function f(v: any): Unit return v as Unit end
+local function g(v: unknown): Pt return v as Pt end
+local function h(v: integer | string): integer return v as integer end
+local function fails(fn: any, ...: any): string
+  local ok, e = pcall(fn, ...)
+  return (string.gsub(tostring(e), '^[^ ]*:%d+: ', ''))
+end
+print(f(Unit.new()).hp, g({ x = 1, y = 2 }).y, h(3))
+print(fails(f, {}))
+print(fails(g, { x = 1 }))
+print(fails(h, 's'))
+";
+            var options = new LlunaOptions { CheckedMode = true };
+            Assert.That(Run(Encoding.UTF8.GetBytes(src), "t.lluna", options), Is.EqualTo(
+                "1\t2\t3\n" +
+                "cast to 'Unit' failed (got table)\n" +
+                "cast to 'Pt' failed (got table)\n" +
+                "cast to 'integer' failed (got string)\n"));
+            Assert.That(Run(src).Split('\n')[3], Is.EqualTo("s")); // normal builds erase the casts: h returns its argument
+        }
+
+        [Test]
+        public void ReviewedIsAndMatchRun()
+        {
+            Assert.That(Run(@"type A = { b: B?, n: integer }
+type B = { a: A?, s: string }
+type X = { kind: ""a"", x: integer }
+type Y = { kind: ""a"", y: string }
+local function f(z: any): boolean return z is B end
+local function g(v: X | Y): string
+  if v is X then return ""x"" end
+  return ""y""
+end
+local function h(n: integer): string
+  match n
+    when 1 +
+      1 then return ""two""
+    when 3, 4,
+      5 then return ""345""
+    else return ""other""
+  end
+end
+print(f({ s = ""x"", a = { n = 1 } }), f({ s = ""x"", a = { n = ""no"" } }), g({ kind = ""a"", y = ""s"" }))
+print(h(2), h(5), h(9), debug.getinfo(1, ""l"").currentline)
+"), Is.EqualTo("true\tfalse\ty\ntwo\t345\tother\t20\n")); // line 20: the cases written over two lines keep them
+        }
+
         private static string Exec(string lua, string arguments, string directory)
         {
             var start = new ProcessStartInfo(lua, arguments)
@@ -242,6 +296,7 @@ print(table.concat(c.log, "",""), c.n, #A.new().log, C.new(1) is B)
         [TestCase("types-generics.lluna")]
         [TestCase("types-squads.lluna")]
         [TestCase("second-round.lluna")]
+        [TestCase("third-round.lluna")]
         public void GoldensRun(string name)
         {
             string path = Path.Combine(RepoPaths.Root, "tests", "golden", name);

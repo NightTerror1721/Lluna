@@ -359,6 +359,7 @@ namespace Lluna.Types
                 case TypeKind.Func:
                     result = SubstituteFunc(info, map, memo, info.TypeParams, out _);
                     if (result.IsNone) result = t;
+                    else if (info.Pending) result = DerivePending(t, result, map);
                     break;
             }
             memo[t.Index] = result;
@@ -470,7 +471,70 @@ namespace Lluna.Types
             TypeInfo info = Get(Resolve(fn).Index);
             if (info.Kind != TypeKind.Func) return fn;
             TypeId r = SubstituteFunc(info, map, new Dictionary<int, TypeId>(), System.Array.Empty<TypeId>(), out _);
+            if (!r.IsNone && info.Pending) r = DerivePending(Resolve(fn), r, map);
             return r.IsNone ? fn : r;
+        }
+
+        // ------------------------------------------------------------------ pending results (class methods, plan §12.1)
+
+        private Dictionary<int, List<(TypeId Node, Dictionary<int, TypeId> Map)>>? _pendingDerived;
+
+        /// <summary>
+        /// A function type whose results are inferred later (<see cref="SetPendingResults"/>): never interned, so that
+        /// the shapes holding it see the results once known; substituted copies made meanwhile follow it.
+        /// </summary>
+        public TypeId PendingFunc(FuncParam[] parameters, TypeId varargParam, TypePack results, TypeId[] typeParams) =>
+            Add(new TypeInfo(TypeKind.Func) { Params = parameters, VarargParam = varargParam, Results = results, TypeParams = typeParams, Pending = true }, null);
+
+        /// <summary>A pending copy of <paramref name="source"/> with other type parameters (a method on its class value): it follows the source.</summary>
+        public TypeId PendingCopy(TypeId source, TypeId[] typeParams)
+        {
+            TypeInfo s = Get(source.Index);
+            TypeId copy = PendingFunc(s.Params, s.VarargParam, s.Results, typeParams);
+            Follow(source, copy, new Dictionary<int, TypeId>());
+            return copy;
+        }
+
+        private TypeId DerivePending(TypeId source, TypeId substituted, IReadOnlyDictionary<int, TypeId> map)
+        {
+            TypeInfo c = Get(substituted.Index);
+            TypeId node = PendingFunc(c.Params, c.VarargParam, c.Results, c.TypeParams);
+            var copy = new Dictionary<int, TypeId>();
+            foreach (var pair in map) copy[pair.Key] = pair.Value;
+            Follow(source, node, copy);
+            return node;
+        }
+
+        private void Follow(TypeId source, TypeId node, Dictionary<int, TypeId> map)
+        {
+            _pendingDerived ??= new Dictionary<int, List<(TypeId, Dictionary<int, TypeId>)>>();
+            if (!_pendingDerived.TryGetValue(source.Index, out var list)) _pendingDerived[source.Index] = list = new List<(TypeId, Dictionary<int, TypeId>)>();
+            list.Add((node, map));
+        }
+
+        /// <summary>Sets the results of a pending function type and of the copies made from it (relations computed with the old ones are dropped).</summary>
+        public void SetPendingResults(TypeId fn, TypePack results)
+        {
+            TypeInfo info = Get(fn.Index);
+            if (!info.Pending || fn.Index < _offset) return;
+            info.Results = results;
+            if (_pendingDerived != null && _pendingDerived.TryGetValue(fn.Index, out var list))
+                foreach (var (node, map) in list)
+                    SetPendingResults(node, map.Count == 0 ? results : SubstitutePack(results, map, new Dictionary<int, TypeId>(), out _));
+            _strictRelations?.Clear();
+        }
+
+        /// <summary>Ends the inference of a pending function type: later copies are ordinary functions.</summary>
+        public void Settle(TypeId fn)
+        {
+            TypeInfo info = Get(fn.Index);
+            if (!info.Pending || fn.Index < _offset) return;
+            info.Pending = false;
+            if (_pendingDerived != null && _pendingDerived.TryGetValue(fn.Index, out var list))
+            {
+                _pendingDerived.Remove(fn.Index);
+                foreach (var (node, _) in list) Settle(node);
+            }
         }
 
         private TypeId[] SubstituteAll(TypeId[] ids, IReadOnlyDictionary<int, TypeId> map, Dictionary<int, TypeId> memo, out bool changed)

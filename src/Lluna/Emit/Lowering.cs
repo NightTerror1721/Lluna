@@ -124,6 +124,9 @@ namespace Lluna.Emit
                     Exprs(s.Targets);
                     Exprs(s.Values);
                     break;
+                case CompoundAssignStat s:
+                    CompoundAssignment(s);
+                    break;
                 case CallStat s:
                     if (s.Call is CallExpr sc && SuperCall(sc, statement: true)) break;
                     if (!CallStatement(s)) Expr(s.Call);
@@ -133,11 +136,15 @@ namespace Lluna.Emit
                     break;
                 case WhileStat s:
                     Expr(s.Condition);
-                    Block(s.Body);
+                    LoopBody(s, s.Body);
                     break;
                 case RepeatStat s:
-                    Block(s.Body);
+                    LoopBody(s, s.Body);
                     Expr(s.Condition);
+                    break;
+                case ContinueStat s:
+                    if (_loopLabels.Count > 0 && _loopLabels[_loopLabels.Count - 1] > 0)
+                        Replace(s.Span, "goto " + ContinueLabel(_loopLabels[_loopLabels.Count - 1]));
                     break;
                 case IfStat s:
                     foreach (IfClause c in s.Clauses)
@@ -147,15 +154,18 @@ namespace Lluna.Emit
                     }
                     if (s.Else != null) Block(s.Else);
                     break;
+                case MatchStat s:
+                    Match(s);
+                    break;
                 case NumericForStat s:
                     Expr(s.Start);
                     Expr(s.Limit);
                     if (s.Step != null) Expr(s.Step);
-                    Block(s.Body);
+                    LoopBody(s, s.Body);
                     break;
                 case GenericForStat s:
                     Exprs(s.Values);
-                    Block(s.Body);
+                    LoopBody(s, s.Body);
                     break;
                 case FunctionStat s:
                     ParamChecks(s.Body, FunctionName(s));
@@ -236,7 +246,7 @@ namespace Lluna.Emit
                     Expr(p.Inner);
                     return;
                 case CastExpr c:
-                    Expr(c.Operand);
+                    if (!CastCheck(c)) Expr(c.Operand);
                     return;
                 case IsExpr i:
                     IsTest(i);
@@ -263,8 +273,192 @@ namespace Lluna.Emit
         {
             bool outer = _inNested;
             _inNested = true;
+            _loopLabels.Add(0); // 'continue' does not cross a function
             try { Block(body); }
-            finally { _inNested = outer; }
+            finally
+            {
+                _loopLabels.RemoveAt(_loopLabels.Count - 1);
+                _inNested = outer;
+            }
+        }
+
+        // ------------------------------------------------------------------ match (§12.6 D1)
+
+        /// <summary>
+        /// <c>match e when A, B then X when is C then Y else Z end</c> →
+        /// <c>do local __lluna_m = e if __lluna_m == A or __lluna_m == B then X elseif &lt;C test&gt; then Y else Z end end</c>;
+        /// a name subject is tested directly, without the local and the <c>do … end</c>.
+        /// </summary>
+        private void Match(MatchStat s)
+        {
+            string operand;
+            bool local = !(s.Subject is NameExpr);
+            if (local)
+            {
+                operand = "__lluna_m";
+                Replace(s.Span.Start, s.Subject.Span.Start, "do local __lluna_m = ");
+                Expr(s.Subject);
+            }
+            else
+            {
+                operand = LoweredText(s.Subject).Trim();
+                Replace(s.Span.Start, s.Subject.Span.End, "");
+            }
+            for (int a = 0; a < s.Arms.Count; a++)
+            {
+                // the cases stay where they are (lowered in place, so their lines do not move): 'when 1, is T then' →
+                // 'if m == (1) or <T test on m> then'
+                MatchArm arm = s.Arms[a];
+                string keyword = a == 0 ? "if " : "elseif ";
+                int at = arm.Head.Start;
+                bool open = false; // a value case's '(' waits for its ')'
+                for (int k = 0; k < arm.Cases.Count; k++)
+                {
+                    MatchCase c = arm.Cases[k];
+                    string lead = (open ? ")" : "") + (k == 0 ? keyword : " or ");
+                    if (c.Test != null)
+                    {
+                        IsTest[]? tests = TestsOf(c.Test);
+                        Replace(at, c.Span.End, lead + (tests != null ? IsCondition(tests, operand) : "false"));
+                        at = c.Span.End;
+                        open = false;
+                    }
+                    else
+                    {
+                        bool parens = c.Value is BinaryExpr b && (b.Op == TokenKind.And || b.Op == TokenKind.Or || b.Op == TokenKind.EqualEqual ||
+                                                                 b.Op == TokenKind.TildeEqual || b.Op == TokenKind.Less || b.Op == TokenKind.LessEqual ||
+                                                                 b.Op == TokenKind.Greater || b.Op == TokenKind.GreaterEqual);
+                        Replace(at, c.Value!.Span.Start, lead + operand + (parens ? " == (" : " == "));
+                        Expr(c.Value);
+                        at = c.Value.Span.End;
+                        open = parens;
+                    }
+                }
+                Replace(at, arm.Head.End, (open ? ")" : "") + " then");
+                Block(arm.Body);
+            }
+            if (s.Else != null) Block(s.Else);
+            if (local)
+            {
+                int end = s.Span.End - "end".Length;
+                Replace(end, s.Span.End, "end end");
+            }
+        }
+
+        // ------------------------------------------------------------------ parameter defaults (§12.6 D2)
+
+        /// <summary><c>n: integer = 1</c> → <c>if n == nil then n = 1 end</c> just after the header, before the checked-mode checks.</summary>
+        private void Defaults(FunctionBody f)
+        {
+            if (f.HeaderEnd < 0) return;
+            StringBuilder? sb = null;
+            foreach (Param p in f.Parameters)
+            {
+                if (p.Default == null || p.Name == null) continue;
+                string name = Text(p.Name);
+                (sb ??= new StringBuilder()).Append(" if ").Append(name).Append(" == nil then ").Append(name).Append(" = ")
+                    .Append(LoweredText(p.Default)).Append(" end");
+            }
+            if (sb != null) Replace(f.HeaderEnd, f.HeaderEnd, sb.ToString());
+        }
+
+        // ------------------------------------------------------------------ compound assignment (§12.6 D4)
+
+        /// <summary>
+        /// <c>x += e</c> → <c>x = x + (e)</c>. A field or index target with a call in it is computed once:
+        /// <c>do local __lluna_o, __lluna_k = t, k() __lluna_o[__lluna_k] = __lluna_o[__lluna_k] + (e) end</c>.
+        /// </summary>
+        private void CompoundAssignment(CompoundAssignStat s)
+        {
+            string op = TokenKinds.Text(s.Operation.Op)!;
+            Expr target = s.Target;
+            if ((target is FieldExpr || target is IndexExpr) && HasCall(target))
+            {
+                string head, place;
+                if (target is FieldExpr f)
+                {
+                    head = "do local __lluna_o = " + OneLine(LoweredText(f.Target)) + " ";
+                    place = "__lluna_o." + Text(f.Name);
+                }
+                else
+                {
+                    var x = (IndexExpr)target;
+                    head = "do local __lluna_o, __lluna_k = " + OneLine(LoweredText(x.Target)) + ", " + OneLine(LoweredText(x.Key)) + " ";
+                    place = "__lluna_o[__lluna_k]";
+                }
+                Replace(target.Span.Start, s.Value.Span.Start, head + place + " = " + place + " " + op + " (");
+                Expr(s.Value);
+                Replace(s.Value.Span.End, s.Value.Span.End, ") end");
+                return;
+            }
+            string read = OneLine(LoweredText(target));
+            Expr(target);
+            Replace(s.OperatorSpan.Start, s.Value.Span.Start, "= " + read + " " + op + " (");
+            Expr(s.Value);
+            Replace(s.Value.Span.End, s.Value.Span.End, ")");
+        }
+
+        /// <summary>Generated text goes on the statement's line: a target written over several lines is joined.</summary>
+        private static string OneLine(string text) => text.IndexOf('\n') < 0 && text.IndexOf('\r') < 0 ? text : text.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ');
+
+        private static bool HasCall(Expr? e)
+        {
+            switch (e)
+            {
+                case CallExpr _: return true;
+                case FieldExpr f: return HasCall(f.Target);
+                case IndexExpr x: return HasCall(x.Target) || HasCall(x.Key);
+                case ParenExpr p: return HasCall(p.Inner);
+                case BinaryExpr b: return HasCall(b.Left) || HasCall(b.Right);
+                case UnaryExpr u: return HasCall(u.Operand);
+                case CastExpr c: return HasCall(c.Operand);
+                case NonNilExpr n: return HasCall(n.Operand);
+                case IsExpr i: return HasCall(i.Operand);
+                case TableExpr t:
+                    foreach (TableField tf in t.Fields)
+                        if (HasCall(tf.Key) || HasCall(tf.Value)) return true;
+                    return false;
+                default: return false;
+            }
+        }
+
+        // ------------------------------------------------------------------ continue (§12.6 D3)
+
+        /// <summary>Per enclosing loop: the number of its 'continue' label, 0 when it has none (or for a function boundary).</summary>
+        private readonly List<int> _loopLabels = new List<int>();
+        private int _continues;
+
+        private static string ContinueLabel(int n) => "__continue" + n;
+
+        /// <summary>
+        /// A loop body; with a 'continue', the label it jumps to goes last in the body (<c>::__continueN::</c> before
+        /// <c>end</c>), where Lua lets a goto skip the body's locals. A final <c>return</c> is wrapped in <c>do … end</c>
+        /// (a label cannot follow it). A <c>repeat</c> body moves into <c>do … end</c>: a label before <c>until</c> is
+        /// still in the scope of the body's locals (so 'until' must not use them, LN1031).
+        /// </summary>
+        private void LoopBody(Stat loop, Block body)
+        {
+            int n = _bind.IsContinued(loop) ? ++_continues : 0;
+            _loopLabels.Add(n);
+            try { Block(body); }
+            finally { _loopLabels.RemoveAt(_loopLabels.Count - 1); }
+            if (n == 0) return;
+            if (body.Return != null)
+            {
+                Replace(body.Return.Span.Start, body.Return.Span.Start, "do ");
+                Replace(body.Return.Span.End, body.Return.Span.End, " end");
+            }
+            if (loop is RepeatStat)
+            {
+                int afterRepeat = loop.Span.Start + "repeat".Length;
+                Replace(afterRepeat, afterRepeat, " do");
+                Replace(body.Span.End, body.Span.End, " ::" + ContinueLabel(n) + ":: end");
+            }
+            else
+            {
+                int end = loop.Span.End - "end".Length;
+                Replace(end, end, "::" + ContinueLabel(n) + ":: ");
+            }
         }
 
         /// <summary>Statements that lower as a whole; false to walk the call normally.</summary>
