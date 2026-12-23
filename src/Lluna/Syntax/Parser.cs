@@ -643,6 +643,7 @@ namespace Lluna.Syntax
                 returns = ParseReturnType();
                 Erase(colon, LastEnd);
             }
+            int headerEnd = LastEnd;
             bool outer = _inVarargFunction;
             _inVarargFunction = parameters.Count > 0 && parameters[parameters.Count - 1].IsVararg;
             Block body;
@@ -655,7 +656,7 @@ namespace Lluna.Syntax
             {
                 _inVarargFunction = outer;
             }
-            return new FunctionBody(From(start), typeParams, parameters, returns, body);
+            return new FunctionBody(From(start), typeParams, parameters, returns, body) { HeaderEnd = headerEnd };
         }
 
         private IReadOnlyList<TypeParam> ParseErasedTypeParams()
@@ -1385,6 +1386,16 @@ namespace Lluna.Syntax
                 Advance();
                 return ParseDeclarationBody(start, attributes, ExportMode.Local);
             }
+            if (Kind == TokenKind.Function || (Kind == TokenKind.Local && PeekToken().Kind == TokenKind.Function) ||
+                (IsWord("global") && PeekToken().Kind == TokenKind.Function))
+            {
+                int attributesEnd = LastEnd;
+                Stat f = ParseStatement();
+                Erase(start, attributesEnd); // attributes are compile-time only
+                if (f is FunctionStat fs) fs.Attributes = attributes;
+                else if (f is NamedFunctionStat nf) nf.Attributes = attributes;
+                return f;
+            }
             Stat? decl = Kind == TokenKind.Name ? TryParseDeclaration(start, attributes) : null;
             if (decl == null)
                 throw Error(1010, Current.Span, "Expected a declaration after an attribute, found " + Describe(Current) + ".");
@@ -1601,6 +1612,7 @@ namespace Lluna.Syntax
                 returns = ParseReturnType();
                 Erase(colon, LastEnd);
             }
+            int headerEnd = LastEnd;
             Block? body = null;
             if (withBody)
             {
@@ -1623,7 +1635,7 @@ namespace Lluna.Syntax
             };
             if (body != null)
                 member.Function = new FunctionBody(TextSpan.FromBounds(openParen, LastEnd), tps, parameters,
-                    kind == MemberKind.Getter ? new ReturnType(type!.Span, new[] { type }, null, false) : returns, body);
+                    kind == MemberKind.Getter ? new ReturnType(type!.Span, new[] { type }, null, false) : returns, body) { HeaderEnd = headerEnd };
             return member;
         }
 

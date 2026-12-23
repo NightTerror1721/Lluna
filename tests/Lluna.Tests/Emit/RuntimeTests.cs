@@ -22,10 +22,10 @@ namespace Lluna.Tests.Emit
             return lua;
         }
 
-        private static string Run(byte[] source, string name = "t.lluna")
+        private static string Run(byte[] source, string name = "t.lluna", LlunaOptions? options = null)
         {
             string lua = Interpreter()!;
-            CompileResult r = new LlunaCompiler().Compile(new SourceText(name, source), SourceKind.Lluna);
+            CompileResult r = new LlunaCompiler(Array.Empty<SourceText>(), null, options).Compile(new SourceText(name, source), SourceKind.Lluna);
             Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
             string file = Path.Combine(Path.GetTempPath(), "lluna-" + Guid.NewGuid().ToString("N") + ".lua");
             File.WriteAllBytes(file, r.Output!);
@@ -51,6 +51,45 @@ namespace Lluna.Tests.Emit
         }
 
         private static string Run(string source) => Run(Encoding.UTF8.GetBytes(source));
+
+        [Test]
+        public void CheckedModeChecksParametersAndNonNil()
+        {
+            const string src = @"local function area(w: integer, h: integer?, tag: string | number): integer
+  return w * (h or 1)
+end
+class Box
+  n: integer = 0
+  new(n: integer)
+    self.n = n
+  end
+  add(k: integer): integer
+    return self.n + k
+  end
+end
+local function first(t: integer[]?): integer
+  return t![1]
+end
+local function fails(f: any, ...: any): string
+  local ok, e = pcall(f, ...)
+  return (string.gsub(tostring(e), '^[^ ]*:%d+: ', ''))
+end
+print(area(2, nil, 'a'), Box.new(3):add(1), first({ 5 }))
+print(fails(area, 'x'))
+print(fails(area, 1, 2.5, 'n'))
+print(fails(Box.new, 'x'))
+print(fails(Box.new(1).add, Box.new(1), true))
+print(fails(first, nil))
+";
+            var options = new LlunaOptions { CheckedMode = true };
+            Assert.That(Run(Encoding.UTF8.GetBytes(src), "t.lluna", options), Is.EqualTo(
+                "2\t4\t5\n" +
+                "bad argument #1 to 'area' (integer expected, got string)\n" +
+                "bad argument #2 to 'area' (integer? expected, got number)\n" +
+                "bad argument #1 to 'Box.new' (integer expected, got string)\n" +
+                "bad argument #1 to 'Box:add' (integer expected, got boolean)\n" +
+                "non-nil assertion failed\n"));
+        }
 
         private static string Exec(string lua, string arguments, string directory)
         {

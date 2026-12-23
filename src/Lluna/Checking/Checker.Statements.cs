@@ -448,11 +448,49 @@ namespace Lluna.Checking
                         Error(2010, s.Span, "Function returns '" + _t.DisplayPack(values) + "' but is declared to return '" + _t.DisplayPack(declared) + "'.");
                 }
             }
+            else if (_fn.Outer == null && !_moduleType.IsNone)
+            {
+                // the host expects the chunk to return a given type (a script's hook table, plan §4.12)
+                TypePack values = List(s.Values, new[] { _moduleType }, TypeId.None);
+                if (s.Values.Count == 0 && !values.HasTail) ModuleTypeMissing(s.Span);
+                else
+                {
+                    TextSpan at = s.Values.Count > 0 ? s.Values[0].Span : s.Span;
+                    CheckAssignable(At(values, 0), _moduleType, at);
+                    // a table literal had its keys checked; any other table must not carry names the type lacks (a misspelt hook)
+                    if (s.Values.Count == 0 || !(Unparen(s.Values[0]) is TableExpr)) UnknownFields(At(values, 0), _moduleType, at);
+                }
+                _fn.Returns.Add(values);
+            }
             else
             {
                 _fn.Returns.Add(List(s.Values, null, TypeId.None));
             }
             _flow.Unreachable = true;
+        }
+
+        private static Expr Unparen(Expr e)
+        {
+            while (e is ParenExpr p) e = p.Inner;
+            return e;
+        }
+
+        /// <summary>LN2007 for each field of <paramref name="value"/> (a shape or class instance) that a closed shape <paramref name="target"/> lacks.</summary>
+        private void UnknownFields(TypeId value, TypeId target, TextSpan span)
+        {
+            TypeInfo t = _t.Info(_t.MergedShape(_t.Behaviour(target)));
+            if (t.Kind != TypeKind.Shape || !t.Key.IsNone) return;
+            var reported = new HashSet<string>(System.StringComparer.Ordinal);
+            TypeId v = _t.RemoveNil(value);
+            for (int guard = 0; guard < 32 && !v.IsNone; guard++)
+            {
+                TypeInfo info = _t.Info(_t.MergedShape(_t.Behaviour(v)));
+                if (info.Kind == TypeKind.Shape)
+                    foreach (ShapeField f in info.Fields)
+                        if (Relations.FindField(t.Fields, f.Name) < 0 && reported.Add(f.Name))
+                            Error(2007, span, "'" + f.Name + "' is not in type '" + Show(target) + "' (the host expects one: a misspelt name?).");
+                v = _t.IsClass(v) ? _t.ClassBase(v) : TypeId.None;
+            }
         }
 
         // ------------------------------------------------------------------ narrowing (plan §4.11)

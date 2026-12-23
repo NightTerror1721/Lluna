@@ -21,6 +21,10 @@ reached as `mod.T` through a top-level `local mod = require("x")` (classes may e
 declaration files (`declare global/function/type/class/enum/extension/module`); `lluna build --declarations` writes a
 module's `.d.lluna`. The compiler takes host declarations and an `ISourceResolver` (`DirectorySourceResolver` follows
 Lua's `?.lluna;?.d.lluna;?.lua;?/init.*` paths).
+L6a: host hooks: `LlunaOptions` (checked mode with run-time parameter checks, generic lints LN5001–LN5003, removed globals
+LN5004, forbidden metamethods LN4008), host lint rules (`ILintRule`, `SyntaxWalker`, own prefixes such as `POP0001`),
+attributes on functions with host handlers (`@hook`), the expected type of a script's `return` (LN2017) and cache keys
+(`Fingerprint`, `CacheKey`, `Dependencies`). The game side (L6b) waits for the game's Lua runtime (F15.13–F15.16).
 
 ## CLI
 ```
@@ -31,6 +35,8 @@ dotnet run --project src/Lluna.Cli -c Release -- build x.lluna -o out.lua
 `--kind lua|lluna|d` overrides the kind given by the extension (`.lua`, `.lluna`, `.d.lluna`).
 `--path dir` (repeatable) is where `require` looks; `--decl api.d.lluna` (repeatable) adds host declarations;
 `build --declarations` also writes the module's `.d.lluna`.
+`--checked` adds run-time checks, `--lint` the generic lints, `--remove io,math.random` and `--forbid __gc,__mode` act as a
+host sandbox, `--expect LevelScript` checks what each file returns against a host type.
 
 ## Tests
 `dotnet test Lluna.sln -c Release`. Golden files in `tests/golden` (`LLUNA_UPDATE_GOLDEN=1` rewrites them);

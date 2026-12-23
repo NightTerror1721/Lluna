@@ -31,14 +31,21 @@ namespace Lluna.Emit
 
         /// <summary>As above; <paramref name="hostEnums"/> (<c>declare enum</c>) are written as literals in <c>.lluna</c> files, checked or not.</summary>
         public static byte[]? Emit(SyntaxTree tree, BindResult? binding, CheckResult? check, DiagnosticBag diagnostics,
-            IReadOnlyDictionary<string, EnumLayout>? hostEnums)
+            IReadOnlyDictionary<string, EnumLayout>? hostEnums) => Emit(tree, binding, check, diagnostics, hostEnums, false);
+
+        /// <summary>
+        /// As above; with <paramref name="checkedMode"/> (plan §6.4) a checked file also gets run-time checks of its
+        /// annotated parameters, of <c>e!</c> and of <c>assertNever</c>.
+        /// </summary>
+        public static byte[]? Emit(SyntaxTree tree, BindResult? binding, CheckResult? check, DiagnosticBag diagnostics,
+            IReadOnlyDictionary<string, EnumLayout>? hostEnums, bool checkedMode)
         {
             if (tree.Kind == SourceKind.Declarations)
                 return null;
             var edits = new List<Edit>();
             if (binding != null)
                 edits.AddRange(Lowering.Lower(tree, binding, diagnostics, check?.IsTests, tree.Kind == SourceKind.Lluna ? hostEnums : null,
-                    check?.BaseExpressions));
+                    check?.BaseExpressions, checkedMode && tree.Kind == SourceKind.Lluna ? check : null));
             return Write(tree, edits, 0, tree.Source.Bytes.Length);
         }
 

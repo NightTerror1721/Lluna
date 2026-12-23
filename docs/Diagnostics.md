@@ -1,8 +1,8 @@
-# Lluna diagnostics catalogue (v0.5)
+# Lluna diagnostics catalogue (v0.6)
 
 Stable codes: never renumber or reuse a code; retire it instead. Text is English (Spanish table later, plan Q11).
 Severity: **E** error (no output for strict files), **W** warning, **I** info. `{0}` = argument.
-Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN0002). Only LN2000–LN8999 can be suppressed: syntax and compiler errors never are. Plain `.lua` files ignore directives and ignores.
+Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN0002). Only LN2000–LN8999 can be suppressed: syntax and compiler errors never are, nor the host's sandbox rules LN4008 and LN5004. Host rules report with their own prefix (1–8 upper-case letters and 4 digits, e.g. `POP0001`) and can always be suppressed the same way (`--@lluna-ignore POP0001`). Plain `.lua` files ignore directives and ignores.
 
 | Range | Area |
 | --- | --- |
@@ -73,6 +73,7 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2014 | E | Value of type '{0}' cannot be indexed with '{1}'. |
 | LN2015 | E | Value of type '{0}' is not iterable (a for-in loop needs an iterator function). |
 | LN2016 | E | '{0}' takes no 'self': write '{1}.{0}(...)'. |
+| LN2017 | E | The file must return a value of type '{0}' (its host expects one). (`Compile(source, kind, moduleType)`, CLI `--expect`: a script's hook table. Its returns are checked against the type, so a misspelt hook is LN2007, also in a table built step by step or a class instance: "'{0}' is not in type '{1}' (the host expects one: a misspelt name?)".) |
 | LN2101 | E | Integer literal {0} is not a member of enum '{1}'. |
 | LN2102 | E | String literal "{0}" is not assignable to '{1}'. |
 | LN2103 | E | 'float' value used where 'integer' is required (use math.tointeger or //). |
@@ -107,6 +108,8 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN3012 | E | Type alias '{0}' circularly references itself. |
 | LN3013 | E | Module '{0}' returns '{1}': a declaration file can only describe a table (return one). (Declaration writer.) |
 | LN3014 | E | Class '{0}' of another module is not reachable at run time: {1}. (`extends`/`is` reach it as a field of the module's value through the top-level `require` local: "it is not in the table its module returns", "'m' is assigned or shadowed in this file".) |
+| LN3015 | W | Unknown attribute '@{0}'. (Built in: `@flags`, `@final`, `@intrinsic`; reserved: `@deprecated`, `@inline`; others need a host `IAttributeHandler`.) |
+| LN3016 | E | Attribute '@{0}' only applies to {1}. |
 
 ## LN4xxx — classes, interfaces, enums, generics
 | Code | Sev | Message |
@@ -118,7 +121,7 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4005 | E | Field '{0}' is not assigned in 'new'. (On every path: if/elseif/else intersect, a missing else assigns nothing, a path ending in `error(...)` counts as all, loop bodies count as nothing.) |
 | LN4006 | E | '{0}' is private to class '{1}'. |
 | LN4007 | E | '{0}' is protected: only '{1}' and its subclasses can use it. |
-| LN4008 | E | Metamethod '{0}' is not allowed (host rule). |
+| LN4008 | E | Metamethod '{0}' is not allowed (host rule). (`LlunaOptions.ForbiddenMetamethods`: a class method or static field, a table constructor key, `t.__gc = …`, `t["__gc"] = …`, `function t.__gc()`, `function t:__gc()`, `rawset(t, "__gc", …)`. Cannot be suppressed.) |
 | LN4009 | E | Method called with '.': write '{0}:{1}(...)' or pass self. (Reported when an instance method is called with '.' and no arguments.) |
 | LN4010 | E | Class '{0}' can only extend a class, not '{1}'. (Also: "cannot extend itself (circular inheritance)"; a declared class: "cannot extend '{1}': it is a declared class …".) |
 | LN4011 | E | Abstract method '{0}' in class '{1}': make the class abstract or give the method a body. |
@@ -149,12 +152,13 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4205 | E | '{0}' needs a table type, got '{1}'. (Partial, Required, Readonly, Pick, Omit.) |
 | LN4206 | E | Interface '{0}' incorrectly extends '{1}': property '{2}' has type '{3}', not '{4}'. (Two bases: "cannot extend both '{1}' and '{2}' …".) |
 
-## LN5xxx — generic lints (off unless enabled)
+## LN5xxx — generic lints (off unless enabled: `LlunaOptions.GenericLints`, CLI `--lint`; LN5004 with `RemovedGlobals`, CLI `--remove`)
 | Code | Sev | Message |
 | --- | --- | --- |
-| LN5001 | W | 'pairs' over an array type: use 'ipairs'. |
-| LN5002 | W | Comparison of a value with itself. |
-| LN5003 | W | Unreachable code. |
+| LN5001 | W | 'pairs' over an array type: use 'ipairs'. (Arrays and tuples, checked files.) |
+| LN5002 | W | Comparison of a value with itself. (The same variable or field path on both sides of `==`, `~=`, `<`…; not for floats, numbers or unknown types: `x ~= x` is the NaN test.) |
+| LN5003 | W | Unreachable code. (After `break`, `goto`, `error(...)` or an `if` whose every branch ends so, until a label.) |
+| LN5004 | E | '{0}' is not available here (the host removes it). (A read of a global or field the host's sandbox removes, e.g. `io`, `math.random`, also as `_G.io`, `_ENV["io"]`, `math["random"]` or `require("io")`; `.lluna` files, checked or not. Cannot be suppressed. A value copied to a local is not followed: the run-time sandbox enforces.) |
 
 ## LN9xxx — limits and internal
 | Code | Sev | Message |

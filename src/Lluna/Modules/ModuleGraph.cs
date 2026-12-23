@@ -55,6 +55,12 @@ namespace Lluna.Modules
             return IgnoreCase ? full.ToUpperInvariant() : full;
         }
 
+        private readonly HashSet<string> _seen = new HashSet<string>(StringComparer.Ordinal);
+        private readonly List<ModuleDependency> _dependencies = new List<ModuleDependency>();
+
+        /// <summary>Every require followed (directly or not; also those not found), in the order first made.</summary>
+        public IReadOnlyList<ModuleDependency> Dependencies => _dependencies;
+
         /// <summary>Classes of every checked module (a class may extend one from another module).</summary>
         internal readonly Checker.ClassRegistry Classes = new Checker.ClassRegistry();
 
@@ -69,7 +75,12 @@ namespace Lluna.Modules
         {
             if (_env.Modules.TryGetValue(request, out ModuleInfo? declared)) return declared;
             if (_resolver == null) return null;
-            if (!_resolver.TryResolve(request, fromPath, out SourceText source, out SourceKind kind))
+            bool found = _resolver.TryResolve(request, fromPath, out SourceText source, out SourceKind kind);
+            if (_seen.Add(request + "\n" + Key(fromPath)))
+                _dependencies.Add(found
+                    ? new ModuleDependency(request, fromPath, source.Path, kind, LlunaCompiler.Hash(source.Bytes))
+                    : new ModuleDependency(request, fromPath, "", SourceKind.Lua, 0));
+            if (!found)
             {
                 diagnostics.Error(3004, span, "Module '" + request + "' not found.");
                 return Failed(request);

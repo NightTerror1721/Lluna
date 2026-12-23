@@ -55,4 +55,38 @@ namespace Lluna.Modules
         internal static ModuleInfo Untyped(string path, TypeTable t) =>
             new ModuleInfo(path, t.Any, new Dictionary<string, TypeId>(StringComparer.Ordinal));
     }
+
+    /// <summary>
+    /// One <c>require</c> a compilation resolved through its <see cref="ISourceResolver"/> (for cache keys, plan §5.7):
+    /// what was asked, from which file, and the file it gave (<see cref="Path"/> "" when none was found).
+    /// </summary>
+    public readonly struct ModuleDependency
+    {
+        public ModuleDependency(string request, string from, string path, SourceKind kind, ulong hash)
+        {
+            Request = request;
+            From = from;
+            Path = path;
+            Kind = kind;
+            Hash = hash;
+        }
+
+        /// <summary>The <c>require</c> argument.</summary>
+        public string Request { get; }
+
+        /// <summary>The path of the file that required it.</summary>
+        public string From { get; }
+
+        /// <summary>The file found; "" when none was (a file added later changes the key).</summary>
+        public string Path { get; }
+
+        public SourceKind Kind { get; }
+
+        /// <summary><see cref="LlunaCompiler.Hash"/> of the file's bytes when it was read (0 when none was found).</summary>
+        public ulong Hash { get; }
+
+        public bool Found => Path.Length > 0;
+
+        public override string ToString() => Request + " -> " + (Found ? Path + " " + Hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture) : "(not found)");
+    }
 }

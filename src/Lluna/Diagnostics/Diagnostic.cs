@@ -13,23 +13,51 @@ namespace Lluna.Diagnostics
         Error = 2,
     }
 
-    /// <summary>One message of the compiler. <see cref="Code"/> is the number of an <c>LNxxxx</c> code (docs/Diagnostics.md).</summary>
+    /// <summary>
+    /// One message of the compiler. <see cref="Code"/> is the number of an <c>LNxxxx</c> code (docs/Diagnostics.md);
+    /// a host lint rule uses its own <see cref="Prefix"/> (<c>POP0001</c>).
+    /// </summary>
     public readonly struct Diagnostic
     {
+        public const string LlunaPrefix = "LN";
+
         public readonly int Code;
         public readonly Severity Severity;
         public readonly TextSpan Span;
         public readonly string Message;
+        private readonly string? _prefix;
 
         public Diagnostic(int code, Severity severity, TextSpan span, string message)
+            : this(LlunaPrefix, code, severity, span, message)
         {
+        }
+
+        /// <summary>A diagnostic with a prefix: upper-case ASCII letters, <c>LN</c> for Lluna, a host's own for its rules.</summary>
+        public Diagnostic(string prefix, int code, Severity severity, TextSpan span, string message)
+        {
+            if (!IsPrefix(prefix)) throw new ArgumentException("A diagnostic prefix is 1 to 8 upper-case ASCII letters.", nameof(prefix));
+            if (code < 0 || code > 9999) throw new ArgumentOutOfRangeException(nameof(code), "A diagnostic code has 4 digits.");
+            _prefix = prefix == LlunaPrefix ? null : prefix;
             Code = code;
             Severity = severity;
             Span = span;
             Message = message;
         }
 
-        public string Id => "LN" + Code.ToString("D4", System.Globalization.CultureInfo.InvariantCulture);
+        /// <summary><c>LN</c> for the compiler's own diagnostics.</summary>
+        public string Prefix => _prefix ?? LlunaPrefix;
+
+        /// <summary>A diagnostic of Lluna itself (prefix <c>LN</c>), not of a host rule.</summary>
+        public bool IsLluna => _prefix == null;
+
+        public string Id => Prefix + Code.ToString("D4", System.Globalization.CultureInfo.InvariantCulture);
+
+        public static bool IsPrefix(string? prefix)
+        {
+            if (prefix == null || prefix.Length == 0 || prefix.Length > 8) return false;
+            foreach (char c in prefix) if (c < 'A' || c > 'Z') return false;
+            return true;
+        }
 
         /// <summary><c>path:line:column: severity LNxxxx: message</c>, the format of every Lluna tool.</summary>
         public string Format(SourceText source)
@@ -53,10 +81,13 @@ namespace Lluna.Diagnostics
 
         public IReadOnlyList<Diagnostic> Items => _items;
 
-        public void Report(int code, Severity severity, TextSpan span, string message)
+        public void Report(int code, Severity severity, TextSpan span, string message) => Add(new Diagnostic(code, severity, span, message));
+
+        /// <summary>A diagnostic of a host rule (its own prefix) or one kept from another bag.</summary>
+        public void Add(Diagnostic diagnostic)
         {
-            _items.Add(new Diagnostic(code, severity, span, message));
-            if (severity == Severity.Error)
+            _items.Add(diagnostic);
+            if (diagnostic.Severity == Severity.Error)
                 HasErrors = true;
         }
 
