@@ -55,6 +55,9 @@ namespace Lluna.Binding
         /// <summary>Index of the function that declares it (0 = main chunk); -1 for free globals.</summary>
         public int Function { get; }
 
+        /// <summary>Byte offset where the name goes out of scope (the end of its block); <c>int.MaxValue</c> for free globals and the main chunk's names.</summary>
+        public int ScopeEnd { get; internal set; } = int.MaxValue;
+
         /// <summary>True when an assignment to the name is a Lua 5.5 compile error.</summary>
         public bool IsReadOnly => Attrib != VarAttrib.Regular || Kind == SymbolKind.VarargParameter;
 

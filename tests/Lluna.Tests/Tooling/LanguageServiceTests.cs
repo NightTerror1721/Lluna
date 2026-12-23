@@ -81,5 +81,76 @@ print(twice(u.hp))
             Assert.That(names.Select(n => n.Label), Does.Contain("twice").And.Contain("local").And.Contain("print").And.Contain("u"));
             Assert.That(names.Single(n => n.Label == "twice").Kind, Is.EqualTo(CompletionKind.Function));
         }
+
+        private static int End(string text) => System.Text.Encoding.UTF8.GetByteCount(text);
+
+        [Test]
+        public void ClassNamesAreReferencesAndRenameSafely()
+        {
+            LlunaCompiler c = Compiler();
+            CompileResult r = Compile(c, Source);
+            Assert.That(LanguageService.Hover(r, At(Source, "Unit?")), Is.EqualTo("(type) Unit"));
+            Assert.That(LanguageService.Definition(r, At(Source, "Unit?"))?.Start, Is.EqualTo(At(Source, "Unit\n")));
+            var refs = LanguageService.References(r, At(Source, "Unit.new"));
+            Assert.That(refs.Select(s => s.Start), Is.EqualTo(new[] { At(Source, "Unit\n"), At(Source, "Unit.new"), At(Source, "Unit?") }));
+            var spans = LanguageService.Rename(c, r, At(Source, "Unit?"), "Soldier", out string error);
+            Assert.That(error, Is.Empty);
+            Assert.That(spans!.Count, Is.EqualTo(3));
+            Assert.That(LanguageService.Hover(r, At(Source, "heal(n", 1) + 6), Is.Null.Or.Not.Contains("(type)"));
+        }
+
+        [Test]
+        public void RenameRefusesImplicitSelfAndNamesThatWouldCollide()
+        {
+            LlunaCompiler c = Compiler();
+            CompileResult r = Compile(c, Source);
+            Assert.That(LanguageService.Rename(c, r, At(Source, "self.hp ="), "me", out string error), Is.Null);
+            Assert.That(error, Does.Contain("implicit"));
+            Assert.That(LanguageService.References(r, At(Source, "self.hp ="), includeDeclaration: false).Count, Is.EqualTo(2));
+            const string text = "local a = 1\nlocal b = 2\nprint(a, b)\n";
+            CompileResult t = Compile(c, text);
+            Assert.That(LanguageService.Rename(c, t, At(text, "a = 1"), "b", out error), Is.Null);
+            Assert.That(error, Does.Contain("would change"));
+            const string inner = "local b = 1\ndo\n  local a = 2\n  print(a, b)\nend\n";
+            Assert.That(LanguageService.Rename(c, Compile(c, inner), At(inner, "a = 2"), "b", out error), Is.Null);
+            Assert.That(LanguageService.Rename(c, t, At(text, "a = 1"), "c", out error)!.Count, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void CompletionFollowsScopes()
+        {
+            LlunaCompiler c = Compiler();
+            const string text = "local v = 'x'\ndo\n  local v = { hp = 1 }\n  local inner = 2\nend\nlocal function f(p: integer)\nend\n";
+            CompileResult last = Compile(c, text);
+            string dot = text + "v.";
+            Assert.That(LanguageService.Complete(c, last, dot, End(dot)).Select(i => i.Label), Does.Not.Contain("hp").And.Contain("upper"));
+            string names = text + "i";
+            var labels = LanguageService.Complete(c, last, names, End(names)).Select(i => i.Label).ToList();
+            Assert.That(labels, Does.Contain("v").And.Contain("f").And.Not.Contain("inner").And.Not.Contain("p"));
+            // typing inside a block: the last good text is shorter, its names still count
+            const string body = "local function g(unit: { hp: integer })\n  \nend\n";
+            CompileResult good = Compile(c, body);
+            string typed = body.Insert(body.IndexOf("  \n", StringComparison.Ordinal) + 2, "unit.");
+            Assert.That(LanguageService.Complete(c, good, typed, At(typed, "unit.", 5)).Select(i => i.Label), Is.EqualTo(new[] { "hp" }));
+        }
+
+        [Test]
+        public void CompletionOfHostIntersectionsMethodsAndPathsThatAreNotVariables()
+        {
+            var c = new LlunaCompiler(new[] { SourceText.FromString("h.d.lluna", "declare global both: { a: integer } & { b: integer }\n") }, null,
+                new LlunaOptions { RecordTypes = true });
+            Assert.That(LanguageService.Complete(c, null, "both.", 5).Select(i => i.Label), Is.EqualTo(new[] { "a", "b" }));
+            LlunaCompiler plain = Compiler();
+            CompileResult last = Compile(plain, Source);
+            string text = Source + "u:heal.";
+            Assert.That(LanguageService.Complete(plain, last, text, End(text)), Is.Empty);
+            text = Source + "pick().";
+            Assert.That(LanguageService.Complete(plain, last, text, End(text)), Is.Empty);
+            const string call = "local s = 'x'\nlocal u = { heal = function(self: any, n: integer) end }\nu:heal(1)\n";
+            CompileResult r = Compile(plain, call);
+            Assert.That(LanguageService.Hover(r, At(call, "heal(1")), Does.StartWith("(method) heal: fun("));
+            text = call + "s:";
+            Assert.That(LanguageService.Complete(plain, r, text, End(text)).Select(i => i.Label), Does.Contain("upper"));
+        }
     }
 }

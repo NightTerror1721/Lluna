@@ -31,7 +31,7 @@ namespace Lluna.Cli
             }
             if (args.Length == 0)
                 return Usage();
-            if (args.Length == 1 && args[0] == "lsp")
+            if (IsLsp(args))
                 return new Lsp.LspServer(Console.OpenStandardInput(), Console.OpenStandardOutput()).Run();
             string command = args[0];
             SourceKind? kind = null;
@@ -190,6 +190,10 @@ namespace Lluna.Cli
             }
             return errors ? 1 : 0;
         }
+
+        /// <summary><c>lluna lsp</c>, also with the <c>--stdio</c> a language client may add.</summary>
+        public static bool IsLsp(string[] args) =>
+            args.Length >= 1 && args[0] == "lsp" && (args.Length == 1 || args.Length == 2 && args[1] == "--stdio");
 
         private static int Usage()
         {

@@ -64,6 +64,34 @@ namespace Lluna.Tooling
                     name = pair.Key;
                     return true;
                 }
+            if (r.Check != null)
+                foreach (NameNode use in r.Check.TypeNames)
+                    if (Contains(use.Span, offset) && TypeSymbol(r, r.Tree.Source.ToString(use.Span), out symbol))
+                    {
+                        name = use;
+                        return true;
+                    }
+            return false;
+        }
+
+        /// <summary>The value symbol of a class or enum this file declares (its table), by name.</summary>
+        private static bool TypeSymbol(CompileResult r, string typeName, out Symbol symbol)
+        {
+            symbol = null!;
+            var finder = new Finder(n => n is ClassDecl c && !c.IsDeclared && r.Tree.Source.ToString(c.Name.Span) == typeName ||
+                                         n is EnumDecl e && !e.IsDeclared && r.Tree.Source.ToString(e.Name.Span) == typeName);
+            finder.Walk(r.Tree.Root);
+            NameNode? decl = finder.Found is ClassDecl cd ? cd.Name : finder.Found is EnumDecl ed ? ed.Name : null;
+            if (decl == null || r.Binding == null || !r.Binding.Declarations.TryGetValue(decl, out Symbol? s)) return false;
+            symbol = s;
+            return true;
+        }
+
+        private static bool IsTypeName(CompileResult r, NameNode name)
+        {
+            if (r.Check == null) return false;
+            foreach (NameNode use in r.Check.TypeNames)
+                if (use == name) return true;
             return false;
         }
 
@@ -75,6 +103,7 @@ namespace Lluna.Tooling
             CheckResult? check = r.Check;
             if (TrySymbolAt(r, offset, out Symbol symbol, out NameNode name))
             {
+                if (IsTypeName(r, name)) return "(type) " + symbol.Name;
                 string what = symbol.Kind switch
                 {
                     SymbolKind.Parameter => "(parameter) ",
@@ -95,6 +124,14 @@ namespace Lluna.Tooling
             FieldExpr? field = FindField(r, offset);
             if (field != null && check.ExpressionTypes.TryGetValue(field, out TypeId ft))
                 return "(field) " + r.Tree.Source.ToString(field.Name.Span) + ": " + check.Table.Display(ft);
+            var finder = new Finder(n => n is CallExpr c && c.Method != null && Contains(c.Method.Span, offset));
+            finder.Walk(r.Tree.Root);
+            if (finder.Found is CallExpr call && check.ExpressionTypes.TryGetValue(call.Callee, out TypeId receiver))
+            {
+                string method = r.Tree.Source.ToString(call.Method!.Span);
+                TypeId mt = FieldType(check.Table, receiver, method);
+                if (!mt.IsNone) return "(method) " + method + ": " + check.Table.Display(mt);
+            }
             return null;
         }
 
@@ -105,21 +142,86 @@ namespace Lluna.Tooling
             return symbol.Declaration.Span;
         }
 
-        /// <summary>Every name of the variable at <paramref name="offset"/> in this file, its declaration first; empty for a free global.</summary>
-        public static IReadOnlyList<TextSpan> References(CompileResult r, int offset)
+        /// <summary>
+        /// Every name of the variable at <paramref name="offset"/> in this file, its declaration first (when it has one and
+        /// <paramref name="includeDeclaration"/>); for a class or an enum also its type names. Empty for a free global.
+        /// </summary>
+        public static IReadOnlyList<TextSpan> References(CompileResult r, int offset, bool includeDeclaration = true)
         {
             var spans = new List<TextSpan>();
             if (!TrySymbolAt(r, offset, out Symbol symbol, out _) || symbol.Kind == SymbolKind.FreeGlobal) return spans;
-            if (symbol.Declaration != null) spans.Add(symbol.Declaration.Span);
             foreach (var pair in r.Binding!.References)
-                if (pair.Value.Symbol == symbol && (symbol.Declaration == null || pair.Key != symbol.Declaration)) spans.Add(pair.Key.Span);
+                if (pair.Value.Symbol == symbol && pair.Key != symbol.Declaration) spans.Add(pair.Key.Span);
+            if (r.Check != null && symbol.Declaration != null && TypeSymbol(r, symbol.Name, out Symbol typeSymbol) && typeSymbol == symbol)
+                foreach (NameNode use in r.Check.TypeNames)
+                    if (r.Tree.Source.ToString(use.Span) == symbol.Name) spans.Add(use.Span);
             spans.Sort((a, b) => a.Start.CompareTo(b.Start));
-            if (symbol.Declaration != null) // declaration first
+            if (symbol.Declaration != null && includeDeclaration) spans.Insert(0, symbol.Declaration.Span);
+            return spans;
+        }
+
+        /// <summary>
+        /// The edits that rename the variable at <paramref name="offset"/> to <paramref name="newName"/> (every name of
+        /// it, ascending), or null with <paramref name="error"/> when it cannot be renamed: not a name of this file, an
+        /// implicit name (<c>self</c>) or one whose new name would change what this or another name refers to.
+        /// </summary>
+        public static IReadOnlyList<TextSpan>? Rename(LlunaCompiler compiler, CompileResult r, int offset, string newName, out string error)
+        {
+            error = "";
+            if (!Literals.IsName(newName))
             {
-                spans.Remove(symbol.Declaration.Span);
-                spans.Insert(0, symbol.Declaration.Span);
+                error = "'" + newName + "' is not a Lua name.";
+                return null;
+            }
+            if (!TrySymbolAt(r, offset, out Symbol symbol, out _) || symbol.Kind == SymbolKind.FreeGlobal)
+            {
+                error = "Only locals, parameters, classes, enums and globals declared in this file can be renamed.";
+                return null;
+            }
+            if (symbol.Declaration == null)
+            {
+                error = "'" + symbol.Name + "' is implicit: it has no declaration to rename.";
+                return null;
+            }
+            var spans = new List<TextSpan>(References(r, offset));
+            spans.Sort((a, b) => a.Start.CompareTo(b.Start));
+            // Rename, compile again and check that the new names are this variable's names, and only they.
+            ReadOnlySpan<byte> old = r.Tree.Source.Bytes;
+            byte[] name = System.Text.Encoding.UTF8.GetBytes(newName);
+            var bytes = new List<byte>(old.Length + spans.Count * name.Length);
+            var renamed = new List<TextSpan>(spans.Count);
+            int at = 0;
+            foreach (TextSpan span in spans)
+            {
+                for (; at < span.Start; at++) bytes.Add(old[at]);
+                renamed.Add(new TextSpan(bytes.Count, name.Length));
+                bytes.AddRange(name);
+                at = span.End;
+            }
+            for (; at < old.Length; at++) bytes.Add(old[at]);
+            var source = new SourceText(r.Tree.Source.Path, bytes.ToArray());
+            CompileResult after = compiler.Compile(source, LlunaCompiler.KindOf(source.Path));
+            bool same = after.Binding != null && TrySymbolAt(after, renamed[0].Start, out Symbol s0, out _) && s0.Kind == symbol.Kind;
+            if (same)
+            {
+                IReadOnlyList<TextSpan> now = References(after, renamed[0].Start);
+                same = now.Count == renamed.Count;
+                for (int i = 0; same && i < renamed.Count; i++)
+                    same = Has(now, renamed[i]);
+            }
+            if (!same)
+            {
+                error = "Renaming '" + symbol.Name + "' to '" + newName + "' would change what a name refers to.";
+                return null;
             }
             return spans;
+        }
+
+        private static bool Has(IReadOnlyList<TextSpan> spans, TextSpan span)
+        {
+            foreach (TextSpan s in spans)
+                if (s.Start == span.Start && s.Length == span.Length) return true;
+            return false;
         }
 
         /// <summary>
@@ -136,15 +238,20 @@ namespace Lluna.Tooling
             if (offset > bytes.Length) offset = bytes.Length;
             int start = offset;
             while (start > 0 && IsNameByte(bytes[start - 1])) start--;
+            int before = ToLast(last, bytes, start); // the same place in the last good text
             if (start > 0 && (bytes[start - 1] == (byte)'.' || bytes[start - 1] == (byte)':'))
             {
                 bool method = bytes[start - 1] == (byte)':';
                 List<string>? path = PathBefore(bytes, start - 1);
                 if (path == null) return items;
-                TypeTable? table = last?.Check?.Table ?? compiler.Environment.Table;
-                TypeId t = RootType(compiler, last, path[0], start);
+                // A layered table: looking at an intersection interns its merged shape, and the shared one is frozen.
+                TypeTable table = last?.Check?.Table ?? new TypeTable(compiler.Environment.Table);
+                TypeId t = RootType(compiler, last, path[0], before);
                 for (int i = 1; i < path.Count && !t.IsNone; i++) t = FieldType(table, t, path[i]);
                 if (t.IsNone) return items;
+                TypeKind tk = table.KindOf(table.Behaviour(table.RemoveNil(t)));
+                if ((tk == TypeKind.String || tk == TypeKind.StringLiteral) && compiler.Environment.Globals.TryGetValue("string", out TypeId lib))
+                    t = lib; // a string's methods are the string library's
                 foreach (ShapeField f in Fields(table, t))
                 {
                     if (!seen.Add(f.Name)) continue;
@@ -164,7 +271,7 @@ namespace Lluna.Tooling
                 declared.Sort((a, b) => b.Key.Span.Start.CompareTo(a.Key.Span.Start)); // nearest first
                 foreach (var pair in declared)
                 {
-                    if (pair.Key.Span.Start >= start || pair.Value.Kind == SymbolKind.Hidden || !seen.Add(pair.Value.Name)) continue;
+                    if (!Visible(pair.Value, pair.Key, before) || pair.Value.Kind == SymbolKind.Hidden || !seen.Add(pair.Value.Name)) continue;
                     TypeId t = last.Check != null && last.Check.Symbols.TryGetValue(pair.Value, out TypeId st) ? st : TypeId.None;
                     items.Add(Item(last.Check?.Table, pair.Value.Name, t, CompletionKind.Variable));
                 }
@@ -207,6 +314,10 @@ namespace Lluna.Tooling
                     at--;
                     continue;
                 }
+                // 'a:b.', 'f().x.', 't[1].x.', '"s".x.': the root is not a variable
+                if (at > 0 && (bytes[at - 1] == (byte)':' || bytes[at - 1] == (byte)')' || bytes[at - 1] == (byte)']' ||
+                               bytes[at - 1] == (byte)'}' || bytes[at - 1] == (byte)'"' || bytes[at - 1] == (byte)'\''))
+                    return null;
                 return parts;
             }
         }
@@ -218,7 +329,7 @@ namespace Lluna.Tooling
                 NameNode? best = null;
                 Symbol? sym = null;
                 foreach (var pair in last.Binding.Declarations)
-                    if (pair.Value.Name == name && pair.Key.Span.Start < before && (best == null || pair.Key.Span.Start > best.Span.Start))
+                    if (pair.Value.Name == name && Visible(pair.Value, pair.Key, before) && (best == null || pair.Key.Span.Start > best.Span.Start))
                     {
                         best = pair.Key;
                         sym = pair.Value;
@@ -227,6 +338,27 @@ namespace Lluna.Tooling
             }
             return compiler.Environment.Globals.TryGetValue(name, out TypeId g) ? g : TypeId.None;
         }
+
+        /// <summary>
+        /// Maps an offset of the editor's text to the last good text: unchanged prefix and suffix map exactly, the edited
+        /// part maps to where the edit starts.
+        /// </summary>
+        private static int ToLast(CompileResult? last, byte[] now, int offset)
+        {
+            if (last == null) return offset;
+            ReadOnlySpan<byte> old = last.Tree.Source.Bytes;
+            int prefix = 0, limit = Math.Min(old.Length, now.Length);
+            while (prefix < limit && old[prefix] == now[prefix]) prefix++;
+            int suffix = 0;
+            while (suffix < limit - prefix && old[old.Length - 1 - suffix] == now[now.Length - 1 - suffix]) suffix++;
+            if (offset <= prefix) return offset;
+            if (offset >= now.Length - suffix) return offset - (now.Length - old.Length);
+            return prefix;
+        }
+
+        /// <summary>Whether a name declared at <paramref name="declaration"/> is in scope at <paramref name="offset"/>.</summary>
+        private static bool Visible(Symbol symbol, NameNode declaration, int offset) =>
+            declaration.Span.Start < offset && offset <= symbol.ScopeEnd;
 
         private static TypeId FieldType(TypeTable table, TypeId t, string name)
         {

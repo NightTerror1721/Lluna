@@ -52,25 +52,34 @@ namespace Lluna.Cli.Lsp
             {
                 byte[]? message = ReadMessage();
                 if (message == null) return 1; // the client went away
-                using JsonDocument json = JsonDocument.Parse(message);
-                JsonElement root = json.RootElement;
-                string method = root.TryGetProperty("method", out JsonElement m) ? m.GetString() ?? "" : "";
-                bool isRequest = root.TryGetProperty("id", out JsonElement id);
-                JsonElement p = root.TryGetProperty("params", out JsonElement pe) ? pe : default;
-                if (method == "exit") return _shutdown ? 0 : 1;
-                if (!isRequest)
+                JsonDocument json;
+                try { json = JsonDocument.Parse(message); }
+                catch (JsonException e)
                 {
-                    Notification(method, p);
+                    ErrorWithoutId(-32700, "Parse error: " + e.Message);
                     continue;
                 }
-                try
+                using (json)
                 {
-                    Request(method, p, id);
-                }
-                catch (Exception e) when (e is InvalidOperationException || e is KeyNotFoundException || e is FormatException ||
-                                          e is ArgumentException || e is IOException || e is UnauthorizedAccessException)
-                {
-                    Error(id, -32603, e.Message);
+                    JsonElement root = json.RootElement;
+                    string method = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("method", out JsonElement m) &&
+                                    m.ValueKind == JsonValueKind.String ? m.GetString() ?? "" : "";
+                    JsonElement id = default;
+                    bool isRequest = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("id", out id);
+                    JsonElement p = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("params", out JsonElement pe) ? pe : default;
+                    if (method == "exit") return _shutdown ? 0 : 1;
+                    // One bad message (a module locked by another program, a malformed request, a lone surrogate) must not
+                    // stop the server: a request gets an error, a notification a log line.
+                    try
+                    {
+                        if (isRequest) Request(method, p, id);
+                        else Notification(method, p);
+                    }
+                    catch (Exception e) when (!(e is OutOfMemoryException))
+                    {
+                        if (isRequest) Error(id, -32603, e.Message);
+                        else LogMessage(1, "lluna: " + method + ": " + e.Message);
+                    }
                 }
             }
         }
@@ -174,12 +183,12 @@ namespace Lluna.Cli.Lsp
                     bool withDeclaration = !p.TryGetProperty("context", out JsonElement ctx) ||
                                            !ctx.TryGetProperty("includeDeclaration", out JsonElement inc) || inc.GetBoolean();
                     IReadOnlyList<TextSpan> spans = At(p, out Document? d, out int offset) && d!.Result != null
-                        ? LanguageService.References(d.Result, offset)
+                        ? LanguageService.References(d.Result, offset, withDeclaration)
                         : Array.Empty<TextSpan>();
                     Respond(id, w =>
                     {
                         w.WriteStartArray();
-                        for (int i = withDeclaration ? 0 : 1; i < spans.Count; i++) Location(w, d!, spans[i]);
+                        foreach (TextSpan span in spans) Location(w, d!, span);
                         w.WriteEndArray();
                     });
                     return;
@@ -187,17 +196,13 @@ namespace Lluna.Cli.Lsp
                 case "textDocument/rename":
                 {
                     string newName = p.GetProperty("newName").GetString() ?? "";
-                    if (!Literals.IsName(newName))
+                    string why = "Open the file first.";
+                    IReadOnlyList<TextSpan>? spans = At(p, out Document? d, out int offset) && d!.Result != null
+                        ? LanguageService.Rename(_compiler, d.Result, offset, newName, out why)
+                        : null;
+                    if (spans == null)
                     {
-                        Error(id, -32602, "'" + newName + "' is not a Lua name.");
-                        return;
-                    }
-                    IReadOnlyList<TextSpan> spans = At(p, out Document? d, out int offset) && d!.Result != null
-                        ? LanguageService.References(d.Result, offset)
-                        : Array.Empty<TextSpan>();
-                    if (spans.Count == 0)
-                    {
-                        Error(id, -32602, "Only locals, parameters and globals declared in this file can be renamed.");
+                        Error(id, -32602, why);
                         return;
                     }
                     Respond(id, w =>
@@ -277,7 +282,8 @@ namespace Lluna.Cli.Lsp
             }
             if (roots.Count == 0 && p.ValueKind == JsonValueKind.Object && p.TryGetProperty("rootUri", out JsonElement ru) && ru.ValueKind == JsonValueKind.String)
                 roots.Add(PathOf(ru.GetString()!));
-            _compiler = new LlunaCompiler(declarations, roots.Count > 0 ? new DirectorySourceResolver(roots.ToArray()) : null, options);
+            _compiler = new LlunaCompiler(declarations,
+                roots.Count > 0 ? new OpenDocuments(new DirectorySourceResolver(roots.ToArray()), _documents) : null, options);
             foreach (Diagnostic d in _compiler.DeclarationDiagnostics.Items)
                 LogMessage(2, "lluna: " + d);
         }
@@ -286,10 +292,68 @@ namespace Lluna.Cli.Lsp
         {
             d.Text = text;
             d.Bytes = Encoding.UTF8.GetBytes(text);
+            Recompile(d);
+            // open files that require this one see its unsaved text
+            foreach (Document other in _documents.Values)
+                if (other != d && other.Result != null && Requires(other.Result, d.Path))
+                    Recompile(other);
+        }
+
+        private void Recompile(Document d)
+        {
             var source = new SourceText(d.Path, d.Bytes);
             d.Result = _compiler.Compile(source, LlunaCompiler.KindOf(d.Path));
-            if (d.Result.Binding != null) d.LastGood = d.Result;
+            // names (binding) and, where the last one had them, types: a result without types (an error the checker
+            // never saw, such as a 'goto' with no label) would lose field completion until it is fixed
+            if (d.Result.Binding != null && (d.Result.Check != null || d.LastGood?.Check == null)) d.LastGood = d.Result;
             Publish(d.Uri, d.Result, d.Bytes, d.Text);
+        }
+
+        private static bool Requires(CompileResult r, string path)
+        {
+            foreach (ModuleDependency dep in r.Dependencies)
+                if (SamePath(dep.Path, path)) return true;
+            return false;
+        }
+
+        internal static bool SamePath(string a, string b)
+        {
+            if (a.Length == 0 || b.Length == 0) return false;
+            try
+            {
+                a = System.IO.Path.GetFullPath(a);
+                b = System.IO.Path.GetFullPath(b);
+            }
+            catch (Exception e) when (e is ArgumentException || e is NotSupportedException || e is PathTooLongException)
+            {
+                return false;
+            }
+            return string.Equals(a, b, System.IO.Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+
+        /// <summary>Requires resolve on disk, but an open file is read from the editor (its unsaved text).</summary>
+        private sealed class OpenDocuments : ISourceResolver
+        {
+            private readonly ISourceResolver _disk;
+            private readonly Dictionary<string, Document> _open;
+
+            public OpenDocuments(ISourceResolver disk, Dictionary<string, Document> open)
+            {
+                _disk = disk;
+                _open = open;
+            }
+
+            public bool TryResolve(string requirePath, string fromPath, out SourceText source, out SourceKind kind)
+            {
+                if (!_disk.TryResolve(requirePath, fromPath, out source, out kind)) return false;
+                foreach (Document d in _open.Values)
+                    if (SamePath(d.Path, source.Path))
+                    {
+                        source = new SourceText(source.Path, d.Bytes);
+                        break;
+                    }
+                return true;
+            }
         }
 
         private void Publish(string uri, CompileResult? result, byte[] bytes, string text)
@@ -354,10 +418,17 @@ namespace Lluna.Cli.Lsp
             w.WriteEndObject();
         }
 
-        private static string PathOf(string uri)
+        /// <summary>
+        /// The file path of a <c>file:</c> URI. Windows editors send <c>file:///d%3A/x/a.lluna</c>: the drive letter comes
+        /// back as <c>d:/x/a.lluna</c> (with <c>\</c> on Windows), never as <c>/d:/…</c>.
+        /// </summary>
+        public static string PathOf(string uri)
         {
-            if (Uri.TryCreate(uri, UriKind.Absolute, out Uri? u) && u.IsFile) return u.LocalPath;
-            return uri;
+            if (!Uri.TryCreate(uri, UriKind.Absolute, out Uri? u) || !u.IsFile) return uri;
+            string path = Uri.UnescapeDataString(u.AbsolutePath);
+            if (path.Length >= 3 && path[0] == '/' && char.IsLetter(path[1]) && path[2] == ':') path = path.Substring(1);
+            if (!string.IsNullOrEmpty(u.Host)) path = "//" + u.Host + path; // UNC
+            return System.IO.Path.DirectorySeparatorChar == '\\' ? path.Replace('/', '\\') : path;
         }
 
         // ------------------------------------------------------------------ JSON-RPC
@@ -411,6 +482,16 @@ namespace Lluna.Cli.Lsp
             w.WriteString("jsonrpc", "2.0");
             w.WritePropertyName("id");
             id.WriteTo(w);
+            w.WriteStartObject("error");
+            w.WriteNumber("code", code);
+            w.WriteString("message", message);
+            w.WriteEndObject();
+        });
+
+        private void ErrorWithoutId(int code, string message) => Send(w =>
+        {
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteNull("id");
             w.WriteStartObject("error");
             w.WriteNumber("code", code);
             w.WriteString("message", message);

@@ -1,8 +1,8 @@
 # Lluna for VS Code
 
 Highlighting for `.lluna` and `.d.lluna` files, and the Lluna language server (`lluna lsp`): diagnostics as you type,
-hover (types, narrowed where the cursor is), go to definition, find references, rename (locals, parameters and globals
-declared in the file) and completion (fields after `a.b.` and `a:`, names in scope, globals of the library and host
+hover (types, narrowed where the cursor is), go to definition, find references, rename (locals, parameters, classes and enums
+with their type names, and globals declared in the file; refused when the new name would change what a name refers to) and completion (fields after `a.b.` and `a:`, names in scope, globals of the library and host
 declarations).
 
 ## Use it from the repository

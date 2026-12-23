@@ -90,5 +90,56 @@ namespace Lluna.Tests.Tooling
             Assert.That(Positions.LineCharacter(bytes, text, quote), Is.EqualTo((0, 8)));
             Assert.That(Positions.Offset(text, 0, 8), Is.EqualTo(quote));
         }
+
+        [Test]
+        public void StartsAsAnEditorStartsItAndReadsWindowsUris()
+        {
+            Assert.That(Lluna.Cli.Program.IsLsp(new[] { "lsp" }), Is.True);
+            Assert.That(Lluna.Cli.Program.IsLsp(new[] { "lsp", "--stdio" }), Is.True); // vscode-languageclient adds it
+            Assert.That(Lluna.Cli.Program.IsLsp(new[] { "lsp", "x" }), Is.False);
+            char sep = Path.DirectorySeparatorChar;
+            Assert.That(LspServer.PathOf("file:///d%3A/Game/Scripts/a.lluna"), Is.EqualTo("d:" + sep + "Game" + sep + "Scripts" + sep + "a.lluna"));
+            Assert.That(LspServer.PathOf("file:///c:/My%20Game/a.lluna"), Is.EqualTo("c:" + sep + "My Game" + sep + "a.lluna"));
+            Assert.That(LspServer.PathOf("file:///work/a.lluna"), Is.EqualTo(sep + "work" + sep + "a.lluna"));
+        }
+
+        [Test]
+        public void SurvivesBadMessagesAndSeesUnsavedModules()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "lluna-lsp-" + System.Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                File.WriteAllText(Path.Combine(dir, "b.lluna"), "return { n = 1 }\n");
+                string root = new System.Uri(dir + Path.DirectorySeparatorChar).AbsoluteUri;
+                string a = root + "a.lluna", b = root + "b.lluna";
+                byte[] input = Frame(
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"" + root + "\",\"capabilities\":{}}}",
+                    "{not json",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{}}",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + a + "\",\"languageId\":\"lluna\",\"version\":1,\"text\":\"local b = require('b')\\nlocal x = 1\\nprint(b.n, x)\\n\"}}}",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + b + "\",\"languageId\":\"lluna\",\"version\":1,\"text\":\"return { m = 1 }\\n\"}}}",
+                    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"" + a + "\"},\"position\":{\"line\":2,\"character\":12},\"context\":{\"includeDeclaration\":false}}}",
+                    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\"}",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+                var output = new MemoryStream();
+                Assert.That(new LspServer(new MemoryStream(input), output).Run(), Is.EqualTo(0));
+                List<JsonElement> messages = Read(output.ToArray());
+                Assert.That(messages.Any(m => m.TryGetProperty("error", out JsonElement e) && e.GetProperty("code").GetInt32() == -32700), Is.True);
+                List<JsonElement> forA = messages.Where(m => m.TryGetProperty("method", out JsonElement mm) && mm.GetString() == "textDocument/publishDiagnostics" &&
+                                                             m.GetProperty("params").GetProperty("uri").GetString() == a).ToList();
+                Assert.That(forA.Count, Is.EqualTo(2)); // opened, then again when b was opened with other text
+                Assert.That(forA[0].GetProperty("params").GetProperty("diagnostics").GetArrayLength(), Is.EqualTo(0));
+                Assert.That(forA[1].GetProperty("params").GetProperty("diagnostics").GetArrayLength(), Is.GreaterThan(0));
+                JsonElement refs = messages.Single(m => m.TryGetProperty("id", out JsonElement i) && i.ValueKind == JsonValueKind.Number && i.GetInt32() == 2)
+                    .GetProperty("result");
+                Assert.That(refs.GetArrayLength(), Is.EqualTo(1)); // the use of x, without its declaration
+                Assert.That(refs[0].GetProperty("range").GetProperty("start").GetProperty("line").GetInt32(), Is.EqualTo(2));
+            }
+            finally
+            {
+                Directory.Delete(dir, true);
+            }
+        }
     }
 }

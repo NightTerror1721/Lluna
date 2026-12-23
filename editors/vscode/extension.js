@@ -3,7 +3,7 @@
 
 const path = require('path');
 const vscode = require('vscode');
-const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
+const { LanguageClient } = require('vscode-languageclient/node');
 
 let client;
 
@@ -21,7 +21,8 @@ function activate(context) {
   const config = vscode.workspace.getConfiguration('lluna');
   const command = config.get('server.command', 'lluna');
   const args = config.get('server.args', []).concat(['lsp']);
-  const serverOptions = { command, args, transport: TransportKind.stdio };
+  // No 'transport': the server talks over stdio already, and a transport would add '--stdio'.
+  const serverOptions = { command, args };
   const clientOptions = {
     documentSelector: [{ scheme: 'file', language: 'lluna' }],
     initializationOptions: {

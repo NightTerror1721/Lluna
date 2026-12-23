@@ -62,7 +62,7 @@
         },
         {
           "name": "comment.line.ignore.lluna",
-          "match": "(--@lluna-ignore)\\s+([A-Z]{1,8}[0-9]{4})?",
+          "match": "(--@lluna-ignore)(?:\\s+([A-Z]{1,8}[0-9]{4}))?.*$",
           "captures": {
             "1": {
               "name": "keyword.other.directive.lluna"
