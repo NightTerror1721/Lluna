@@ -156,13 +156,15 @@ namespace Lluna.Cli.Lsp
                 {
                     if (!At(p, out Document? d, out int offset) || d!.Result == null) { Respond(id, w => w.WriteNullValue()); return; }
                     string? text = LanguageService.Hover(d.Result, offset);
+                    string? doc = LanguageService.Documentation(d.Result, offset);
                     Respond(id, w =>
                     {
-                        if (text == null) { w.WriteNullValue(); return; }
+                        if (text == null && doc == null) { w.WriteNullValue(); return; }
                         w.WriteStartObject();
                         w.WriteStartObject("contents");
                         w.WriteString("kind", "markdown");
-                        w.WriteString("value", "```lluna\n" + text + "\n```");
+                        string code = text == null ? "" : "```lluna\n" + text + "\n```";
+                        w.WriteString("value", doc == null ? code : code.Length == 0 ? doc : code + "\n\n---\n\n" + doc);
                         w.WriteEndObject();
                         w.WriteEndObject();
                     });

@@ -158,9 +158,11 @@ namespace Lluna.Checking
                 try
                 {
                     if (GlobalEnvironment.DeprecationOf(_src, ci.Decl.Attributes) is string classNote) _deprecatedHere["T:" + ci.Name] = classNote;
+                    if (_exprTypes != null && _src.DocCommentBefore(ci.Decl.Span.Start) is string classDoc) _docsHere["T:" + ci.Name] = classDoc;
                     foreach (MemberNode m in ci.Decl.Members)
                     {
                         if (m.Name != null && GlobalEnvironment.DeprecationOf(_src, m.Attributes) is string note) _deprecatedHere["M:" + ci.Name + "#" + Text(m.Name)] = note;
+                        if (m.Name != null && _exprTypes != null && _src.DocCommentBefore(m.Span.Start) is string doc) _docsHere["M:" + ci.Name + "#" + Text(m.Name)] = doc;
                         // 'self' in an instance member is the receiver's type, resolved at each access (plan §12.1)
                         _resolver.SelfMeaning = IsInstanceMember(m) ? _t.SelfType : TypeId.None;
                         DeclareMember(ci, m, self, fields, values);
@@ -839,6 +841,7 @@ namespace Lluna.Checking
         // ------------------------------------------------------------------ @deprecated (plan §12.5)
 
         private readonly Dictionary<string, string> _deprecatedHere = new Dictionary<string, string>(StringComparer.Ordinal); // this file's, keys as GlobalEnvironment.Deprecated
+        private readonly Dictionary<string, string> _docsHere = new Dictionary<string, string>(StringComparer.Ordinal); // this file's classes (tooling only)
         private readonly Dictionary<Symbol, string> _deprecatedSymbols = new Dictionary<Symbol, string>(); // local and global functions
         private readonly Dictionary<(Symbol, string), string> _deprecatedFields = new Dictionary<(Symbol, string), string>(); // 'function M.f'
 

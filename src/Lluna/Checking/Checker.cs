@@ -53,6 +53,20 @@ namespace Lluna.Checking
         /// <summary>Declared or inferred type of every local, parameter and declared global.</summary>
         public IReadOnlyDictionary<Symbol, TypeId> Symbols { get; }
 
+        internal IReadOnlyDictionary<string, string>? EnvironmentDocs, FileDocs, EnvironmentDeprecated, FileDeprecated;
+
+        /// <summary>
+        /// The <c>---</c> documentation of a declaration of the environment or of this file's classes, by key: <c>G:a.b</c>
+        /// (global path), <c>T:Name</c> (type), <c>M:Class#member</c>; null when it has none (plan §12.5).
+        /// </summary>
+        public string? DocOf(string key) => Lookup(FileDocs, key) ?? Lookup(EnvironmentDocs, key);
+
+        /// <summary>The note of a declaration marked <c>@deprecated</c> (keys as <see cref="DocOf"/>); null when it is not.</summary>
+        public string? DeprecationOf(string key) => Lookup(FileDeprecated, key) ?? Lookup(EnvironmentDeprecated, key);
+
+        private static string? Lookup(IReadOnlyDictionary<string, string>? map, string key) =>
+            map != null && map.TryGetValue(key, out string? value) ? value : null;
+
         /// <summary>How the file was checked (in nonstrict files nil fits every type).</summary>
         public Strictness Strictness { get; internal set; }
 
@@ -178,7 +192,10 @@ namespace Lluna.Checking
             c._moduleType = moduleType ?? TypeId.None;
             c.Run();
             return new CheckResult(c._t, c._types, c._isTests, c.ModuleOf(), env.Enums, c._baseExprs, c._functionTypes, c._exprTypes)
-                { Strictness = strictness, TypeNames = (IReadOnlyCollection<NameNode>?)c._resolver.NameUses ?? System.Array.Empty<NameNode>() };
+                {
+                    Strictness = strictness, TypeNames = (IReadOnlyCollection<NameNode>?)c._resolver.NameUses ?? System.Array.Empty<NameNode>(),
+                    EnvironmentDocs = env.Docs, FileDocs = c._docsHere, EnvironmentDeprecated = env.Deprecated, FileDeprecated = c._deprecatedHere,
+                };
         }
 
         private void Run()

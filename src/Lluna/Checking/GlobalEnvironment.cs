@@ -45,6 +45,7 @@ namespace Lluna.Checking
             Types = shared.Types;
             Intrinsics = shared.Intrinsics;
             Deprecated = shared.Deprecated;
+            Docs = shared.Docs;
             Modules = shared.Modules;
             Enums = shared.Enums;
         }
@@ -92,9 +93,13 @@ namespace Lluna.Checking
             return null;
         }
 
-        private void Deprecate(string key, SourceText source, IReadOnlyList<AttributeNode> attributes)
+        /// <summary>The <c>---</c> documentation of the declarations, by the keys of <see cref="Deprecated"/> (editor hover).</summary>
+        public Dictionary<string, string> Docs { get; } = new Dictionary<string, string>(StringComparer.Ordinal); // read-only once shared
+
+        private void Deprecate(string key, SourceText source, IReadOnlyList<AttributeNode> attributes, Syntax.Node at)
         {
             if (DeprecationOf(source, attributes) is string note) Deprecated[key] = note;
+            if (source.DocCommentBefore(at.Span.Start) is string doc) Docs[key] = doc;
         }
 
         /// <summary>Builds the environment; <paramref name="library"/> trees are the bundled Lua library.</summary>
@@ -229,7 +234,7 @@ namespace Lluna.Checking
                         {
                             case TypeAliasDecl a:
                             {
-                                _env?.Deprecate("T:" + Text(a.Name), u.Source, a.Attributes);
+                                _env?.Deprecate("T:" + Text(a.Name), u.Source, a.Attributes, a);
                                 TypeId alias = _t.NewAlias(Text(a.Name));
                                 Name(Text(a.Name), alias, a.Name);
                                 Resolver.AddPending(alias, a, u.Source);
@@ -238,7 +243,9 @@ namespace Lluna.Checking
                             }
                             case InterfaceDecl i:
                             {
-                                _env?.Deprecate("T:" + Text(i.Name), u.Source, i.Attributes);
+                                _env?.Deprecate("T:" + Text(i.Name), u.Source, i.Attributes, i);
+                                foreach (MemberNode m in i.Members)
+                                    if (m.Name != null) _env?.Deprecate("M:" + Text(i.Name) + "#" + Text(m.Name), u.Source, m.Attributes, m);
                                 TypeId alias = _t.NewAlias(Text(i.Name));
                                 Name(Text(i.Name), alias, i.Name);
                                 Resolver.AddPending(alias, i, u.Source);
@@ -248,9 +255,9 @@ namespace Lluna.Checking
                             case ClassDecl c:
                             {
                                 string name = Text(c.Name);
-                                _env?.Deprecate("T:" + name, u.Source, c.Attributes);
+                                _env?.Deprecate("T:" + name, u.Source, c.Attributes, c);
                                 foreach (MemberNode m in c.Members)
-                                    if (m.Name != null) _env?.Deprecate("M:" + name + "#" + Text(m.Name), u.Source, m.Attributes);
+                                    if (m.Name != null) _env?.Deprecate("M:" + name + "#" + Text(m.Name), u.Source, m.Attributes, m);
                                 var ps = new TypeId[c.TypeParams.Count];
                                 for (int k = 0; k < ps.Length; k++) ps[k] = _t.NewTypeParam(Text(c.TypeParams[k].Name));
                                 TypeId instance = _t.NewClass(name, ps);
@@ -263,7 +270,7 @@ namespace Lluna.Checking
                             }
                             case EnumDecl e:
                             {
-                                _env?.Deprecate("T:" + Text(e.Name), u.Source, e.Attributes);
+                                _env?.Deprecate("T:" + Text(e.Name), u.Source, e.Attributes, e);
                                 EnumLayout layout = EnumLayout.Read(e, u.Source, _diagnostics);
                                 TypeId type = BuildEnum(_t, layout, out TypeId value);
                                 Name(layout.Name, type, e.Name);
@@ -278,7 +285,7 @@ namespace Lluna.Checking
                                 foreach (MemberNode m in x.Members)
                                 {
                                     list.Add((m, u.Source));
-                                    if (m.Name != null) _env?.Deprecate("M:" + target + "#" + Text(m.Name), u.Source, m.Attributes);
+                                    if (m.Name != null) _env?.Deprecate("M:" + target + "#" + Text(m.Name), u.Source, m.Attributes, m);
                                 }
                                 break;
                             }
@@ -309,7 +316,7 @@ namespace Lluna.Checking
                         {
                             case DeclareGlobalDecl g:
                             {
-                                _env?.Deprecate("G:" + u.Source.ToString(g.Name.Span), u.Source, g.Attributes);
+                                _env?.Deprecate("G:" + u.Source.ToString(g.Name.Span), u.Source, g.Attributes, g);
                                 Node root = Root(u.Source.ToString(g.Name.Span));
                                 TypeId type = Resolver.Resolve(g.Type);
                                 if (!root.Declared.IsNone)
@@ -338,7 +345,7 @@ namespace Lluna.Checking
                                 if (f.Method != null) fn = WithSelf(_t, fn);
                                 node.Overloads.Add(fn);
                                 if (u.Intrinsic && _env != null && HasAttribute(u.Source, f, "intrinsic")) _env.Intrinsics.Add(path);
-                                _env?.Deprecate("G:" + path, u.Source, f.Attributes);
+                                _env?.Deprecate("G:" + path, u.Source, f.Attributes, f);
                                 break;
                             }
                         }
