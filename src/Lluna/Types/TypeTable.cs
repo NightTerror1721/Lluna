@@ -158,6 +158,9 @@ namespace Lluna.Types
         public bool Bool { get; internal set; }
         public bool Readonly { get; internal set; }
 
+        /// <summary>A function type whose results are still being inferred (a class method without written results).</summary>
+        public bool Pending { get; internal set; }
+
         /// <summary>Union/intersection members (sorted), tuple elements.</summary>
         public TypeId[] Members { get; internal set; } = Array.Empty<TypeId>();
 

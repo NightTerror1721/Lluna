@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | **Approved** (Marc, 2026-12-21) — L0 done (PR #2), L1 done (PR #3, v0.1.0), L2 done (PR #4, v0.2.0), L3 in review |
-| Revision | 5 |
-| Last updated | 2026-12-22 |
+| Status | **Approved** (Marc, 2026-12-21) — L0–L8 done (v0.8.0, PR #11); L9 in progress; L6b waits for the game |
+| Revision | 12 |
+| Last updated | 2026-12-23 |
 | Repository | **github.com/NightTerror1721/Lluna** (own repo, Marc 2026-12-21); consumed by Populous: New Beginning as a Unity package (UPM, git URL pinned to a tag) |
 | Game roadmap | Before F15.15 (bindings generator emits Lluna declarations) and F19.3 (mods) |
 | Depends on | Lua 5.5 runtime (PR #379). Soft: F15.13–F15.17 (host, loader, `require`) |
@@ -13,6 +13,7 @@
 ## Revision log
 | Rev | Date | Change |
 | --- | --- | --- |
+| 12 | 2026-12-23 | **L8 merged** (PR #11, v0.8.0; 16 review findings fixed: units with floats, `self` through `super`, in type arguments, structural comparisons and written `.d.lluna`, `NonNil<T>`, linked results passed on, LN3017 coverage, nested recursion inferred once). L9 adds class methods' inferred results (§12.8). |
 | 11 | 2026-12-23 | **Second round of types approved** (Marc, all recommended answers R1–R10, §12): L8 = 0.8 (results, `void`, `self`, utility types, linked results, the Lua API's needs), L9 = 0.9 (`is` for any type, `match`, parameter defaults, `continue`, compound assignment, checked `as`), L10 = 0.10 (`?.`/`??`, short functions, `@record`, interpolation, destructuring, reserved words as fields, integer ranges). |
 | 10 | 2026-12-23 | **L7 merged** (PR #9, v0.7.0; 14 review findings fixed: `lluna lsp --stdio`, Windows `file:` URIs, a bad message no longer stops the server, rename of classes and enums with their type names and refused on collisions or the implicit `self`, completion by scope, open files' unsaved text for `require`). Left: L6b (game repo, after F15.13–F15.16). |
 | 9 | 2026-12-23 | **L6a merged** (PR #8, 12 review findings fixed: userdata and nil in checked mode, misspelt hooks in tables built step by step, sandbox rules through `_G`, string keys, `require` and `function mt.__gc()`, not suppressible; cache keys follow every require). **L7** (v0.7.0): language service in the library, `lluna lsp` and the VS Code extension (§6.5). It needs nothing from L6b; built on L6a. |
@@ -692,7 +693,7 @@ Integer ranges (`type Skill = integer range 0 .. 255`, literals checked, checked
 | Item | Built | Limits |
 | --- | --- | --- |
 | `void` | `: void` = `()` in results and function types; LN2018 elsewhere; LN2019 for a used void value; a `void` callback accepts functions that return values | a user type named `void` keeps its meaning |
-| Recursion | strict files infer from the returns that do not call the function (local, global, module field, method of a module table); LN2020 when every return does; nested recursive functions are inferred once per outer inference | class methods without written results stay `any...` (no inference yet: write them; LN5005 asks for it in API files) |
+| Recursion | strict files infer from the returns that do not call the function (local, global, module field, method of a module table); LN2020 when every return does; nested recursive functions are inferred once per outer inference | v0.9: class methods (instance and static) are inferred too, when their class's statement is checked: code checked before it (an earlier class or function using it) still sees `any...` |
 | Lint | LN5005 (`WrittenResults`, `--written-results`): functions of the returned table, globals, public methods of exported classes | not in `--lint` |
 | `self` | result and parameter of instance members of classes, interfaces, declared classes; resolved per receiver (subclass, `Pool<integer>`, `super:m()` = the current class); in structural comparisons it is the value compared; written `.d.lluna` class values use the class | a class implementing an interface method that returns `self` writes `self` too |
 | Utility types | §12.2 list; `ReturnType` = first result (or `nil`); `Parameters` = tuple (`T[]` for `fun(...: T)`); `T[K]` with `K: keyof T` in generic bodies; `x!` on `T` = `NonNil<T>`, which fits `T` and reads as T's constraint without nil | `Parameters` drops a vararg after fixed parameters |

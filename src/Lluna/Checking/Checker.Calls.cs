@@ -712,7 +712,8 @@ namespace Lluna.Checking
         /// Checks a function body and returns its type. <paramref name="expected"/> gives contextual parameter and
         /// result types; <paramref name="self"/> is the type of the implicit <c>self</c> of a method.
         /// </summary>
-        private TypeId Function(FunctionBody body, TypeId expected, TypeId self, TextSpan span, Symbol? recursive = null, Symbol? owner = null, string? field = null)
+        private TypeId Function(FunctionBody body, TypeId expected, TypeId self, TextSpan span, Symbol? recursive = null, Symbol? owner = null, string? field = null,
+            ClassMember? method = null)
         {
             TypeInfo? context = null;
             bool untyped = false; // expected 'function' or 'any': parameters are 'any' without a strict-mode error
@@ -776,6 +777,14 @@ namespace Lluna.Checking
             _ctorPending = null;
             Recursion? self2 = null;
             if (recursive != null) self2 = new Recursion(recursive);
+            else if (method != null)
+            {
+                // a class method without written results (plan §12.1): its type is pending until this body gives them
+                Symbol? selfSymbol = null;
+                if (!self.IsNone) _bind.SelfParameters.TryGetValue(body, out selfSymbol);
+                _bind.Declarations.TryGetValue(method.Owner.Decl.Name, out Symbol? classSymbol);
+                self2 = new Recursion(classSymbol, method.Name, selfSymbol, method.Type);
+            }
             else if (owner != null && field != null)
             {
                 // 'function M:f()' calls itself as 'self:f()': 'self' follows the table while its type is assumed
@@ -788,14 +797,14 @@ namespace Lluna.Checking
                 TypePack assumed = declared ?? _t.AnyPack;
                 if (declared == null && _strict && Mentions(body.Body, self2))
                 {
-                    if (self2.Self != null) shape.SelfOwner = self2.Owner;
+                    if (self2.Self != null && self2.Pending.IsNone) shape.SelfOwner = self2.Owner;
                     assumed = RecursiveResults(shape, self2, parameters, typeParams);
                 }
                 if (recursive != null) _types[recursive] = _t.Func(parameters, vararg, assumed, typeParams);
                 else Assume(self2, _t.Func(parameters, vararg, assumed, typeParams));
             }
             TypePack results = Body(shape, null)!.Value;
-            if (self2 != null && self2.Owner != null) AddField(self2.Owner, self2.Field!, _t.Any); // pending again: the caller refines it
+            if (self2 != null && self2.Owner != null && self2.Pending.IsNone) AddField(self2.Owner, self2.Field!, _t.Any); // pending again: the caller refines it
             _resolver.PopTypeParams();
             TypeId fn = _t.Func(parameters, vararg, results, typeParams);
             _functionTypes[body] = fn;
@@ -952,6 +961,17 @@ namespace Lluna.Checking
                 Name = owner.Name + "." + field;
             }
 
+            /// <summary>A class method (<c>self:m()</c>, <c>C.m()</c>) whose pending function type <paramref name="pending"/> takes the results.</summary>
+            public Recursion(Symbol? owner, string field, Symbol? self, TypeId pending)
+            {
+                Owner = owner;
+                Field = field;
+                Self = self;
+                Pending = pending;
+                Name = (owner?.Name ?? "self") + ":" + field;
+            }
+
+            public readonly TypeId Pending = TypeId.None;
             public readonly Symbol? Local;
             public readonly Symbol? Owner;
             public readonly Symbol? Self;
@@ -961,8 +981,16 @@ namespace Lluna.Checking
 
         private void Assume(Recursion r, TypeId fn)
         {
-            if (r.Local != null) _types[r.Local] = fn;
+            if (!r.Pending.IsNone) SetPendingResults(r.Pending, _t[fn].Results);
+            else if (r.Local != null) _types[r.Local] = fn;
             else AddField(r.Owner!, r.Field!, fn);
+        }
+
+        /// <summary>The results of a class method being inferred; relations computed with the old ones are dropped.</summary>
+        private void SetPendingResults(TypeId fn, TypePack results)
+        {
+            _t.SetPendingResults(fn, results);
+            _rel.Clear();
         }
 
         /// <summary>Whether <paramref name="node"/> names the function anywhere inside (also in nested functions).</summary>
@@ -1003,8 +1031,9 @@ namespace Lluna.Checking
             {
                 if (Found) return false;
                 if (_symbol.Local != null ? node is NameExpr n && Is(n, _symbol.Local)
-                    : node is FieldExpr f && f.Target is NameExpr t && Is(t, _symbol.Owner!) && _src.ToString(f.Name.Span) == _symbol.Field ||
-                      node is CallExpr c && c.Method != null && c.Callee is NameExpr m && (Is(m, _symbol.Owner!) || _symbol.Self != null && Is(m, _symbol.Self)) &&
+                    : node is FieldExpr f && f.Target is NameExpr t && _symbol.Owner != null && Is(t, _symbol.Owner) && _src.ToString(f.Name.Span) == _symbol.Field ||
+                      node is CallExpr c && c.Method != null && c.Callee is NameExpr m &&
+                      (_symbol.Owner != null && Is(m, _symbol.Owner) || _symbol.Self != null && Is(m, _symbol.Self)) &&
                       _src.ToString(c.Method.Span) == _symbol.Field)
                 {
                     Found = true;
