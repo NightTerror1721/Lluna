@@ -83,7 +83,7 @@ namespace Lluna
             {
                 check = Checker.Check(tree, binding, _environment.Fork(), strictness, directives.StrictIndex, diagnostics);
             }
-            byte[]? output = Emitter.Emit(tree, diagnostics);
+            byte[]? output = Emitter.Emit(tree, binding, check, diagnostics);
             directives.ApplySuppressions(source, diagnostics);
             diagnostics.SortByPosition();
             return new CompileResult(tree, directives, binding, check, diagnostics.HasErrors ? null : output, diagnostics);

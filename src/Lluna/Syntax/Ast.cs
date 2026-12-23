@@ -407,6 +407,15 @@ namespace Lluna.Syntax
         public TypeNode? Key { get; }
         public Expr? DefaultValue { get; }
         public Block? Body { get; }
+
+        /// <summary>A class method, constructor, getter or setter with a body, as a function (parameters without <c>self</c>).</summary>
+        public FunctionBody? Function { get; internal set; }
+
+        /// <summary>Position of the <c>(</c> of a class method-like member (-1 otherwise).</summary>
+        public int OpenParen { get; internal set; } = -1;
+
+        /// <summary>Position just after the <c>)</c> of a class method-like member (-1 otherwise).</summary>
+        public int CloseParen { get; internal set; } = -1;
     }
 
     public sealed class InterfaceDecl : DeclStat
@@ -446,6 +455,9 @@ namespace Lluna.Syntax
         public TypeNode? Extends { get; }
         public IReadOnlyList<TypeNode> Implements { get; }
         public IReadOnlyList<MemberNode> Members { get; }
+
+        /// <summary>Position just after the header (<c>class Name&lt;T&gt; extends B implements I</c>).</summary>
+        public int HeaderEnd { get; internal set; }
     }
 
     public sealed class EnumItem : Node

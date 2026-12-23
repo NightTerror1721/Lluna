@@ -11,8 +11,10 @@ namespace Lluna.Binding
     public sealed class BindResult
     {
         internal BindResult(Dictionary<NameNode, Reference> references, Dictionary<NameNode, Symbol> declarations,
-            Dictionary<string, Symbol> freeGlobals, List<FunctionBody?> functions, Dictionary<FunctionBody, Symbol> selfParameters)
+            Dictionary<string, Symbol> freeGlobals, List<FunctionBody?> functions, Dictionary<FunctionBody, Symbol> selfParameters,
+            HashSet<NameNode> supers)
         {
+            Supers = supers;
             SelfParameters = selfParameters;
             References = references;
             Declarations = declarations;
@@ -31,6 +33,9 @@ namespace Lluna.Binding
 
         /// <summary>The implicit <c>self</c> parameter of each method body (<c>function a:b()</c>).</summary>
         public IReadOnlyDictionary<FunctionBody, Symbol> SelfParameters { get; }
+
+        /// <summary><c>super</c> names inside the methods of a class that extends another (they stand for the base class).</summary>
+        public IReadOnlyCollection<NameNode> Supers { get; }
 
         /// <summary>Function bodies by index; index 0 is the main chunk (null).</summary>
         public IReadOnlyList<FunctionBody?> Functions { get; }
@@ -58,6 +63,8 @@ namespace Lluna.Binding
         private readonly Dictionary<NameNode, Reference> _references = new Dictionary<NameNode, Reference>();
         private readonly Dictionary<NameNode, Symbol> _declarations = new Dictionary<NameNode, Symbol>();
         private readonly Dictionary<string, Symbol> _free = new Dictionary<string, Symbol>();
+        private readonly HashSet<NameNode> _supers = new HashSet<NameNode>();
+        private int _classesWithBase;
         private readonly List<FunctionBody?> _functions = new List<FunctionBody?>();
         private readonly Dictionary<FunctionBody, Symbol> _self = new Dictionary<FunctionBody, Symbol>();
         private Func _fs = null!;
@@ -163,7 +170,7 @@ namespace Lluna.Binding
         {
             var b = new Binder(tree.Source, diagnostics);
             b.MainFunction(tree.Root);
-            return new BindResult(b._references, b._declarations, b._free, b._functions, b._self);
+            return new BindResult(b._references, b._declarations, b._free, b._functions, b._self, b._supers);
         }
 
         // ------------------------------------------------------------------ functions and blocks
@@ -479,6 +486,12 @@ namespace Lluna.Binding
                 case TypeAliasDecl s:
                     BindType(s.Type); // 'typeof x' in an alias refers to the values visible here
                     break;
+                case EnumDecl s:
+                    if (!s.IsDeclared) Declare(s.Name, SymbolKind.Local, VarAttrib.Const, false); // its table, when used as a value
+                    break;
+                case ClassDecl s:
+                    if (!s.IsDeclared) Class(s);
+                    break;
                 case InterfaceDecl s:
                     foreach (TypeNode b in s.Extends) BindType(b);
                     foreach (MemberNode m in s.Members)
@@ -492,6 +505,38 @@ namespace Lluna.Binding
                 case DeclStat _:
                     break; // other type-level declarations: the checker reads them (L3+)
             }
+        }
+
+        /// <summary>A class: its name is a local (the class table); members' defaults and bodies see it.</summary>
+        private void Class(ClassDecl c)
+        {
+            Declare(c.Name, SymbolKind.Local, VarAttrib.Const, false);
+            BindType(c.Extends);
+            foreach (TypeNode t in c.Implements) BindType(t);
+            if (c.Extends != null) _classesWithBase++;
+            try
+            {
+                foreach (MemberNode m in c.Members)
+                {
+                    BindType(m.Type);
+                    if (m.DefaultValue != null) Expr(m.DefaultValue);
+                    if (m.Function != null)
+                        Body(m.Function, (m.Modifiers & Modifiers.Static) == 0, m.Span);
+                    else
+                        foreach (Param p in m.Parameters) BindType(p.Type);
+                }
+            }
+            finally
+            {
+                if (c.Extends != null) _classesWithBase--;
+            }
+        }
+
+        private bool LocalNamed(string name)
+        {
+            for (int i = _entries.Count - 1; i >= 0; i--)
+                if (!_entries[i].IsGlobal && _entries[i].Name == name) return true;
+            return false;
         }
 
         private bool InLoop()
@@ -582,7 +627,10 @@ namespace Lluna.Binding
             switch (e)
             {
                 case NameExpr n:
-                    Resolve(n.Name, true);
+                    if (_classesWithBase > 0 && _source.ToString(n.Name.Span) == "super" && !LocalNamed("super"))
+                        _supers.Add(n.Name); // the base class (lowered to its name)
+                    else
+                        Resolve(n.Name, true);
                     break;
                 case IndexExpr x:
                     Expr(x.Target);

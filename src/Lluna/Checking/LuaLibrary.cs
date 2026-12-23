@@ -8,7 +8,8 @@ namespace Lluna.Checking
 {
     /// <summary>
     /// Declarations of the Lua 5.5 standard library (the part a sandboxed host usually keeps). Functions marked
-    /// <c>@intrinsic</c> are typed by the checker itself until generics (L3) can express their signatures.
+    /// <c>@intrinsic</c> are typed by the checker itself (their types depend on the arguments' kinds). <c>assertNever</c> is
+    /// Lluna's exhaustiveness check: it erases to nothing.
     /// </summary>
     public static class LuaLibrary
     {
@@ -16,6 +17,7 @@ namespace Lluna.Checking
 
         public const string Text = @"-- Lua 5.5 standard library (bundled with Lluna)
 @intrinsic declare function assert(v: any, message?: any, ...: any): (...: any)
+@intrinsic declare function assertNever(x: never): never
 declare function error(message?: any, level?: integer): never
 @intrinsic declare function ipairs(t: table): (function, table, integer)
 @intrinsic declare function pairs(t: table): (function, table, nil)

@@ -68,13 +68,7 @@ namespace Lluna.Checking
                 case NameExpr n:
                     return Name(n.Name);
                 case FieldExpr f:
-                {
-                    TypeId container = Expr(f.Target);
-                    if (_flow.Count > 0 && Target(f.Target) is Symbol owner &&
-                        _paths.TryGetValue((owner, Text(f.Name)), out Symbol? path) && _flow.TryGet(path, out TypeId narrowed))
-                        return narrowed;
-                    return Member(container, Text(f.Name), f.Name.Span);
-                }
+                    return FieldValue(f, Expr(f.Target));
                 case IndexExpr x:
                     return Index(Expr(x.Target), x.Key, x.Span);
                 case FunctionExpr f:
@@ -96,8 +90,7 @@ namespace Lluna.Checking
                     return to;
                 }
                 case IsExpr i:
-                    Expr(i.Operand);
-                    return _t.Boolean; // narrowing by 'is' arrives with classes (L4)
+                    return Is(i);
                 case NonNilExpr nn:
                 {
                     TypeId v = Expr(nn.Operand);
@@ -128,6 +121,7 @@ namespace Lluna.Checking
 
         private TypeId Name(NameNode name)
         {
+            if (SuperType(name) is TypeId super) return super;
             if (!_bind.References.TryGetValue(name, out Reference r)) return _t.Error; // the binder reported it
             Symbol s = r.Symbol;
             if (s.Kind == SymbolKind.FreeGlobal)
@@ -151,6 +145,7 @@ namespace Lluna.Checking
         private TypeId Member(TypeId target, string name, TextSpan nameSpan, TextSpan targetSpan = default)
         {
             if (targetSpan.Length == 0) targetSpan = nameSpan;
+            if (_classes.Count > 0) CheckAccess(target, name, nameSpan, read: true);
             var results = new List<TypeId>();
             bool missing = false;
             IReadOnlyList<TypeId> operands = _t.Operands(target);
@@ -378,6 +373,12 @@ namespace Lluna.Checking
         private TypeId MemberSlot(TypeId container, string name, TextSpan span, Expr targetExpr)
         {
             var slots = new List<TypeId>();
+            bool constructing = false;
+            if (_classes.Count > 0)
+            {
+                CheckAccess(container, name, span, read: false);
+                constructing = WritesReadonlyInConstructor(container, name, targetExpr);
+            }
             foreach (TypeId m in _t.Operands(container))
             {
                 TypeInfo info = _t.Info(m);
@@ -391,7 +392,7 @@ namespace Lluna.Checking
                         int i = Relations.FindField(info.Fields, name);
                         if (i >= 0)
                         {
-                            if (info.Fields[i].Readonly) Error(2006, span, "Property '" + name + "' is read-only.");
+                            if (info.Fields[i].Readonly && !constructing) Error(2006, span, "Property '" + name + "' is read-only.");
                             slots.Add(info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type);
                             continue;
                         }
@@ -501,6 +502,8 @@ namespace Lluna.Checking
             }
             // 'table' may carry metamethods (__add, __concat, __lt...): operators on it are unchecked
             bool anyLike = _t.IsAnyLike(l) || _t.IsAnyLike(r) || _t.KindOf(_t.Resolve(l)) == TypeKind.Table || _t.KindOf(_t.Resolve(r)) == TypeKind.Table;
+            if (!anyLike && EnumOperator(b, l, r) is TypeId enumResult) return enumResult;
+            if (!anyLike && ClassOperator(b, l, r) is TypeId classResult) return classResult;
             switch (b.Op)
             {
                 case TokenKind.Plus: case TokenKind.Minus: case TokenKind.Star: case TokenKind.Percent: case TokenKind.SlashSlash:
@@ -534,6 +537,31 @@ namespace Lluna.Checking
             }
         }
 
+        /// <summary>
+        /// Enums in arithmetic and bitwise operators: plain enums refuse them (LN4103); a <c>@flags</c> enum combined
+        /// with <c>|</c>, <c>&amp;</c> or <c>~</c> with itself (or an integer) gives the enum back. Null: not an enum case.
+        /// </summary>
+        private TypeId? EnumOperator(BinaryExpr b, TypeId l, TypeId r)
+        {
+            bool arithmetic = b.Op == TokenKind.Plus || b.Op == TokenKind.Minus || b.Op == TokenKind.Star || b.Op == TokenKind.Slash ||
+                              b.Op == TokenKind.SlashSlash || b.Op == TokenKind.Percent || b.Op == TokenKind.Caret;
+            bool bitwise = b.Op == TokenKind.Ampersand || b.Op == TokenKind.Pipe || b.Op == TokenKind.Tilde ||
+                           b.Op == TokenKind.LessLess || b.Op == TokenKind.GreaterGreater;
+            if (!arithmetic && !bitwise) return null;
+            int lk = _t.EnumKind(l, out string? ln), rk = _t.EnumKind(r, out string? rn);
+            if (lk == 1 || rk == 1)
+            {
+                Error(4103, b.Span, "Operator '" + TokenKinds.Text(b.Op) + "' on enum '" + (lk == 1 ? ln : rn) + "' requires '@flags'.");
+                return _t.Error;
+            }
+            if ((lk == 2 || rk == 2) && (b.Op == TokenKind.Ampersand || b.Op == TokenKind.Pipe || b.Op == TokenKind.Tilde))
+            {
+                TypeId flags = lk == 2 ? l : r, other = lk == 2 ? r : l;
+                if (_rel.IsAssignable(other, flags) || _rel.IsAssignable(other, _t.Integer)) return flags;
+            }
+            return null;
+        }
+
         private TypeId OperatorError(BinaryExpr b, TypeId l, TypeId r)
         {
             Error(2009, b.Span, "Operator '" + TokenKinds.Text(b.Op) + "' cannot be applied to '" + Show(l) + "' and '" + Show(r) + "'.");
@@ -557,6 +585,7 @@ namespace Lluna.Checking
             TypeId t = Expr(u.Operand);
             if (!_strict && u.Op != TokenKind.Not) t = _t.RemoveNil(t);
             if (u.Op != TokenKind.Not && _t.KindOf(_t.Resolve(t)) == TypeKind.Table) return u.Op == TokenKind.Hash ? _t.Integer : _t.Any;
+            if (u.Op != TokenKind.Not && ClassUnary(u, t) is TypeId classResult) return classResult;
             switch (u.Op)
             {
                 case TokenKind.Not:
@@ -564,6 +593,11 @@ namespace Lluna.Checking
                 case TokenKind.Minus:
                 {
                     if (_t.IsAnyLike(t)) return _t.Any;
+                    if (_t.EnumKind(t, out string? en) == 1)
+                    {
+                        Error(4103, u.Span, "Operator '-' on enum '" + en + "' requires '@flags'.");
+                        return _t.Error;
+                    }
                     TypeInfo info = _t.Info(t);
                     if (info.Kind == TypeKind.IntLiteral) return _t.IntLiteral(unchecked(-info.Int));
                     if (info.Kind == TypeKind.FloatLiteral) return _t.FloatLiteral(-info.Float);
@@ -572,6 +606,12 @@ namespace Lluna.Checking
                     return k == TypeKind.Integer ? _t.Integer : k == TypeKind.Float ? _t.Float : _t.Number;
                 }
                 case TokenKind.Tilde:
+                    if (_t.EnumKind(t, out string? fn) is int ek && ek != 0)
+                    {
+                        if (ek == 2) return _t.Resolve(t);
+                        Error(4103, u.Span, "Operator '~' on enum '" + fn + "' requires '@flags'.");
+                        return _t.Error;
+                    }
                     if (_t.IsAnyLike(t) || IsNumeric(t)) return _t.Integer;
                     break;
                 case TokenKind.Hash:

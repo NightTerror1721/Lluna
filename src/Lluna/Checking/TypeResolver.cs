@@ -60,16 +60,27 @@ namespace Lluna.Checking
         /// </summary>
         public TypeId[] PushTypeParams(IReadOnlyList<TypeParam> typeParams)
         {
-            var scope = new Dictionary<string, TypeId>(StringComparer.Ordinal);
             var ids = new TypeId[typeParams.Count];
+            for (int i = 0; i < ids.Length; i++) ids[i] = _t.NewTypeParam(Source.ToString(typeParams[i].Name.Span));
+            PushTypeParams(typeParams, ids, resolve: true);
+            return ids;
+        }
+
+        /// <summary>
+        /// Opens a scope with type parameters made earlier (<paramref name="ids"/>, one per node: a class's parameters
+        /// are made before its members are read); with <paramref name="resolve"/> their constraints and defaults are set.
+        /// </summary>
+        public void PushTypeParams(IReadOnlyList<TypeParam> typeParams, TypeId[] ids, bool resolve)
+        {
+            var scope = new Dictionary<string, TypeId>(StringComparer.Ordinal);
             for (int i = 0; i < ids.Length; i++)
             {
                 string name = Source.ToString(typeParams[i].Name.Span);
-                ids[i] = _t.NewTypeParam(name);
-                if (scope.ContainsKey(name)) Diagnostics.Error(3003, typeParams[i].Name.Span, "'" + name + "' is already declared in this scope.");
+                if (resolve && scope.ContainsKey(name)) Diagnostics.Error(3003, typeParams[i].Name.Span, "'" + name + "' is already declared in this scope.");
                 scope[name] = ids[i];
             }
             _typeParams.Add(scope);
+            if (!resolve) return;
             for (int i = 0; i < ids.Length; i++)
             {
                 TypeParam p = typeParams[i];
@@ -78,7 +89,6 @@ namespace Lluna.Checking
                 _t.SetTypeParam(ids[i], constraint, defaultType);
                 if (!constraint.IsNone && !defaultType.IsNone) CheckConstraint(defaultType, constraint, p.Default!.Span);
             }
-            return ids;
         }
 
         /// <summary>

@@ -20,5 +20,11 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+      - name: Build Lua 5.5.1 (runtime tests)
+        if: runner.os == 'Linux'
+        run: |
+          git clone --depth 1 --branch v5.5.1 https://github.com/lua/lua.git "$RUNNER_TEMP/lua"
+          make -C "$RUNNER_TEMP/lua" -j4 > /dev/null
+          echo "LLUNA_LUA=$RUNNER_TEMP/lua/lua" >> "$GITHUB_ENV"
       - run: dotnet build Lluna.sln -c Release
       - run: dotnet test Lluna.sln -c Release --no-build

@@ -1,0 +1,145 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using Lluna.Text;
+using NUnit.Framework;
+
+namespace Lluna.Tests.Emit
+{
+    /// <summary>
+    /// Runs the generated Lua in a real Lua 5.5 interpreter (the path in <c>LLUNA_LUA</c>); ignored when it is not set.
+    /// CI builds Lua 5.5.1 on Linux and sets it.
+    /// </summary>
+    public sealed class RuntimeTests
+    {
+        private static string? Interpreter()
+        {
+            string? lua = Environment.GetEnvironmentVariable("LLUNA_LUA");
+            if (string.IsNullOrEmpty(lua) || !File.Exists(lua)) Assert.Ignore("LLUNA_LUA does not point to a Lua 5.5 interpreter.");
+            return lua;
+        }
+
+        private static string Run(byte[] source, string name = "t.lluna")
+        {
+            string lua = Interpreter()!;
+            CompileResult r = new LlunaCompiler().Compile(new SourceText(name, source), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+            string file = Path.Combine(Path.GetTempPath(), "lluna-" + Guid.NewGuid().ToString("N") + ".lua");
+            File.WriteAllBytes(file, r.Output!);
+            try
+            {
+                var start = new ProcessStartInfo(lua, "\"" + file + "\"")
+                {
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                };
+                using Process p = Process.Start(start)!;
+                string stdout = p.StandardOutput.ReadToEnd();
+                string stderr = p.StandardError.ReadToEnd();
+                p.WaitForExit();
+                Assert.That(p.ExitCode, Is.EqualTo(0), stderr);
+                return stdout.Replace("\r\n", "\n");
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+        }
+
+        private static string Run(string source) => Run(Encoding.UTF8.GetBytes(source));
+
+        [Test]
+        public void ClassesEnumsAndIsRun()
+        {
+            // defaults lowered (enum, cast), ';' before a '(' statement, enum literal + method, negative enum keys,
+            // super:m "x" / super:m {...}, inherited constructor, assertNever as a value
+            Assert.That(Run(@"enum Mode
+  Attack = ""attack"", Defend = ""defend""
+end
+enum Sign: integer
+  Neg = -1, Pos = 1
+end
+class Base
+  tag: string = Mode.Attack
+  hp: integer
+  new(hp: integer)
+    self.hp = hp
+  end
+  hello(s: string): string
+    return self.tag .. "":"" .. s
+  end
+  list(t: integer[]): integer
+    return #t
+  end
+end
+class Unit extends Base
+  rank: integer = (Sign.Pos as integer) + 1
+  new(hp: integer)
+    super.new(hp * 2)
+  end
+  override hello(s: string): string
+    return super:hello ""x"" .. ""/"" .. s .. ""/"" .. super:list { 1, 2, 3 }
+  end
+end
+class Plain extends Unit
+end
+(print)(""after"")
+local u = Unit.new(5)
+print(u.hp, u.rank, u.tag, u:hello(""y""))
+local p = Plain.new(1)
+print(p.hp, p.rank, p is Unit, p is Base, u is Plain)
+print(Mode.Attack:upper(), Sign:name(Sign.Neg), Sign:name(Sign.Pos))
+local function pick(m: Mode): string
+  if m == Mode.Attack then return ""a"" elseif m == Mode.Defend then return ""d"" end
+  return assertNever(m)
+end
+print(pick(Mode.Defend))
+"), Is.EqualTo("after\n10\t2\tattack\tattack:x/y/3\n2\t2\ttrue\ttrue\tfalse\nATTACK\tNeg\tPos\nd\n"));
+        }
+
+        [Test]
+        public void ConstructorsRunOnceThroughTheChain()
+        {
+            Assert.That(Run(@"class A
+  log: string[] = {}
+  new()
+    self.log[#self.log + 1] = ""A""
+  end
+end
+class B extends A
+  n: integer = 2
+  new(n: integer)
+    super.new()
+    self.log[#self.log + 1] = ""B"" .. self.n
+    self.n = n
+  end
+end
+class C extends B
+end
+local c = C.new(7)
+print(table.concat(c.log, "",""), c.n, #A.new().log, C.new(1) is B)
+"), Is.EqualTo("A,B2\t7\t1\ttrue\n"));
+        }
+
+        [Test]
+        public void ByteOrderMarkKeepsThePreludeValid()
+        {
+            byte[] src = Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes("class A\n  n: integer = 1\nend\nprint(A.new().n, A.new() is A)\n")).ToArray();
+            Assert.That(Run(src), Is.EqualTo("1\ttrue\n"));
+        }
+
+        [TestCase("classes.lluna")]
+        [TestCase("enums.lluna")]
+        [TestCase("types-generics.lluna")]
+        [TestCase("types-squads.lluna")]
+        public void GoldensRun(string name)
+        {
+            string path = Path.Combine(RepoPaths.Root, "tests", "golden", name);
+            string expected = File.ReadAllText(Path.ChangeExtension(path, ".expected.stdout"));
+            Assert.That(Run(File.ReadAllBytes(path), name), Is.EqualTo(expected.Replace("\r\n", "\n")));
+        }
+    }
+}

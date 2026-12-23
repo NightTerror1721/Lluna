@@ -1,0 +1,41 @@
+-- L4 golden: enum members are inlined; the table exists only when the enum is a value.
+enum Stance: integer
+  Hold = 1, Guard, Aggressive
+end
+
+enum Mode
+  Attack = "attack", Defend = "defend"
+end
+
+@flags
+enum Target: integer
+  Ground = 1, Air = 2, Water = 4
+end
+
+enum Level: integer
+  Low = -1, Mid = 0, High
+end
+
+local function label(s: Stance): string
+  if s == Stance.Hold then
+    return "hold"
+  elseif s == Stance.Guard then
+    return "guard"
+  elseif s == Stance.Aggressive then
+    return "attack"
+  else
+    assertNever(s)
+  end
+  return "?"
+end
+
+local t: Target = Target.Ground | Target.Air
+local canFly: boolean = t & Target.Air ~= 0
+local m: Mode = Mode.Defend
+print(label(Stance.Guard), m, t, canFly, Level.Low, Level.High)
+print(Stance:name(Stance.Aggressive), #Stance:values())
+
+local all = Mode
+for _, v in ipairs(all:values()) do
+  print(v, all:name(v))
+end

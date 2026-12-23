@@ -41,7 +41,15 @@ namespace Lluna.Tests
             Assert.That(result.Output != null, Is.EqualTo(File.Exists(luaPath)), "output exists");
             if (result.Output == null) return;
             Assert.That(Encoding.UTF8.GetString(result.Output), Is.EqualTo(File.ReadAllText(luaPath)), "output");
-            AssertLinesPreserved(bytes, result.Output);
+            if (result.Tree.Lowerings.Count == 0) AssertLinesPreserved(bytes, result.Output);
+            else AssertSameLineBreaks(bytes, result.Output); // classes, enums and 'is' write code on their own lines
+        }
+
+        /// <summary>P3 for lowered files: the same line breaks, in the same order.</summary>
+        private static void AssertSameLineBreaks(byte[] source, byte[] output)
+        {
+            static string Breaks(byte[] b) => new string(b.Where(c => c == '\n' || c == '\r').Select(c => (char)c).ToArray());
+            Assert.That(Breaks(output), Is.EqualTo(Breaks(source)), "line breaks");
         }
 
         /// <summary>P3: same line breaks; every output byte is the source byte or a blank.</summary>

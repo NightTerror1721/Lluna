@@ -161,6 +161,9 @@ namespace Lluna.Checking
                 case InterfaceDecl _:
                     if (_aliasOf.TryGetValue((DeclStat)stat, out TypeId alias)) _resolver.ResolveIfPending(alias); // aliases using 'typeof'
                     break;
+                case ClassDecl s:
+                    CheckClass(s);
+                    break;
                 case DeclStat _:
                     break; // type declarations were read before the statements
             }
@@ -473,6 +476,8 @@ namespace Lluna.Checking
                         : Narrow(b.Right, false, Narrow(b.Left, false, input));
                 case BinaryExpr b when b.Op == TokenKind.EqualEqual || b.Op == TokenKind.TildeEqual:
                     return Equality(b, b.Op == TokenKind.EqualEqual ? truth : !truth, input);
+                case IsExpr i:
+                    return NarrowIs(i, truth, input);
                 case LiteralExpr l:
                 {
                     bool value = l.Kind != LiteralKind.Nil && l.Kind != LiteralKind.False;
@@ -614,6 +619,13 @@ namespace Lluna.Checking
                 return info.Kind == TypeKind.IntLiteral ? _t.IntLiteral(unchecked(-info.Int)) : _t.FloatLiteral(-info.Float);
             }
             if (e is LiteralExpr l && l.Kind != LiteralKind.Vararg) return Literal(l);
+            if (e is FieldExpr f && f.Target is NameExpr)
+            {
+                // an enum member (Stance.Guard) is a unit type too
+                TypeId t = TypeId.None;
+                Speculate(() => t = Expr(f));
+                if (!t.IsNone && !_t.EnumOfMember(t).IsNone) return _t.Resolve(t);
+            }
             return TypeId.None;
         }
 
@@ -623,7 +635,7 @@ namespace Lluna.Checking
             TypeId alternate = NumericTwin(literal);
             foreach (TypeId m in _t.MembersOf(t))
             {
-                bool same = m == literal || m == alternate;
+                bool same = m == literal || m == alternate || (!_t.EnumOfMember(m).IsNone && _t.Behaviour(m) == literal); // e == 2 on an enum
                 if (equal)
                 {
                     if (same) kept.Add(m);

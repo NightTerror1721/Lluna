@@ -1505,6 +1505,7 @@ namespace Lluna.Syntax
                 do implements.Add(ParseNamedType());
                 while (Accept(TokenKind.Comma));
             }
+            int headerEnd = LastEnd;
             var members = new List<MemberNode>();
             while (Kind != TokenKind.End)
             {
@@ -1513,7 +1514,7 @@ namespace Lluna.Syntax
                 members.Add(ParseClassMember());
             }
             ExpectMatch(TokenKind.End, word);
-            var decl = new ClassDecl(From(start), attributes, export, name, isAbstract, false, tps, extends, implements, members);
+            var decl = new ClassDecl(From(start), attributes, export, name, isAbstract, false, tps, extends, implements, members) { HeaderEnd = headerEnd };
             _lowerings.Add(decl);
             return decl;
         }
@@ -1571,11 +1572,13 @@ namespace Lluna.Syntax
         private MemberNode ParseMethodLike(int start, MemberKind kind, Modifiers mods, NameNode? name, bool withBody, Token opener)
         {
             IReadOnlyList<TypeParam> tps = kind == MemberKind.Method && Kind == TokenKind.Less
-                ? ParseTypeParams()
+                ? ParseErasedTypeParams()
                 : (IReadOnlyList<TypeParam>)Array.Empty<TypeParam>();
+            int openParen = Current.Span.Start;
             Expect(TokenKind.OpenParen);
             List<Param> parameters = ParseParamList(typeOnly: false);
             Expect(TokenKind.CloseParen);
+            int closeParen = LastEnd;
             if (kind == MemberKind.Getter && parameters.Count != 0)
                 throw Error(1010, parameters[0].Span, "Expected ')', found " + Describe(_tokens[IndexAt(parameters[0].Span.Start)]) + ".");
             if (kind == MemberKind.Setter && (parameters.Count != 1 || parameters[0].IsVararg))
@@ -1584,15 +1587,19 @@ namespace Lluna.Syntax
             TypeNode? type = null;
             if (kind == MemberKind.Getter)
             {
+                int colon = Current.Span.Start;
                 Expect(TokenKind.Colon);
                 type = ParseType();
+                Erase(colon, LastEnd);
             }
             else if (Kind == TokenKind.Colon)
             {
                 if (kind != MemberKind.Method)
                     throw Error(1010, Current.Span, "Expected a body, found ':' (constructors and setters have no return type).");
+                int colon = Current.Span.Start;
                 Advance();
                 returns = ParseReturnType();
+                Erase(colon, LastEnd);
             }
             Block? body = null;
             if (withBody)
@@ -1609,7 +1616,15 @@ namespace Lluna.Syntax
                     _inVarargFunction = outer;
                 }
             }
-            return new MemberNode(From(start), kind, mods, name, false, tps, parameters, type, null, null, body, returns);
+            var member = new MemberNode(From(start), kind, mods, name, false, tps, parameters, type, null, null, body, returns)
+            {
+                OpenParen = openParen,
+                CloseParen = closeParen,
+            };
+            if (body != null)
+                member.Function = new FunctionBody(TextSpan.FromBounds(openParen, LastEnd), tps, parameters,
+                    kind == MemberKind.Getter ? new ReturnType(type!.Span, new[] { type }, null, false) : returns, body);
+            return member;
         }
 
         /// <summary>Index of the first token that starts at or after <paramref name="position"/> (binary search).</summary>

@@ -16,6 +16,7 @@ namespace Lluna.Checking
         {
             string? intrinsic = IntrinsicPath(c);
             if (intrinsic != null) return Intrinsic(intrinsic, c);
+            if (ClassCall(c, expected, out TypePack classResult)) return classResult;
             TypeId fn;
             TypeId self = TypeId.None;
             if (c.Method != null)
@@ -517,6 +518,19 @@ namespace Lluna.Checking
             TypeId Arg(int i) => i < args.Count ? Expr(args[i]) : _t.Nil;
             switch (path)
             {
+                case "assertNever":
+                {
+                    if (args.Count != 1)
+                    {
+                        foreach (Expr a in args) Expr(a);
+                        Error(2003, c.Span, "Expected 1 arguments, got " + args.Count + ".");
+                        return One(_t.Never);
+                    }
+                    TypeId x = Expr(args[0]);
+                    if (_t.KindOf(_t.Resolve(x)) != TypeKind.Never && !_t.IsAnyLike(x))
+                        Error(4104, c.Span, "assertNever: '" + _src.ToString(args[0].Span) + "' is not exhaustive, missing " + Show(x) + ".");
+                    return One(_t.Never);
+                }
                 case "assert":
                 {
                     if (args.Count == 0)
@@ -735,7 +749,8 @@ namespace Lluna.Checking
             Flow outerFlow = _flow;
             List<Flow>? outerBreaks = _breaks;
             _breaks = null;
-            _fn = new FuncCtx(outerFn, declared, vararg.IsNone ? _t.Nil : vararg);
+            _fn = new FuncCtx(outerFn, declared, vararg.IsNone ? _t.Nil : vararg) { Constructor = _ctorPending };
+            _ctorPending = null;
             _flow = new Flow();
             foreach (var pair in outerFlow.Narrowings)
                 if (!_reassigned.Contains(pair.Key) && pair.Value != _unassigned && pair.Key.Kind != SymbolKind.Hidden)
