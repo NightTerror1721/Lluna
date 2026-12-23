@@ -125,6 +125,15 @@ namespace Lluna.Checking
             return info;
         }
 
+        /// <summary>Checks a declaration file on its own (its modules too), for its diagnostics.</summary>
+        internal static void CheckFile(GlobalEnvironment env, SyntaxTree tree, DiagnosticBag diagnostics)
+        {
+            ReadModule(env, tree.Source.Path, new Unit(tree.Source, tree.Root.Body.Statements, false), diagnostics);
+            foreach (Stat s in tree.Root.Body.Statements)
+                if (s is DeclareModuleDecl m)
+                    ReadModule(env, tree.Source.ToString(m.Name.Span), new Unit(tree.Source, m.Declarations, false), diagnostics);
+        }
+
         internal sealed class Unit
         {
             public Unit(SourceText source, IReadOnlyList<Stat> statements, bool intrinsic)
@@ -264,8 +273,15 @@ namespace Lluna.Checking
                         switch (s)
                         {
                             case DeclareGlobalDecl g:
-                                Root(u.Source.ToString(g.Name.Span)).Declared = Resolver.Resolve(g.Type);
+                            {
+                                Node root = Root(u.Source.ToString(g.Name.Span));
+                                TypeId type = Resolver.Resolve(g.Type);
+                                if (!root.Declared.IsNone)
+                                    _diagnostics.Error(3011, g.Name.Span, "Conflicting declarations of '" + u.Source.ToString(g.Name.Span) + "': it is declared twice.");
+                                else
+                                    root.Declared = type;
                                 break;
+                            }
                             case DeclareFunctionDecl f:
                             {
                                 Node node = Root(u.Source.ToString(f.Path[0].Span));

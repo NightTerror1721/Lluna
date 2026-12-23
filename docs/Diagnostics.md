@@ -103,9 +103,10 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN3008 | W | Unused local '{0}'. |
 | LN3009 | — | *Retired before use* (became LN1029: a Lua compile error must not be suppressible). |
 | LN3010 | E | '{0}' is not a member of the expected table type '{1}' (did you mean '{2}'?). |
-| LN3011 | E | Conflicting declarations of '{0}': {1} and {2}. (Declaration files: a type or `declare module` declared twice, an extension member the class or another extension has.) |
+| LN3011 | E | Conflicting declarations of '{0}': {1} and {2}. (Declaration files: a type, `declare global` or `declare module` declared twice, an extension member the class or another extension has.) |
 | LN3012 | E | Type alias '{0}' circularly references itself. |
 | LN3013 | E | Module '{0}' returns '{1}': a declaration file can only describe a table (return one). (Declaration writer.) |
+| LN3014 | E | Class '{0}' of another module is not reachable at run time: {1}. (`extends`/`is` reach it as a field of the module's value through the top-level `require` local: "it is not in the table its module returns", "'m' is assigned or shadowed in this file".) |
 
 ## LN4xxx — classes, interfaces, enums, generics
 | Code | Sev | Message |
@@ -119,14 +120,14 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4007 | E | '{0}' is protected: only '{1}' and its subclasses can use it. |
 | LN4008 | E | Metamethod '{0}' is not allowed (host rule). |
 | LN4009 | E | Method called with '.': write '{0}:{1}(...)' or pass self. (Reported when an instance method is called with '.' and no arguments.) |
-| LN4010 | E | Class '{0}' can only extend a class, not '{1}'. (Also: "cannot extend itself (circular inheritance)".) |
+| LN4010 | E | Class '{0}' can only extend a class, not '{1}'. (Also: "cannot extend itself (circular inheritance)"; a declared class: "cannot extend '{1}': it is a declared class …".) |
 | LN4011 | E | Abstract method '{0}' in class '{1}': make the class abstract or give the method a body. |
 | LN4012 | E | Method '{0}' of '{1}' is not compatible with '{2}.{0}': '{3}' is not assignable to '{4}'. (Compared without `self`. Properties: "Property '{0}' …"; getter-only is covariant, with a setter the types must be the same.) |
 | LN4013 | E | Class '{0}' incorrectly implements '{1}': '{2}' has type '{3}', not '{4}'. (Also: "'{2}' is private/protected/read-only/optional" against a public, writable or required member.) |
 | LN4014 | E | 'new' cannot return a value: it returns the instance. |
 | LN4015 | E | The constructor of '{0}' must start with 'super.new(...)' (class '{1}' initialises the instance). (Also: "'super.new(...)' can only be the first statement of 'new'.") |
 | LN4016 | E | The default of field '{0}' must fit on one line (it is copied into 'new'). |
-| LN4017 | E | 'is' cannot test '{0}' at run time: test a class, a primitive type or a literal. (Generic classes: "cannot test the type arguments of …"; unchecked files: "'is' needs the type checker for this type"; host classes: "cannot test host class …"; a class of another module named inside a union: "… must name it alone ('x is mod.C')"; a member of the operand that passes the same test: "'is' cannot tell '{0}' from '{1}' at run time: both pass the same test.") |
+| LN4017 | E | 'is' cannot test '{0}' at run time: test a class, a primitive type or a literal. (Generic classes: "cannot test the type arguments of …"; unchecked files: "'is' needs the type checker for this type"; host classes: "cannot test host class …";  a member of the operand that passes the same test: "'is' cannot tell '{0}' from '{1}' at run time: both pass the same test.") |
 | LN4018 | E | 'is' with a union type tests its operand several times: use a local variable or a field. |
 | LN4019 | E | Class '{0}' must be declared before '{1}', which extends it (the base table is used when '{1}' is built). |
 | LN4020 | E | '{0}' is managed by the class (methods and properties): use 'get'/'set' properties instead. (`__index`, `__newindex`, `__get`, `__set`, `__init`.) |

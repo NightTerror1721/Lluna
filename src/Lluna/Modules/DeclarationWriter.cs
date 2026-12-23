@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Text;
 using Lluna.Checking;
 using Lluna.Diagnostics;
+using Lluna.Syntax;
 using Lluna.Text;
 using Lluna.Types;
 
@@ -31,6 +32,9 @@ namespace Lluna.Modules
             private readonly TypeTable _t;
             private readonly ModuleInfo _m;
             private readonly Dictionary<int, string> _names = new Dictionary<int, string>();
+            private readonly Dictionary<int, string> _classNames = new Dictionary<int, string>(); // class declaration node → exported name
+            private readonly List<(string Name, HashSet<int> Members)> _enumSets = new List<(string, HashSet<int>)>();
+            private readonly HashSet<int> _expanding = new HashSet<int>(); // structural expansions in progress (recursive types)
             private readonly StringBuilder _sb = new StringBuilder();
 
             public Writer(TypeTable table, ModuleInfo module)
@@ -42,7 +46,26 @@ namespace Lluna.Modules
                     TypeId alias = module.Types[name];
                     _names[alias.Index] = name;
                     TypeId target = _t.Resolve(alias);
-                    if (_t[alias].TypeParams.Length == 0 && !_names.ContainsKey(target.Index)) _names[target.Index] = name;
+                    TypeInfo ti = _t[target];
+                    if (ti.Kind == TypeKind.Distinct && ti.Int == TypeTable.ClassMarker)
+                    {
+                        if (ti.Value.IsNone && ti.Text == name) _classNames[target.Index] = name; // 'export type S2 = Squad' is not the owner
+                        continue;
+                    }
+                    if (ti.Kind == TypeKind.Distinct && ti.Int != 1)
+                    {
+                        if (ti.Text == name) _names[target.Index] = name;
+                        continue;
+                    }
+                    if (_m.Enums.ContainsKey(name) && ti.Kind == TypeKind.Union)
+                    {
+                        var set = new HashSet<int>();
+                        foreach (TypeId m in ti.Members) set.Add(m.Index);
+                        _enumSets.Add((name, set));
+                    }
+                    bool composite = ti.Kind == TypeKind.Shape || ti.Kind == TypeKind.Map || ti.Kind == TypeKind.Array || ti.Kind == TypeKind.Tuple ||
+                                     ti.Kind == TypeKind.Func || ti.Kind == TypeKind.Union || ti.Kind == TypeKind.Intersection;
+                    if (composite && _t[alias].TypeParams.Length == 0 && !_names.ContainsKey(target.Index)) _names[target.Index] = name; // not 'integer'
                 }
             }
 
@@ -82,16 +105,16 @@ namespace Lluna.Modules
                     _sb.Append(layout.Members.Count > 0 ? "\nend\n" : "end\n");
                     return;
                 }
-                if (info.Kind == TypeKind.Distinct && info.Int == TypeTable.ClassMarker && info.Value.IsNone)
+                if (info.Kind == TypeKind.Distinct && info.Int == TypeTable.ClassMarker && _classNames.TryGetValue(target.Index, out string? owner) && owner == name)
                 {
                     Class(name, target, info);
                     return;
                 }
                 _sb.Append("declare type ").Append(name).Append(TypeParams(a.TypeParams)).Append(" = ");
-                if (info.Kind == TypeKind.Distinct && info.Int == 0)
+                if (info.Kind == TypeKind.Distinct && info.Int == 0 && info.Text == name)
                     _sb.Append(info.Bool ? "distinct opaque " : "distinct ").Append(Text(info.Element));
                 else
-                    _sb.Append(Text(target, top: true));
+                    _sb.Append(Text(target, top: !_names.TryGetValue(target.Index, out string? other) || other == name)); // 'Id2 = Id' names Id
                 _sb.Append('\n');
             }
 
@@ -109,10 +132,17 @@ namespace Lluna.Modules
                     if (b.Kind == TypeKind.Shape) inherited = b.Fields;
                 }
                 _sb.Append('\n');
+                _m.Classes.TryGetValue(name, out ModuleInfo.ClassFacts? facts);
                 TypeInfo shape = _t[info.Element];
                 if (shape.Kind == TypeKind.Shape)
                     foreach (ShapeField f in shape.Fields)
                     {
+                        if (facts != null && facts.Hidden.Contains(f.Name)) continue; // private and protected members stay inside
+                        if (!Literals.IsName(f.Name))
+                        {
+                            _sb.Append("  -- left out '").Append(f.Name).Append("': not a Lua name\n");
+                            continue;
+                        }
                         bool same = false;
                         foreach (ShapeField g in inherited) if (g.Name == f.Name && g.Type == f.Type) same = true;
                         if (same) continue;
@@ -128,6 +158,27 @@ namespace Lluna.Modules
             private void Value(ShapeField f)
             {
                 if (_m.Enums.ContainsKey(f.Name)) return; // its 'declare enum' gives the module that field
+                if (!Literals.IsName(f.Name))
+                {
+                    _sb.Append("-- left out '").Append(f.Name).Append("': not a Lua name\n");
+                    return;
+                }
+                foreach (var pair in _m.Classes)
+                {
+                    if (_t.Resolve(f.Type) != _t.Resolve(pair.Value.Value)) continue;
+                    // a class's table: 'new' (unless abstract), statics and methods, without private and protected ones
+                    TypeInfo v = _t.Info(pair.Value.Value);
+                    var sb = new StringBuilder("{ ");
+                    int n = 0;
+                    if (v.Kind == TypeKind.Shape)
+                        foreach (ShapeField g in v.Fields)
+                        {
+                            if (pair.Value.Hidden.Contains(g.Name) || (g.Name == "new" && pair.Value.IsAbstract) || !Literals.IsName(g.Name)) continue;
+                            sb.Append(n++ > 0 ? ", " : "").Append(g.Readonly ? "readonly " : "").Append(g.Name).Append(g.Optional ? "?: " : ": ").Append(Text(g.Type));
+                        }
+                    _sb.Append("declare global ").Append(f.Name).Append(": ").Append(n > 0 ? sb.Append(" }").ToString() : "{}").Append('\n');
+                    return;
+                }
                 TypeInfo ft = _t[f.Type];
                 if (ft.Kind == TypeKind.Func)
                 {
@@ -189,7 +240,7 @@ namespace Lluna.Modules
             private string Text(TypeId t, bool top = false, int depth = 0)
             {
                 if (t.IsNone) return "any";
-                if (depth > 40) return "any"; // a recursive type that is not exported: cut it
+                if (depth > 64) return "any";
                 if (!top && _names.TryGetValue(t.Index, out string? named)) return named;
                 TypeInfo info = _t[t];
                 switch (info.Kind)
@@ -215,14 +266,16 @@ namespace Lluna.Modules
                     case TypeKind.Alias:
                         if (!info.Key.IsNone && info.Members.Length > 0 && _names.TryGetValue(info.Key.Index, out string? generic))
                             return generic + "<" + List(info.Members, depth) + ">";
-                        return Text(_t.Resolve(t), false, depth + 1);
+                        return Expand(t, _t.Resolve(t), depth);
                     case TypeKind.Distinct:
                         switch (info.Int)
                         {
                             case TypeTable.ClassMarker:
-                                if (!info.Value.IsNone && _names.TryGetValue(info.Value.Index, out string? cls))
+                                if (!info.Value.IsNone && _classNames.TryGetValue(info.Value.Index, out string? cls))
                                     return cls + "<" + List(info.Members, depth) + ">";
-                                return info.Element.IsNone ? "any" : Text(info.Element, false, depth + 1);
+                                if (info.Value.IsNone && _classNames.TryGetValue(t.Index, out string? own))
+                                    return info.TypeParams.Length == 0 ? own : own + "<" + List(info.TypeParams, depth) + ">";
+                                return info.Element.IsNone ? "any" : Expand(t, info.Element, depth); // not exported: its shape
                             case 2: return "integer"; // a flags enum that is not exported
                             default: return Text(info.Element, false, depth + 1); // enum member or distinct: its base
                         }
@@ -235,16 +288,18 @@ namespace Lluna.Modules
                     case TypeKind.Shape:
                     {
                         var sb = new StringBuilder("{ ");
+                        int written = 0;
                         for (int i = 0; i < info.Fields.Length; i++)
                         {
                             ShapeField f = info.Fields[i];
-                            sb.Append(i > 0 ? ", " : "").Append(f.Readonly ? "readonly " : "").Append(f.Name).Append(f.Optional ? "?: " : ": ")
+                            if (!Literals.IsName(f.Name)) continue; // a key that is not a name cannot be written as a field
+                            sb.Append(written++ > 0 ? ", " : "").Append(f.Readonly ? "readonly " : "").Append(f.Name).Append(f.Optional ? "?: " : ": ")
                               .Append(Text(f.Type, false, depth + 1));
                         }
                         if (!info.Key.IsNone)
-                            sb.Append(info.Fields.Length > 0 ? ", " : "").Append('[').Append(Text(info.Key, false, depth + 1)).Append("]: ")
+                            sb.Append(written++ > 0 ? ", " : "").Append('[').Append(Text(info.Key, false, depth + 1)).Append("]: ")
                               .Append(Text(info.Value, false, depth + 1));
-                        return sb.Append(info.Fields.Length == 0 && info.Key.IsNone ? "}" : " }").ToString();
+                        return sb.Append(written == 0 ? "}" : " }").ToString();
                     }
                     case TypeKind.Func:
                         return "fun" + Signature(info, 0);
@@ -253,7 +308,18 @@ namespace Lluna.Modules
                     {
                         var parts = new List<string>();
                         bool optional = false;
-                        foreach (TypeId m in info.Members)
+                        var members = new List<TypeId>(info.Members);
+                        if (info.Kind == TypeKind.Union)
+                            foreach (var (name, set) in _enumSets)
+                            {
+                                // 'Stance?' = the members of Stance and nil: write the enum's name, not its literals
+                                int found = 0;
+                                foreach (TypeId m in members) if (set.Contains(m.Index)) found++;
+                                if (found != set.Count || set.Count == 0) continue;
+                                members.RemoveAll(m => set.Contains(m.Index));
+                                parts.Add(name);
+                            }
+                        foreach (TypeId m in members)
                         {
                             if (info.Kind == TypeKind.Union && _t[m].Kind == TypeKind.Nil) { optional = true; continue; }
                             parts.Add(Wrap(m, depth));
@@ -264,6 +330,20 @@ namespace Lluna.Modules
                     }
                     default:
                         return _t.Display(t); // keyof, indexed access...
+                }
+            }
+
+            /// <summary>A type written out structurally; a type met again inside itself (recursive, not exported) becomes <c>any</c>.</summary>
+            private string Expand(TypeId node, TypeId inner, int depth)
+            {
+                if (!_expanding.Add(node.Index)) return "any";
+                try
+                {
+                    return Text(inner, false, depth + 1);
+                }
+                finally
+                {
+                    _expanding.Remove(node.Index);
                 }
             }
 

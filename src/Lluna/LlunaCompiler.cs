@@ -81,6 +81,8 @@ namespace Lluna
             var diagnostics = new DiagnosticBag();
             SyntaxTree tree = Parser.Parse(source, kind, diagnostics);
             Directives directives = Directives.Read(tree, diagnostics);
+            if (kind == SourceKind.Declarations && !diagnostics.HasErrors)
+                GlobalEnvironment.CheckFile(_environment.Fork(), tree, diagnostics); // unknown types, conflicts...
             BindResult? binding = diagnostics.HasErrors || kind == SourceKind.Declarations ? null : Binder.Bind(tree, diagnostics);
             CheckResult? check = null;
             Strictness strictness = kind == SourceKind.Lluna ? directives.Strictness ?? Strictness.Strict : Strictness.NoCheck;
@@ -89,7 +91,7 @@ namespace Lluna
                 GlobalEnvironment env = _environment.Fork();
                 check = Checker.Check(tree, binding, env, strictness, directives.StrictIndex, diagnostics, new ModuleGraph(_resolver, env, source.Path, diagnostics));
             }
-            byte[]? output = Emitter.Emit(tree, binding, check, diagnostics);
+            byte[]? output = Emitter.Emit(tree, binding, check, diagnostics, _environment.Enums);
             directives.ApplySuppressions(source, diagnostics);
             diagnostics.SortByPosition();
             return new CompileResult(tree, directives, binding, check, diagnostics.HasErrors ? null : output, diagnostics);

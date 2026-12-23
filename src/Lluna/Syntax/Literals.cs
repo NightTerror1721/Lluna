@@ -66,6 +66,25 @@ namespace Lluna.Syntax
         private static int HexDigit(char c) => c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10;
 
         /// <summary>The bytes of a string literal (short or long), escapes decoded; returned as UTF-8 text.</summary>
+        private static readonly HashSet<string> Reserved = new HashSet<string>(System.StringComparer.Ordinal)
+        {
+            "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in", "local", "nil",
+            "not", "or", "repeat", "return", "then", "true", "until", "while",
+        };
+
+        /// <summary>Whether <paramref name="s"/> is a Lua name (letters, digits, '_', not a reserved word): <c>t.name</c> can reach it.</summary>
+        public static bool IsName(string s)
+        {
+            if (s.Length == 0 || Reserved.Contains(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                bool ok = c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (i > 0 && c >= '0' && c <= '9');
+                if (!ok) return false;
+            }
+            return true;
+        }
+
         public static string DecodeString(ReadOnlySpan<byte> s)
         {
             var bytes = new List<byte>(s.Length);

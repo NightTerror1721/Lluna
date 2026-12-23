@@ -26,12 +26,19 @@ namespace Lluna.Emit
         /// Lua text; <paramref name="binding"/> (null after syntax errors) drives the lowering, and <paramref name="check"/>
         /// (null in unchecked files) says what <c>is</c> tests.
         /// </summary>
-        public static byte[]? Emit(SyntaxTree tree, BindResult? binding, CheckResult? check, DiagnosticBag diagnostics)
+        public static byte[]? Emit(SyntaxTree tree, BindResult? binding, CheckResult? check, DiagnosticBag diagnostics) =>
+            Emit(tree, binding, check, diagnostics, check?.HostEnums);
+
+        /// <summary>As above; <paramref name="hostEnums"/> (<c>declare enum</c>) are written as literals in <c>.lluna</c> files, checked or not.</summary>
+        public static byte[]? Emit(SyntaxTree tree, BindResult? binding, CheckResult? check, DiagnosticBag diagnostics,
+            IReadOnlyDictionary<string, EnumLayout>? hostEnums)
         {
             if (tree.Kind == SourceKind.Declarations)
                 return null;
             var edits = new List<Edit>();
-            if (binding != null) edits.AddRange(Lowering.Lower(tree, binding, diagnostics, check?.IsTests, check?.HostEnums));
+            if (binding != null)
+                edits.AddRange(Lowering.Lower(tree, binding, diagnostics, check?.IsTests, tree.Kind == SourceKind.Lluna ? hostEnums : null,
+                    check?.BaseExpressions));
             return Write(tree, edits, 0, tree.Source.Bytes.Length);
         }
 

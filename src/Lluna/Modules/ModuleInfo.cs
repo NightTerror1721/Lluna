@@ -32,6 +32,23 @@ namespace Lluna.Modules
 
         internal readonly List<string> _order = new List<string>();
 
+        /// <summary>What types alone do not say about an exported class: its value, whether it is abstract, its private and protected members.</summary>
+        internal sealed class ClassFacts
+        {
+            public ClassFacts(TypeId value, bool isAbstract, HashSet<string> hidden)
+            {
+                Value = value;
+                IsAbstract = isAbstract;
+                Hidden = hidden;
+            }
+
+            public TypeId Value { get; }
+            public bool IsAbstract { get; }
+            public HashSet<string> Hidden { get; }
+        }
+
+        internal readonly Dictionary<string, ClassFacts> Classes = new Dictionary<string, ClassFacts>(StringComparer.Ordinal);
+
         /// <summary>The members of the exported enums (types alone do not keep them).</summary>
         internal readonly Dictionary<string, Checking.EnumLayout> Enums = new Dictionary<string, Checking.EnumLayout>(StringComparer.Ordinal);
 

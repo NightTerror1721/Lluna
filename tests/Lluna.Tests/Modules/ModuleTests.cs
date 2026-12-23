@@ -54,6 +54,59 @@ return { Squad = Squad, make = make, id = id, Stance = Stance }
 ",
             ["lib/a.lluna"] = "local b = require(\"lib/b\")\nreturn { x = 1 }\n",
             ["lib/b.lluna"] = "local a = require(\"lib/a\")\nreturn { y = 2 }\n",
+            ["lib/shapes.lluna"] = @"export abstract class Shape
+  private secret: integer = 1
+  abstract area(): number
+  __add(o: Shape): number
+    return self:area() + o:area()
+  end
+end
+export class Square extends Shape
+  side: number = 1
+  override area(): number
+    return self.side * self.side
+  end
+end
+export class Hidden
+end
+return { Shape = Shape, Square = Square }
+",
+            ["lib/writer.lluna"] = @"export enum Stance
+  Hold, Guard
+end
+export type Id = distinct integer
+export type Id2 = Id
+export class Squad
+  private secret: integer = 0
+  protected kin: integer = 0
+  size: integer = 0
+end
+export type S2 = Squad
+export abstract class Base
+  abstract f(): integer
+end
+export class Box<T>
+  item: T
+  new(item: T)
+    self.item = item
+  end
+end
+export type Num = integer
+class Node
+  a: Node?
+  b: Node?
+  c: Node?
+end
+local function pick(s: Stance?): integer
+  return 1
+end
+local function node(): Node
+  return Node.new()
+end
+local t = { [""a-b""] = 1, [""end""] = 2, ok = 3 }
+return { Squad = Squad, Base = Base, Box = Box, pick = pick, node = node, weird = t, [""not-a-name""] = 1, n = 1 as Num }
+",
+            ["lib/nil.lluna"] = "return nil\n",
             ["lib/plain.lua"] = "return { f = function() end }\n",
             ["lib/util.d.lluna"] = @"declare function clamp(x: number, lo: number, hi: number): number
 declare class Vec
@@ -215,6 +268,83 @@ local j: squads.Id = 3
         }
 
         [Test]
+        public void ImportedClassesAreCheckedInFilesWithoutClasses()
+        {
+            CompileResult r = Compile(@"local shapes = require(""lib/shapes"")
+local a = shapes.Shape.new()
+local q = shapes.Square.new()
+print(q.secret)
+local n: number = q + q
+");
+            Assert.That(Codes(r), Is.EqualTo(new[] { 4002, 4006 }), All(r));
+        }
+
+        [Test]
+        public void ModulesAreFilesNotSpellings()
+        {
+            CompileResult r = new LlunaCompiler(System.Array.Empty<SourceText>(), new MemoryResolver(Files))
+                .Compile(SourceText.FromString("./lib/../lib/a.lluna", Files["lib/a.lluna"]), SourceKind.Lluna);
+            Assert.That(Codes(r), Is.EqualTo(new[] { 3005 }), All(r));
+        }
+
+        [Test]
+        public void RequireOfNilGivesTrue()
+        {
+            CompileResult r = Compile("local t: true = require(\"lib/nil\")\n");
+            Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+        }
+
+        [Test]
+        public void DeclarationFilesAreCheckedOnTheirOwn()
+        {
+            var c = new LlunaCompiler();
+            CompileResult r = c.Compile(SourceText.FromString("bad.d.lluna", "declare global g: Missing\ndeclare global h: integer\ndeclare global h: string\n"), SourceKind.Declarations);
+            Assert.That(Codes(r), Is.EqualTo(new[] { 3002, 3011 }), All(r));
+        }
+
+        [Test]
+        public void HostEnumsAsValuesAndInUncheckedFiles()
+        {
+            var c = new LlunaCompiler(new[] { SourceText.FromString("host.d.lluna", "declare enum Kind: integer\n  A = 1, B = 2\nend\n") });
+            CompileResult r = c.Compile(SourceText.FromString("m.lluna", "local k = Kind\nlocal v = Kind.values\nprint(k.A, Kind.B)\n"), SourceKind.Lluna);
+            string lua = System.Text.Encoding.UTF8.GetString(r.Output!);
+            Assert.That(lua, Does.StartWith("local __lluna_setmetatable = setmetatable local k = (__lluna_setmetatable({ A = 1, B = 2 }"));
+            Assert.That(lua, Does.Contain("print(k.A, 2)"));
+            r = c.Compile(SourceText.FromString("n.lluna", "--!nocheck\nprint(Kind.B)\n"), SourceKind.Lluna);
+            Assert.That(System.Text.Encoding.UTF8.GetString(r.Output!), Does.Contain("print(2)"));
+        }
+
+        [Test]
+        public void DeclarationWriterKeepsNamesAndHidesWhatIsPrivate()
+        {
+            CompileResult lib = new LlunaCompiler().Compile(SourceText.FromString("lib/writer.lluna", Files["lib/writer.lluna"]), SourceKind.Lluna);
+            Assert.That(lib.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+            string d = LlunaCompiler.WriteDeclarations(lib)!;
+            Assert.That(d, Does.Contain("declare type Id2 = Id\n"));
+            Assert.That(d, Does.Contain("declare type S2 = Squad\n"));
+            Assert.That(d, Does.Contain("declare class Squad\n  size: integer\nend\n"));
+            Assert.That(d, Does.Contain("declare function pick(s: Stance?): integer\n"));
+            Assert.That(d, Does.Contain("declare global Base: { readonly f: fun(self: Base): integer }\n"));
+            Assert.That(d, Does.Contain("new: fun<T>(item: T): Box<T>"));
+            Assert.That(d, Does.Contain("-- left out 'not-a-name': not a Lua name\n"));
+            Assert.That(d, Does.Contain("declare global weird: { ok: integer }\n"));
+            Assert.That(d, Does.Contain("declare global n: integer\n")); // 'Num = integer' does not rename integer
+            Assert.That(d, Does.Contain("declare type Num = integer\n"));
+            Assert.That(d.Length, Is.LessThan(4000), d);
+            var files = new Dictionary<string, string>(Files) { ["lib/w.d.lluna"] = d };
+            CompileResult r = new LlunaCompiler(System.Array.Empty<SourceText>(), new MemoryResolver(files)).Compile(SourceText.FromString("main.lluna", @"local w = require(""lib/w"")
+local s: w.Stance? = nil
+print(w.pick(s))
+local i: w.Id2 = 3 as w.Id
+local q: w.S2 = w.Squad.new()
+local g: w.Box<string> = w.Box.new(""x"")
+local b = w.Base.new()
+print(q.secret, i, g, b)
+"), SourceKind.Lluna);
+            Assert.That(Codes(r), Is.EqualTo(new[] { 2005, 2005 }), All(r) + "\n" + d);
+        }
+
+        [Test]
         public void DirectoryResolverFollowsLuaPaths()
         {
             string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "lluna-" + System.Guid.NewGuid().ToString("N"));
@@ -242,11 +372,25 @@ local j: squads.Id = 3
         public void IsWithAClassOfAnotherModule()
         {
             CompileResult r = Compile(@"local squads = require(""lib/squads"")
+type S = squads.Squad
 local x: any = 1
-print(x is squads.Squad)
+print(x is squads.Squad, x is S)
 local y = x is (squads.Squad | string)
 ");
-            Assert.That(Codes(r), Is.EqualTo(new[] { 4017 }), All(r));
+            Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+            string lua = System.Text.Encoding.UTF8.GetString(r.Output!);
+            Assert.That(lua, Does.Contain("print(__lluna_is(x, squads.Squad), __lluna_is(x, squads.Squad))"));
+            r = Compile(@"local shapes = require(""lib/shapes"")
+local x: any = 1
+print(x is shapes.Hidden)
+class E extends shapes.Hidden
+end
+local function f()
+  local shapes = 3
+  print(x is shapes.Square)
+end
+");
+            Assert.That(Codes(r), Is.EqualTo(new[] { 3014, 3014, 3014 }), All(r));
         }
 
         [Test]

@@ -20,8 +20,11 @@ namespace Lluna.Modules
     {
         private readonly ISourceResolver? _resolver;
         private readonly GlobalEnvironment _env;
+        private static readonly bool IgnoreCase = System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows) ||
+                                                  System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.OSX);
         private readonly Dictionary<string, ModuleInfo> _done = new Dictionary<string, ModuleInfo>(StringComparer.Ordinal);
         private readonly List<string> _stack = new List<string>();
+        private readonly List<string> _stackNames = new List<string>(); // file names as written, for messages
 
         private readonly DiagnosticBag _root;
         private TextSpan _rootSpan; // the root file's require being followed
@@ -32,7 +35,24 @@ namespace Lluna.Modules
             _root = rootDiagnostics;
             _resolver = resolver;
             _env = env;
-            _stack.Add(rootPath);
+            _stack.Add(Key(rootPath));
+            _stackNames.Add(System.IO.Path.GetFileName(rootPath));
+        }
+
+        /// <summary>One module per file: the full path, without case where the file system ignores it.</summary>
+        private static string Key(string path)
+        {
+            string full;
+            try
+            {
+                full = System.IO.Path.GetFullPath(path);
+            }
+            catch (Exception e) when (e is ArgumentException || e is NotSupportedException || e is System.IO.PathTooLongException ||
+                                      e is System.Security.SecurityException)
+            {
+                full = path;
+            }
+            return IgnoreCase ? full.ToUpperInvariant() : full;
         }
 
         /// <summary>Classes of every checked module (a class may extend one from another module).</summary>
@@ -54,14 +74,14 @@ namespace Lluna.Modules
                 diagnostics.Error(3004, span, "Module '" + request + "' not found.");
                 return Failed(request);
             }
-            string key = source.Path;
+            string key = Key(source.Path);
             if (_stack.Count == 1) _rootSpan = span;
             int at = _stack.IndexOf(key);
             if (at >= 0)
             {
                 var sb = new StringBuilder();
-                for (int i = at; i < _stack.Count; i++) sb.Append(System.IO.Path.GetFileName(_stack[i])).Append(" -> ");
-                string message = "Circular require: " + sb.Append(System.IO.Path.GetFileName(key)).Append('.');
+                for (int i = at; i < _stack.Count; i++) sb.Append(_stackNames[i]).Append(" -> ");
+                string message = "Circular require: " + sb.Append(System.IO.Path.GetFileName(source.Path)).Append('.');
                 diagnostics.Error(3005, span, message);
                 if (at == 0 && !ReferenceEquals(diagnostics, _root) && !_rootCycle)
                 {
@@ -72,6 +92,7 @@ namespace Lluna.Modules
             }
             if (_done.TryGetValue(key, out ModuleInfo? done)) return done;
             _stack.Add(key);
+            _stackNames.Add(System.IO.Path.GetFileName(source.Path));
             ModuleInfo info;
             try
             {
@@ -80,6 +101,7 @@ namespace Lluna.Modules
             finally
             {
                 _stack.RemoveAt(_stack.Count - 1);
+                _stackNames.RemoveAt(_stackNames.Count - 1);
             }
             _done[key] = info;
             return info;

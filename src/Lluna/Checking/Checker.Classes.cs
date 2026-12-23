@@ -181,7 +181,10 @@ namespace Lluna.Checking
             TypeId decl = _t.ClassDeclaration(baseType);
             if (decl.IsNone || !_classByNode.TryGetValue(decl.Index, out ClassInfo? b))
             {
-                if (!_t.IsAnyLike(baseType))
+                if (!decl.IsNone)
+                    Error(4010, ci.Decl.Extends!.Span, "Class '" + ci.Name + "' cannot extend '" + Show(baseType) +
+                        "': it is a declared class (a host class or a .d.lluna module's), and only Lluna classes can be extended.");
+                else if (!_t.IsAnyLike(baseType))
                     Error(4010, ci.Decl.Extends!.Span, "Class '" + ci.Name + "' can only extend a class, not '" + Show(baseType) + "'.");
                 return;
             }
@@ -363,6 +366,11 @@ namespace Lluna.Checking
         private void CheckClass(ClassDecl decl)
         {
             if (!_classByDecl.TryGetValue(decl, out ClassInfo? ci)) return;
+            if (ci.Base != null && !ReferenceEquals(ci.Base.Source, _src))
+            {
+                if (ForeignClass(ci.Base, decl.Extends!.Span) is string baseExpr) _baseExprs[decl] = baseExpr;
+            }
+            else if (ci.Base != null) _baseExprs[decl] = ci.Base.Name; // also through an alias ('type B2 = Base')
             ClassInfo? outer = _class;
             _class = ci;
             _resolver.PushTypeParams(decl.TypeParams, ci.TypeParams, resolve: false);
@@ -706,7 +714,7 @@ namespace Lluna.Checking
         private ClassInfo? ClassOf(TypeId t, out bool isValue)
         {
             isValue = false;
-            if (t.IsNone || _classes.Count == 0) return null;
+            if (t.IsNone || _classByNode.Count == 0) return null;
             if (_classByValue.TryGetValue(t.Index, out ClassInfo? v) || _classByValue.TryGetValue(_t.Resolve(t).Index, out v))
             {
                 isValue = true;
@@ -811,7 +819,7 @@ namespace Lluna.Checking
         private bool ClassCall(CallExpr c, TypeId expected, out TypePack result)
         {
             result = default;
-            if (_classes.Count == 0) return false;
+            if (_classByNode.Count == 0) return false;
             if (_class?.Base != null && SuperMember(c) is string superName)
             {
                 if (superName == "new" && c.Method == null)
@@ -865,7 +873,7 @@ namespace Lluna.Checking
         /// <summary>Operators on class instances through their metamethods (<c>__add</c>, <c>__lt</c>...); null when none applies.</summary>
         private TypeId? ClassOperator(BinaryExpr b, TypeId l, TypeId r)
         {
-            if (_classes.Count == 0 || (int)b.Op >= MetamethodOfBinary.Length || MetamethodOfBinary[(int)b.Op] == null) return null;
+            if (_classByNode.Count == 0 || (int)b.Op >= MetamethodOfBinary.Length || MetamethodOfBinary[(int)b.Op] == null) return null;
             string name = MetamethodOfBinary[(int)b.Op];
             bool swap = b.Op == TokenKind.Greater || b.Op == TokenKind.GreaterEqual; // a > b is b < a
             TypeId first = swap ? r : l, second = swap ? l : r;
@@ -883,7 +891,7 @@ namespace Lluna.Checking
 
         private TypeId? ClassUnary(UnaryExpr u, TypeId t)
         {
-            if (_classes.Count == 0) return null;
+            if (_classByNode.Count == 0) return null;
             string? name = u.Op == TokenKind.Minus ? "__unm" : u.Op == TokenKind.Hash ? "__len" : u.Op == TokenKind.Tilde ? "__bnot" : null;
             if (name == null) return null;
             if (!_t.IsClass(t)) return null;

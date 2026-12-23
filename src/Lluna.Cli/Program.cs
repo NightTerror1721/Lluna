@@ -82,8 +82,14 @@ namespace Lluna.Cli
                 }
             }
             var compiler = new LlunaCompiler(hostDeclarations, roots.Count > 0 ? new DirectorySourceResolver(roots.ToArray()) : null);
-            foreach (Diagnostic d in compiler.DeclarationDiagnostics.Items) Console.Error.WriteLine(d.ToString());
-            if (compiler.DeclarationDiagnostics.HasErrors) return 1;
+            if (compiler.DeclarationDiagnostics.HasErrors)
+            {
+                // say which file: read each one alone
+                foreach (SourceText d in hostDeclarations)
+                    foreach (Diagnostic diag in new LlunaCompiler(new[] { d }).DeclarationDiagnostics.Items)
+                        Console.Error.WriteLine(diag.Format(d));
+                return 1;
+            }
             bool errors = false;
             foreach (string file in files)
             {
@@ -118,6 +124,11 @@ namespace Lluna.Cli
                         File.WriteAllBytes(target, result.Output);
                         if (declarations)
                         {
+                            if (result.Check == null)
+                            {
+                                Console.Error.WriteLine(file + ": --declarations needs a type-checked .lluna file (not --!nocheck or plain Lua).");
+                                return 1;
+                            }
                             string? text = LlunaCompiler.WriteDeclarations(result);
                             if (text == null)
                             {
@@ -125,8 +136,13 @@ namespace Lluna.Cli
                                 return 1;
                             }
                             string name = Path.GetFileName(file);
-                            int dot = name.IndexOf('.');
-                            File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(target)) ?? ".", (dot > 0 ? name.Substring(0, dot) : name) + ".d.lluna"), text);
+                            foreach (string ext in new[] { ".d.lluna", ".lluna", ".lua" })
+                                if (name.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    name = name.Substring(0, name.Length - ext.Length); // 'n.v2.lluna' → 'n.v2.d.lluna'
+                                    break;
+                                }
+                            File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(target)) ?? ".", name + ".d.lluna"), text);
                         }
                     }
                     catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)

@@ -42,8 +42,46 @@ namespace Lluna.Checking
             {
                 if (!(s is VarDeclStat v) || v.IsGlobal || v.Names.Count != 1 || v.Values.Count != 1 || !(v.Values[0] is CallExpr c)) continue;
                 ModuleInfo? info = Required(c);
-                if (info != null) _resolver.Modules[Text(v.Names[0].Name)] = info;
+                if (info == null) continue;
+                _resolver.Modules[Text(v.Names[0].Name)] = info;
+                if (_bind.Declarations.TryGetValue(v.Names[0].Name, out Binding.Symbol? symbol)) _namespaceSymbols[Text(v.Names[0].Name)] = symbol;
             }
+        }
+
+        /// <summary>
+        /// The Lua expression of a class of another module: the field of that module's value that holds the class
+        /// (<c>squads.Squad</c>), through the top-level local bound to <c>require</c>; null (LN3014) when there is none.
+        /// </summary>
+        private string? ForeignClass(ClassInfo ci, Text.TextSpan span)
+        {
+            TypeId value = _t.Resolve(ci.Value);
+            string? reason = null;
+            foreach (var pair in _resolver.Modules)
+            {
+                TypeInfo v = _t.Info(pair.Value.Value);
+                if (v.Kind != TypeKind.Shape) continue;
+                foreach (ShapeField f in v.Fields)
+                {
+                    if (_t.Resolve(f.Type) != value) continue;
+                    if (!_namespaceSymbols.TryGetValue(pair.Key, out Binding.Symbol? ns) || _reassigned.Contains(ns) || Shadowed(ns))
+                    {
+                        reason = "'" + pair.Key + "' is assigned or shadowed in this file";
+                        continue;
+                    }
+                    if (!Literals.IsName(f.Name)) continue;
+                    return pair.Key + "." + f.Name;
+                }
+            }
+            Error(3014, span, "Class '" + ci.Name + "' of another module is not reachable at run time: " +
+                (reason ?? "it is not in the table its module returns") + ".");
+            return null;
+        }
+
+        private bool Shadowed(Binding.Symbol ns)
+        {
+            foreach (Binding.Symbol s in _bind.Declarations.Values)
+                if (!ReferenceEquals(s, ns) && s.Name == ns.Name) return true;
+            return false;
         }
 
         /// <summary>This file as a module: its value (the final <c>return</c>, <c>true</c> without one) and its exports.</summary>
@@ -54,7 +92,15 @@ namespace Lluna.Checking
             else
             {
                 var parts = new List<TypeId>();
-                foreach (TypePack p in _fn.Returns) parts.Add(p.Count > 0 ? p.Types[0] : p.HasTail ? p.Tail : _t.Nil);
+                foreach (TypePack p in _fn.Returns)
+                {
+                    TypeId r = p.Count > 0 ? p.Types[0] : p.HasTail ? p.Tail : _t.Nil;
+                    if (_t.ContainsNil(r)) // require gives true for nil
+                    {
+                        foreach (TypeId m in _t.MembersOf(r)) parts.Add(_t.KindOf(_t.Resolve(m)) == TypeKind.Nil ? _t.True : m);
+                    }
+                    else parts.Add(r);
+                }
                 value = _t.Union(parts);
             }
             var types = new Dictionary<string, TypeId>(StringComparer.Ordinal);
@@ -67,6 +113,14 @@ namespace Lluna.Checking
                 types[name] = t;
                 info._order.Add(name);
                 if (d is EnumDecl e) info.Enums[name] = EnumLayout.Read(e, _src, null);
+                if (d is ClassDecl cd && _classByDecl.TryGetValue(cd, out ClassInfo? ci))
+                {
+                    var hidden = new HashSet<string>(StringComparer.Ordinal);
+                    for (ClassInfo? at = ci; at != null; at = at.Base)
+                        foreach (ClassMember m in at.Members.Values)
+                            if (m.Visibility != Modifiers.None) hidden.Add(m.Name);
+                    info.Classes[name] = new ModuleInfo.ClassFacts(ci.Value, ci.IsAbstract, hidden);
+                }
             }
             return info;
         }

@@ -15,8 +15,9 @@ namespace Lluna.Checking
     public sealed class CheckResult
     {
         internal CheckResult(TypeTable table, Dictionary<Symbol, TypeId> symbols, Dictionary<IsExpr, IsTest[]> isTests, ModuleInfo module,
-            IReadOnlyDictionary<string, EnumLayout> hostEnums)
+            IReadOnlyDictionary<string, EnumLayout> hostEnums, IReadOnlyDictionary<ClassDecl, string> baseExpressions)
         {
+            BaseExpressions = baseExpressions;
             Module = module;
             HostEnums = hostEnums;
             Table = table;
@@ -31,6 +32,9 @@ namespace Lluna.Checking
 
         /// <summary>This file as a module: the type of its final <c>return</c> and its exported types.</summary>
         public ModuleInfo Module { get; }
+
+        /// <summary>The Lua expression of a base class of another module (<c>squads.Squad</c>), by subclass.</summary>
+        public IReadOnlyDictionary<ClassDecl, string> BaseExpressions { get; }
 
         /// <summary>Host enums (<c>declare enum</c> in declaration files), whose members are written as literals.</summary>
         public IReadOnlyDictionary<string, EnumLayout> HostEnums { get; }
@@ -69,6 +73,8 @@ namespace Lluna.Checking
         private readonly ModuleGraph? _modules;
         private readonly ClassRegistry _registry;
         private readonly Dictionary<CallExpr, ModuleInfo?> _required = new Dictionary<CallExpr, ModuleInfo?>();
+        private readonly Dictionary<string, Symbol> _namespaceSymbols = new Dictionary<string, Symbol>(StringComparer.Ordinal);
+        private readonly Dictionary<ClassDecl, string> _baseExprs = new Dictionary<ClassDecl, string>();
 
         private DiagnosticBag _diagnostics
         {
@@ -136,7 +142,7 @@ namespace Lluna.Checking
         {
             var c = new Checker(tree, bind, env, strictness, strictIndex, diagnostics, modules);
             c.Run();
-            return new CheckResult(c._t, c._types, c._isTests, c.ModuleOf(), env.Enums);
+            return new CheckResult(c._t, c._types, c._isTests, c.ModuleOf(), env.Enums, c._baseExprs);
         }
 
         private void Run()
