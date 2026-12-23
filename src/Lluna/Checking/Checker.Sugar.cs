@@ -30,6 +30,8 @@ namespace Lluna.Checking
         /// <summary>
         /// The value a link applies to: its target's type, without the nil that the target's chain adds when it stops
         /// early, and without nil when the link itself is optional (<c>a?.b</c>: <c>b</c> of a non-nil <c>a</c>).
+        /// <paramref name="shorts"/>: the chain may stop before the link (not when an optional link's target is known not
+        /// to be nil, as in <c>if a?.b then print(a?.b) end</c>).
         /// </summary>
         private TypeId LinkTarget(Expr target, bool optional, out bool shorts)
         {
@@ -42,8 +44,8 @@ namespace Lluna.Checking
             }
             if (optional)
             {
+                if (_t.ContainsNil(t) || _t.IsAnyLike(t) || _t.KindOf(_t.Resolve(t)) == TypeKind.Unknown) shorts = true;
                 t = _t.RemoveNil(t);
-                shorts = true;
             }
             return t;
         }
@@ -60,15 +62,23 @@ namespace Lluna.Checking
             return _t.Optional(value);
         }
 
-        /// <summary>A call link: when its chain may stop early the call gives one value, possibly nil.</summary>
+        /// <summary>
+        /// A call link: in an optional chain the call gives one value (the output is <c>(a and a:m())</c>), possibly nil
+        /// when the chain may stop early.
+        /// </summary>
         private TypePack ChainResult(CallExpr link, TypePack values, bool shorts)
         {
-            if (!shorts || IsVoid(values))
+            if (!OptionalChain.Has(link) || IsVoid(values))
             {
                 _chainInner.Remove(link);
                 return values;
             }
             TypeId first = At(values, 0);
+            if (!shorts)
+            {
+                _chainInner.Remove(link);
+                return new TypePack(new[] { first }, TypeId.None);
+            }
             _chainInner[link] = first;
             return new TypePack(new[] { _t.Optional(first) }, TypeId.None);
         }

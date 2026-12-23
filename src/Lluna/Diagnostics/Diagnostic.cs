@@ -77,7 +77,10 @@ namespace Lluna.Diagnostics
 
         public int Count => _items.Count;
 
-        public bool HasErrors { get; private set; }
+        public bool HasErrors => ErrorCount > 0;
+
+        /// <summary>How many of the diagnostics are errors.</summary>
+        public int ErrorCount { get; private set; }
 
         public IReadOnlyList<Diagnostic> Items => _items;
 
@@ -88,7 +91,7 @@ namespace Lluna.Diagnostics
         {
             _items.Add(diagnostic);
             if (diagnostic.Severity == Severity.Error)
-                HasErrors = true;
+                ErrorCount++;
         }
 
         public void Error(int code, TextSpan span, string message) => Report(code, Severity.Error, span, message);
@@ -112,22 +115,23 @@ namespace Lluna.Diagnostics
                 return c != 0 ? c : a.Index.CompareTo(b.Index);
             });
             _items.Clear();
-            for (int i = 0; i < ordered.Count; i++) _items.Add(ordered[i].Item);
+            ErrorCount = 0;
+            for (int i = 0; i < ordered.Count; i++) Add(ordered[i].Item);
         }
 
         public void Clear()
         {
             _items.Clear();
-            HasErrors = false;
+            ErrorCount = 0;
         }
 
         /// <summary>Drops the diagnostics after the first <paramref name="count"/> (a speculative parse that is undone).</summary>
         internal void Truncate(int count)
         {
             _items.RemoveRange(count, _items.Count - count);
-            HasErrors = false;
+            ErrorCount = 0;
             foreach (Diagnostic d in _items)
-                if (d.Severity == Severity.Error) { HasErrors = true; break; }
+                if (d.Severity == Severity.Error) ErrorCount++;
         }
 
         public Diagnostic this[int index] => _items[index];

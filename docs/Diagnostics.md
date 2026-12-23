@@ -1,7 +1,7 @@
 # Lluna diagnostics catalogue (v0.10)
 
 Stable codes: never renumber or reuse a code; retire it instead. Text is English (Spanish table later, plan Q11).
-Severity: **E** error (no output for strict files), **W** warning, **I** info. `{0}` = argument.
+Severity: **E** error (no output for strict files), **W** warning, **I** info. `{0}` = argument. With `LlunaOptions.EmitWithTypeErrors` (v0.10.1, CLI `--emit-with-type-errors`) a file keeps its output when every error could be suppressed (below), none is LN4016 or LN4017 or lies in a class's `extends`, and the output parses and binds as Lua 5.5: for hosts that must run a file whatever its types say.
 Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN0002). Only LN2000–LN8999 can be suppressed: syntax and compiler errors never are, nor the host's sandbox rules LN4008 and LN5004, nor the v0.10 constructs that cannot be lowered (LN4108, LN4109). Host rules report with their own prefix (1–8 upper-case letters and 4 digits, e.g. `POP0001`) and can always be suppressed the same way (`--@lluna-ignore POP0001`). Plain `.lua` files ignore directives and ignores.
 
 | Range | Area |

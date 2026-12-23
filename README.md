@@ -24,7 +24,8 @@ Lua's `?.lluna;?.d.lluna;?.lua;?/init.*` paths).
 L6a: host hooks: `LlunaOptions` (checked mode with run-time parameter checks, generic lints LN5001–LN5003, removed globals
 LN5004, forbidden metamethods LN4008), host lint rules (`ILintRule`, `SyntaxWalker`, own prefixes such as `POP0001`),
 attributes on functions with host handlers (`@hook`), the expected type of a script's `return` (LN2017) and cache keys
-(`Fingerprint`, `CacheKey`, `Dependencies`). The game side (L6b) waits for the game's Lua runtime (F15.13–F15.16).
+(`Fingerprint`, `CacheKey`, `Dependencies`). Since v0.10.1 `EmitWithTypeErrors` keeps the output of a file whose errors
+types erase (a published level that must still play). The game side (L6b) waits for the game's Lua runtime (F15.13–F15.16).
 L7: tooling: a language service in the library (`Lluna.Tooling.LanguageService`: hover, definition, references,
 completion), the language server `lluna lsp` and the VS Code extension in `editors/vscode` (TextMate grammar, language
 configuration, LSP client).

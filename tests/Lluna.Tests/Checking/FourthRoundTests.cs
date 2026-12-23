@@ -201,6 +201,53 @@ print(f)
 end
 print(f)
 ", new[] { 2005 }).SetName("optional_chain_tests_do_not_narrow_the_plain_path"),
+            new TestCaseData(@"local function f(a: { b: fun(): integer }?, c: { d: { e: integer }? }?, g: { h: integer?, flag: boolean }?,
+                 m: { [string]: integer }?, o: { x: integer, m: fun(self: any): integer? }?, v: { k: integer | string }?)
+  if a?.b then a.b() end
+  if a?.b ~= nil then a.b() end
+  if c?.d?.e then print(c.d.e + 1) end
+  if c?.d then print(c.d.e) end
+  if g?.h then print(g.h + 1) end
+  if g?.flag == false then print(g.h) end
+  if m?.[""k""] then print(m.k) end
+  if o?:m() then print(o.x) end
+  if v?.k is integer then print(v.k + 1) end
+  local ok = a?.b and a.b()
+  if not a?.b then return ok end
+  return a.b()
+end
+print(f)
+", System.Array.Empty<int>()).SetName("optional_chain_tests_narrow_their_links"),
+            new TestCaseData(@"local function f(a: { b: fun(): integer }?, g: { h: integer }?, v: { k: integer | string }?)
+  if not a?.b then print(a.b) end
+  if a?.b then else a.b() end
+  if a?.b or g then a.b() end
+  if v?.k is integer? then print(v.k) end
+  local x = a?.b
+  if x then a.b() end
+end
+print(f)
+", new[] { 2201, 2201, 2201, 2201, 2201 }).SetName("optional_chain_links_stay_nil_able_otherwise"),
+            new TestCaseData(@"local function f(a: { x: integer, n: { f: fun(): integer }? }?, c: { d: { e: integer }? }?, o: { m: fun(self: any): (integer, integer) }?)
+  if a?.x then local z: integer = a?.x print(z) end
+  if a?.n?.f then print(a?.n?.f() + 1) end
+  if (c?.d) ~= nil then print(c.d.e) end
+  if (c?.d) is { e: integer } then print(c.d.e) end
+  if (c?.d)?.e then print(c.d.e) end
+  if not (c?.d is nil) then print(c.d.e) end
+  if not (c?.d is { e: integer }?) then print(c.d.e) end
+  if type(c?.d) == ""table"" then print(c.d.e) end
+  if type(c?.d) ~= ""nil"" then print(c.d.e) end
+  if math.type(c?.d?.e) == ""integer"" then print(c.d.e) end
+  if o then local p, q = o?:m() print(p, q) end
+end
+local function g(c: { d: { e: integer }? }?)
+  if type(c?.d) == ""nil"" then print(c.d) end
+  if math.type(c?.d?.e) ~= ""integer"" then print(c.d) end
+  if c?.d is { e: integer }? then print(c.d) end
+end
+print(f, g)
+", new[] { 2305, 2201, 2201, 2201 }).SetName("optional_chain_links_through_parentheses_is_and_type"),
             new TestCaseData(@"--!nocheck
 local function get() return nil end
 local flag = false
@@ -246,6 +293,29 @@ print(f)
         {
             CompileResult r = new LlunaCompiler().Compile(SourceText.FromString("t.lluna", "--!nonstrict\n" + source), SourceKind.Lluna);
             Assert.That(r.Diagnostics.Items.Select(d => d.Code), code == 0 ? (NUnit.Framework.Constraints.IResolveConstraint)Is.Empty : Does.Contain(code));
+        }
+
+        [TestCase("local n: integer = \"x\"\nprint(n)", true)]
+        [TestCase("local t: { a: integer } = { a = 1 }\nprint(t.b)", true)]
+        [TestCase("class B extends Nope\nend\nprint(B)", false)] // the base is code
+        [TestCase("class B implements Nope\nend\nenum Color\n  Red\nend\nprint(B, Color.Blue)", true)]
+        [TestCase("local n: integer = \"x\"\nprint(n", false)] // syntax error
+        [TestCase("local n: integer = \"x\"\ngoto nowhere", false)] // a Lua compile error
+        [TestCase("local n: integer = \"x\"\nlocal k <const> = 1\nk = 2", false)]
+        [TestCase("local function f(): boolean? return nil end\nlocal v = f() ?? print()\nprint(v)", false)] // LN4108
+        [TestCase("class Box<T>\n  v: T? = nil\nend\nlocal v: any = 1\nlocal n: integer = \"x\"\nprint(v is Box<integer>, n)", false)] // LN4017
+        [TestCase("local t = setmetatable({}, { __gc = function() end })\nlocal n: integer = \"x\"\nprint(t, n)", false, "__gc")] // LN4008
+        public void TypeErrorsKeepTheOutputOnlyWhenTheyAreErased(string source, bool kept, string? forbidden = null)
+        {
+            var options = new LlunaOptions { EmitWithTypeErrors = true };
+            if (forbidden != null) options.ForbiddenMetamethods.Add(forbidden);
+            CompileResult r = new LlunaCompiler(System.Array.Empty<SourceText>(), null, options).Compile(SourceText.FromString("t.lluna", source), SourceKind.Lluna);
+            string all = string.Join("\n", r.Diagnostics.Items.Select(d => d.ToString()));
+            Assert.That(r.Diagnostics.HasErrors, Is.True, all);
+            Assert.That(r.Output != null, Is.EqualTo(kept), all);
+            CompileResult plain = new LlunaCompiler().Compile(SourceText.FromString("t.lluna", source), SourceKind.Lluna);
+            Assert.That(plain.Output, Is.Null);
+            Assert.That(plain.CacheKey, Is.Not.EqualTo(r.CacheKey));
         }
 
         [Test]
