@@ -91,6 +91,34 @@ print(fails(first, nil))
                 "non-nil assertion failed\n"));
         }
 
+        [Test]
+        public void CheckedCastsRaiseWhenTheValueDoesNotFit()
+        {
+            const string src = @"class Unit
+  hp: integer = 1
+end
+type Pt = { x: number, y: number }
+local function f(v: any): Unit return v as Unit end
+local function g(v: unknown): Pt return v as Pt end
+local function h(v: integer | string): integer return v as integer end
+local function fails(fn: any, ...: any): string
+  local ok, e = pcall(fn, ...)
+  return (string.gsub(tostring(e), '^[^ ]*:%d+: ', ''))
+end
+print(f(Unit.new()).hp, g({ x = 1, y = 2 }).y, h(3))
+print(fails(f, {}))
+print(fails(g, { x = 1 }))
+print(fails(h, 's'))
+";
+            var options = new LlunaOptions { CheckedMode = true };
+            Assert.That(Run(Encoding.UTF8.GetBytes(src), "t.lluna", options), Is.EqualTo(
+                "1\t2\t3\n" +
+                "cast to 'Unit' failed (got table)\n" +
+                "cast to 'Pt' failed (got table)\n" +
+                "cast to 'integer' failed (got string)\n"));
+            Assert.That(Run(src).Split('\n')[3], Is.EqualTo("s")); // normal builds erase the casts: h returns its argument
+        }
+
         private static string Exec(string lua, string arguments, string directory)
         {
             var start = new ProcessStartInfo(lua, arguments)
@@ -242,6 +270,7 @@ print(table.concat(c.log, "",""), c.n, #A.new().log, C.new(1) is B)
         [TestCase("types-generics.lluna")]
         [TestCase("types-squads.lluna")]
         [TestCase("second-round.lluna")]
+        [TestCase("third-round.lluna")]
         public void GoldensRun(string name)
         {
             string path = Path.Combine(RepoPaths.Root, "tests", "golden", name);

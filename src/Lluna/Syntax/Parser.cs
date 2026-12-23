@@ -817,7 +817,14 @@ namespace Lluna.Syntax
                 }
                 if (typeOnly)
                 {
-                    list.Add(ParseSignatureParam());
+                    Param p = ParseSignatureParam();
+                    list.Add(p);
+                    if (Lluna && Kind == TokenKind.Equal && p.Name != null)
+                    {
+                        Advance();
+                        Expr value = ParseExpr(); // nothing runs it: only a function with a body sets a default
+                        NoBodyDefault(p.Name, value.Span);
+                    }
                 }
                 else
                 {
@@ -850,6 +857,10 @@ namespace Lluna.Syntax
             }
             return list;
         }
+
+        private void NoBodyDefault(NameNode name, TextSpan span) =>
+            _diagnostics.Error(1033, span, "Parameter '" + _source.ToString(name.Span) + "' has a default but its function has no body: write '" +
+                                           _source.ToString(name.Span) + "?' instead.");
 
         private TypeNode? ParseTypeOnlyColon() => Accept(TokenKind.Colon) ? ParseType() : null;
 
@@ -1804,9 +1815,7 @@ namespace Lluna.Syntax
             if (!withBody)
                 foreach (Param p in parameters)
                     if (p.Default != null)
-                        _diagnostics.Error(1033, p.Default.Span, "Parameter '" + _source.ToString(p.Name!.Span) +
-                                                                 "' has a default but the method has no body: write '" +
-                                                                 _source.ToString(p.Name!.Span) + "?' instead.");
+                        NoBodyDefault(p.Name!, p.Default.Span);
             if (withBody)
             {
                 bool outer = _inVarargFunction;

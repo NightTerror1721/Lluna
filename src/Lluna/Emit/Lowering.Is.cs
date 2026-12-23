@@ -183,14 +183,11 @@ namespace Lluna.Emit
                     }
                     sb.Append(" end");
                     break;
-                case IsTestKind.Array:
-                    if (parts[0].Tests.Length == 0)
-                    {
-                        sb.Append("return ").Append(type).Append("(v) == \"table\" end");
-                        break;
-                    }
-                    sb.Append("if ").Append(type).Append("(v) ~= \"table\" then return false end for i = 1, #v do if not ")
-                      .Append(IsCondition(parts[0].Tests, "v[i]", inHelper: true)).Append(" then return false end end return true end");
+                case IsTestKind.Array: // every key a positive integer (holes allowed), every element of the type
+                    sb.Append("if ").Append(type).Append("(v) ~= \"table\" then return false end for k, e in ").Append(G("next"))
+                      .Append(", v do if ").Append(G("math.type")).Append("(k) ~= \"integer\" or k < 1");
+                    if (parts[0].Tests.Length > 0) sb.Append(" or not ").Append(IsCondition(parts[0].Tests, "e", inHelper: true));
+                    sb.Append(" then return false end end return true end");
                     break;
                 case IsTestKind.Map:
                 {

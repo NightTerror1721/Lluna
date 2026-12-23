@@ -1,0 +1,89 @@
+-- v0.9 (plan §12.4–§12.6): match, parameter defaults, continue, compound assignment, universal 'is'
+enum Order
+  Gather = 1
+  Build = 2
+  Attack = 3
+end
+
+type Circle = { kind: "circle", r: number }
+type Square = { kind: "square", side: number }
+type Shape = Circle | Square
+type Tree = { value: integer, children: Tree[] }
+
+class Unit
+  hp: integer
+  new(hp: integer = 10)
+    self.hp = hp
+  end
+  hit(by: integer = 1)
+    self.hp -= by
+    return self.hp
+  end
+  label() return "unit " .. self.hp end
+end
+
+class Hut
+  size: integer = 1
+end
+
+local function describe(o: Order): string
+  match o
+    when Order.Gather, Order.Build then return "work"
+    when Order.Attack then return "war"
+  end
+end
+
+local function what(x: Unit | Hut | string): string
+  match x
+    when is Unit then return x:label()
+    when is Hut then return "hut " .. x.size
+    when is string then return "text " .. x
+  end
+end
+
+local function area(s: Shape): number
+  match s.kind
+    when "circle" then return s.r * s.r * 3
+    when "square" then return s.side * s.side
+  end
+end
+
+local function sum(t: Tree): integer
+  local total = t.value
+  for _, c in ipairs(t.children) do total += sum(c) end
+  return total
+end
+
+local function kinds(v: any): string
+  local out: string[] = {}
+  if v is integer[] then out[#out + 1] = "ints" end
+  if v is { [string]: boolean } then out[#out + 1] = "flags" end
+  if v is [string, integer] then out[#out + 1] = "pair" end
+  if v is Tree then out[#out + 1] = "tree " .. sum(v) end
+  if v is { hp: integer } then out[#out + 1] = "has hp" end
+  if v is Unit[] then out[#out + 1] = "units" end
+  return table.concat(out, ",")
+end
+
+local function join(items: string[], sep = ", ", last: string? = nil): string
+  local s = ""
+  for i, it in ipairs(items) do
+    if it == "" then continue end
+    if s ~= "" then s ..= (i == #items and last or sep) end
+    s ..= it
+  end
+  return s
+end
+
+local u = Unit.new()
+local hits = 0
+repeat
+  hits += 1
+  if hits % 2 == 0 then continue end
+  u:hit(3)
+until hits >= 4
+print(describe(Order.Build), describe(Order.Attack), what(u), what(Hut.new()), what("x"))
+print(area({ kind = "circle", r = 1 }), area({ kind = "square", side = 2 }), u.hp, u:hit())
+print(kinds({ 1, 2 }), kinds({ a = true }), kinds({ "a", 1 }), kinds({ value = 1, children = { { value = 2, children = {} } } }))
+print(kinds(u), kinds({ Unit.new(1) }), kinds(5))
+print(join({ "a", "", "b", "c" }), join({ "a", "b" }, "-"), join({ "a", "b", "c" }, ", ", " and "))

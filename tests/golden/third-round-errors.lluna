@@ -1,0 +1,23 @@
+-- v0.9 diagnostics
+enum Order
+  Gather = 1
+  Build = 2
+  Attack = 3
+end
+local function f(o: Order, x: integer | string): string
+  match o
+    when Order.Gather then return "g"
+  end
+  match x
+    when is integer then return "i"
+  end
+  return "?"
+end
+local function g(n: integer = 1, m: integer = "s") return n + m end
+local function h(k = 1, j: integer? = nil): integer return k + j end
+local s: string = "a"
+s += 1
+local t: { readonly n: integer } = { n = 1 }
+t.n += 1
+local function k(v: any, u: fun(): integer) return v is fun(): integer, u as (integer | string) end
+print(f, g, h, s, k)

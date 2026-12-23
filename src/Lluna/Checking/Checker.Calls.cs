@@ -738,6 +738,7 @@ namespace Lluna.Checking
             {
                 ps.Add(new FuncParam("self", self, false));
                 contextIndex = 1;
+                if (_bind.SelfParameters.TryGetValue(body, out Symbol? selfSymbol)) _types[selfSymbol] = self; // defaults may read it
             }
             TypeId vararg = TypeId.None;
             foreach (Param p in body.Parameters)
@@ -768,7 +769,15 @@ namespace Lluna.Checking
                     (p.Type == null && context == null && !_strict); // --!nonstrict: untyped parameters may be omitted, as in Lua
                 ps.Add(new FuncParam(p.Name != null ? Text(p.Name) : null, type, optional));
                 if (p.Name != null && _bind.Declarations.TryGetValue(p.Name, out Symbol? sym))
-                    paramSymbols.Add((sym, p.Default != null ? DefaultedInside(type) : optional ? _t.Optional(type) : type));
+                {
+                    TypeId inside = optional ? _t.Optional(type) : type;
+                    if (p.Default != null)
+                    {
+                        _defaulted[sym] = type;
+                        inside = DefaultedInside(inside, p.Type == null && context == null ? type : DefaultType(p.Default, paramSymbols));
+                    }
+                    paramSymbols.Add((sym, inside));
+                }
                 contextIndex++;
             }
             bool inferResults = _inferResults;
@@ -827,9 +836,15 @@ namespace Lluna.Checking
             return Widen(d);
         }
 
-        /// <summary>Inside the function a defaulted parameter is never nil (unless nil is all its type allows).</summary>
-        private TypeId DefaultedInside(TypeId type)
+        /// <summary>The declared type (with nil: the argument may be omitted) of each parameter with a default.</summary>
+        private readonly Dictionary<Symbol, TypeId> _defaulted = new Dictionary<Symbol, TypeId>();
+
+        /// <summary>
+        /// Inside the function a defaulted parameter is never nil, unless its default may be nil (or nil is all its type allows).
+        /// </summary>
+        private TypeId DefaultedInside(TypeId type, TypeId defaultType)
         {
+            if (!_t.IsAnyLike(defaultType) && _t.ContainsNil(defaultType)) return type;
             TypeId noNil = _t.RemoveNil(type);
             return _t.KindOf(_t.Resolve(noNil)) == TypeKind.Never ? type : noNil;
         }
@@ -882,8 +897,8 @@ namespace Lluna.Checking
             foreach (Param p in b.Body.Parameters)
                 if (p.Default != null && p.Name != null && _bind.Declarations.TryGetValue(p.Name, out Symbol? ds))
                 {
-                    TypeId inside = DeclaredType(ds);
-                    CheckAssignable(Expr(p.Default, inside), inside, p.Default.Span);
+                    TypeId declared = _defaulted.TryGetValue(ds, out TypeId dt) ? dt : DeclaredType(ds);
+                    CheckAssignable(Expr(p.Default, declared), declared, p.Default.Span);
                 }
             Block(b.Body.Body);
             TypePack? results;

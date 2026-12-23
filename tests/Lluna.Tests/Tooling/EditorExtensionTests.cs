@@ -30,7 +30,8 @@ namespace Lluna.Tests.Tooling
             string text = File.ReadAllText(Path.Combine(Folder, "syntaxes", "lluna.tmLanguage.json"));
             Assert.That(Json("syntaxes/lluna.tmLanguage.json").GetProperty("scopeName").GetString(), Is.EqualTo("source.lluna"));
             foreach (string word in new[] { "class", "enum", "interface", "export", "declare", "extends", "implements", "abstract", "private",
-                                            "readonly", "override", "distinct", "opaque", "typeof", "keyof", "integer", "strictIndex", "lluna-ignore" })
+                                            "readonly", "override", "distinct", "opaque", "typeof", "keyof", "integer", "strictIndex", "lluna-ignore",
+                                            "continue", "match", "when" })
                 Assert.That(Regex.IsMatch(text, @"\b" + Regex.Escape(word) + @"\b"), Is.True, word);
         }
     }

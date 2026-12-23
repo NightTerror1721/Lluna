@@ -33,6 +33,9 @@ L8 (v0.8, second round of types): `void` (= `()`, LN2018/LN2019), results inferr
 `Parameters`/`Values`, `T[K]` on type parameters, linked results (`(true) | (false, Refusal)`) that narrow together,
 numeric `distinct` units through arithmetic, `math.*` and numeric `for`, `@deprecated("note")` (LN3017, also on
 members), `---` documentation in hovers and the opt-in lint LN5005 (`--written-results`) for exported functions.
+L9 (v0.9): `is` for shapes, interfaces, arrays, maps, tuples and host classes (`@typetest`), `match … when … else … end`
+(exhaustive over unions and enums, LN4107), parameter defaults (`n: integer = 1`), `continue`, compound assignment
+(`+= -= *= /= //= %= ^= ..=`), `x as T` checked at run time in checked mode, and inferred results for class methods.
 
 ## CLI
 ```
