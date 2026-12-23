@@ -54,6 +54,7 @@ namespace Lluna.Checking
         public IReadOnlyDictionary<Symbol, TypeId> Symbols { get; }
 
         internal IReadOnlyDictionary<string, string>? EnvironmentDocs, FileDocs, EnvironmentDeprecated, FileDeprecated;
+        internal HashSet<string>? FileHidden;
 
         /// <summary>
         /// The <c>---</c> documentation of a declaration of the environment or of this file's classes, by key: <c>G:a.b</c>
@@ -62,7 +63,8 @@ namespace Lluna.Checking
         public string? DocOf(string key) => Lookup(FileDocs, key) ?? Lookup(EnvironmentDocs, key);
 
         /// <summary>The note of a declaration marked <c>@deprecated</c> (keys as <see cref="DocOf"/>); null when it is not.</summary>
-        public string? DeprecationOf(string key) => Lookup(FileDeprecated, key) ?? Lookup(EnvironmentDeprecated, key);
+        public string? DeprecationOf(string key) =>
+            Lookup(FileDeprecated, key) ?? (FileHidden != null && FileHidden.Contains(key) ? null : Lookup(EnvironmentDeprecated, key));
 
         private static string? Lookup(IReadOnlyDictionary<string, string>? map, string key) =>
             map != null && map.TryGetValue(key, out string? value) ? value : null;
@@ -194,7 +196,7 @@ namespace Lluna.Checking
             return new CheckResult(c._t, c._types, c._isTests, c.ModuleOf(), env.Enums, c._baseExprs, c._functionTypes, c._exprTypes)
                 {
                     Strictness = strictness, TypeNames = (IReadOnlyCollection<NameNode>?)c._resolver.NameUses ?? System.Array.Empty<NameNode>(),
-                    EnvironmentDocs = env.Docs, FileDocs = c._docsHere, EnvironmentDeprecated = env.Deprecated, FileDeprecated = c._deprecatedHere,
+                    EnvironmentDocs = env.Docs, FileDocs = c._docsHere, EnvironmentDeprecated = env.Deprecated, FileDeprecated = c._deprecatedHere, FileHidden = c._notDeprecatedHere,
                 };
         }
 
@@ -287,6 +289,7 @@ namespace Lluna.Checking
             {
                 if (!(s is DeclStat d)) continue;
                 string name = Text(d.Name);
+                if (!(d is ClassDecl dc && dc.IsDeclared) && !(d is EnumDecl de && de.IsDeclared)) DeprecateDeclaration(d, name);
                 if (s is TypeAliasDecl a)
                 {
                     if (_resolver.IsBuiltin(name))

@@ -174,7 +174,12 @@ namespace Lluna.Modules
                         foreach (ShapeField g in v.Fields)
                         {
                             if (pair.Value.Hidden.Contains(g.Name) || (g.Name == "new" && pair.Value.IsAbstract) || !Literals.IsName(g.Name)) continue;
-                            sb.Append(n++ > 0 ? ", " : "").Append(g.Readonly ? "readonly " : "").Append(g.Name).Append(g.Optional ? "?: " : ": ").Append(Text(g.Type));
+                            // a method's 'self' type is its receiver outside the class: 'fun(self: Exp, o: Exp): Exp'
+                            TypeId type = g.Type;
+                            TypeInfo gi = _t[type];
+                            if (gi.Kind == TypeKind.Func && gi.Params.Length > 0 && gi.Params[0].Name == "self" && _t.MentionsSelf(type))
+                                type = _t.SubstituteSelf(type, gi.Params[0].Type);
+                            sb.Append(n++ > 0 ? ", " : "").Append(g.Readonly ? "readonly " : "").Append(g.Name).Append(g.Optional ? "?: " : ": ").Append(Text(type));
                         }
                     _sb.Append("declare global ").Append(f.Name).Append(": ").Append(n > 0 ? sb.Append(" }").ToString() : "{}").Append('\n');
                     return;

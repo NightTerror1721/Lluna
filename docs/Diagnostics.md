@@ -93,7 +93,7 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2305 | E | Variable '{0}' needs a type annotation or an initial value (strict mode). |
 
 L2 modes: `--!strict` (default in `.lluna`) reports LN2301, LN2305, LN3001 and nil safety (LN2201). `--!nonstrict` is Luau-like: unannotated locals and results are `any`, untyped parameters optional, `{}` is `table`, nil fits every type, strings allowed in arithmetic. `--!nocheck` and `.lua` files skip checking. `--!strictIndex` makes `a[i]`/`m[k]` reads `T?`. Library functions marked `@intrinsic` (assert, ipairs, pairs, next, select, setmetatable, table.insert/remove/unpack) are typed by the checker (their types depend on the argument's kind).
-L8 (v0.8): `void` results (LN2018, LN2019); results inferred also for recursive functions (LN2020); `self` type (LN2021); linked results `(true) | (false, Refusal)`: a return that fits no alternative is LN2010, and a test of one of the locals declared from such a call narrows the others; a numeric `distinct` keeps its type through unary `-` and `math.*` functions that map a number type to itself (`abs`, `max`, `min`…) when every argument has it, and a numeric `for` over it.
+L8 (v0.8): `void` results (LN2018, LN2019); results inferred also for recursive functions (LN2020); `self` type (LN2021); linked results `(true) | (false, Refusal)`: a return that fits no alternative is LN2010, and a test of one of the locals declared from such a call narrows the others; a numeric `distinct` keeps its type through unary `-` and `math.*` functions that map a number type to itself (`abs`, `max`, `min`…) when every argument has it, and a numeric `for` over it; an integer unit with a float (`t * 0.5`, a float step) gives a float.
 L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are not fields), LN4202 (strict only, when a result needs the parameter) and LN4203; type-parameter constraints at use sites are checked after all aliases resolve. `distinct` values mix only through `as` (LN2302 when the base does not fit).
 
 ## LN3xxx — names and modules
@@ -115,7 +115,7 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN3014 | E | Class '{0}' of another module is not reachable at run time: {1}. (`extends`/`is` reach it as a field of the module's value through the top-level `require` local: "it is not in the table its module returns", "'m' is assigned or shadowed in this file".) |
 | LN3015 | W | Unknown attribute '@{0}'. (Built in: `@flags`, `@final`, `@intrinsic`; reserved: `@deprecated`, `@inline`; others need a host `IAttributeHandler`.) |
 | LN3016 | E | Attribute '@{0}' only applies to {1}. |
-| LN3017 | W | '{0}' is deprecated: {1}. (v0.8: each use of a declaration marked `@deprecated("note")`: globals, `declare function` paths, types, class/interface/declared-class members (also inherited), module fields and local functions. The note is the attribute's first string argument; without one the message ends after "deprecated". Members take only `@deprecated`.) |
+| LN3017 | W | '{0}' is deprecated: {1}. (v0.8: each use of a declaration marked `@deprecated("note")`: globals, `declare function` paths, types (aliases, interfaces, classes, enums; a class's or enum's value too), class/interface/declared-class members (also inherited, also as `c["p"]`), module fields and local functions. The note is the attribute's first string argument; without one the message ends after "deprecated". Members take only `@deprecated`. A name the file declares again hides the environment's note. Not followed across `require` nor written by `build --declarations`.) |
 
 ## LN4xxx — classes, interfaces, enums, generics
 | Code | Sev | Message |
@@ -155,7 +155,7 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4202 | E | Cannot infer type argument '{0}': give it with '::<...>'. |
 | LN4203 | E | Generic type '{0}' expects {1} type arguments, got {2}. (Calls: "Generic function '{0}' …"; a non-generic function given `::<...>`: "Function '{0}' is not generic: …".) |
 | LN4204 | E | An interface can only extend table types, not '{0}'. |
-| LN4205 | E | '{0}' needs a table type, got '{1}'. (Partial, Required, Readonly, Pick, Omit, Values; v0.8 `ReturnType`/`Parameters`: "'{0}' needs a function type, got '{1}'.") |
+| LN4205 | E | '{0}' needs a table type, got '{1}'. (Partial, Required, Readonly, Pick, Omit, Values; v0.8 `ReturnType`/`Parameters`: "'{0}' needs a function type, got '{1}'." `Parameters` of `fun(...: T)` is `T[]`; with fixed parameters too, only the fixed ones.) |
 | LN4206 | E | Interface '{0}' incorrectly extends '{1}': property '{2}' has type '{3}', not '{4}'. (Two bases: "cannot extend both '{1}' and '{2}' …".) |
 
 ## LN5xxx — generic lints (off unless enabled: `LlunaOptions.GenericLints`, CLI `--lint`; LN5004 with `RemovedGlobals`, CLI `--remove`)

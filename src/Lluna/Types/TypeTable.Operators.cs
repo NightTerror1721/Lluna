@@ -69,6 +69,8 @@ namespace Lluna.Types
                         return Error;
                     }
                     if (op == "ReturnType") return f.Results.Count > 0 ? f.Results.Types[0] : f.Results.HasTail ? Optional(f.Results.Tail) : Nil;
+                    // 'fun(...: T)' gives T[]; fixed parameters and a vararg give the fixed ones (a tuple has no rest element)
+                    if (f.Params.Length == 0 && !f.VarargParam.IsNone) return Array(f.VarargParam);
                     var ps = new TypeId[f.Params.Length];
                     for (int i = 0; i < ps.Length; i++) ps[i] = f.Params[i].Optional ? Optional(f.Params[i].Type) : f.Params[i].Type;
                     return Tuple(ps, false);

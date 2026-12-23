@@ -114,8 +114,8 @@ typeargsT    ::= '<' type {',' type} '>'
 functype     ::= 'fun' [typeparams] '(' [ftparams] ')' [':' rettype]
 ftparams     ::= ftparam {',' ftparam}
 ftparam      ::= [Name ['?'] ':'] type | '...' [':' type]
-rettype      ::= type | pack {'|' (pack | intertype)}              -- '(A, B) | (C)': linked results (v0.8)
-pack         ::= '(' [rtlist] ')' | 'void'                       -- 'void' = '()'
+rettype      ::= type | 'void' | pack {'|' (pack | intertype)}     -- 'void' = '()'; '(A, B) | (C)': linked results (v0.8)
+pack         ::= '(' [rtlist] ')'
 rtlist       ::= rtitem {',' rtitem}
 rtitem       ::= type | '...' [':' type]
 shapetype    ::= '{' [shapefield {(',' | ';') shapefield} [',' | ';']] '}'

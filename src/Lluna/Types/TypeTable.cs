@@ -299,6 +299,7 @@ namespace Lluna.Types
                 TypeInfo info = Get(id.Index);
                 if (info.Kind == TypeKind.TypeParam) id = Resolve(info.Element.IsNone ? Unknown : info.Element);
                 else if (info.Kind == TypeKind.Distinct && !info.Bool) id = info.Element.IsNone ? Unknown : Resolve(info.Element); // a class still resolving
+                else if (info.Kind == TypeKind.Deferred && info.Text == "NonNil" && info.Members.Length == 1) id = RemoveNil(Behaviour(info.Members[0])); // T's constraint without nil
                 else if (info.Kind == TypeKind.Deferred) id = info.Text == "keyof" ? String : Unknown;
                 else break;
             }

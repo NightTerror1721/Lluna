@@ -692,13 +692,13 @@ Integer ranges (`type Skill = integer range 0 .. 255`, literals checked, checked
 | Item | Built | Limits |
 | --- | --- | --- |
 | `void` | `: void` = `()` in results and function types; LN2018 elsewhere; LN2019 for a used void value; a `void` callback accepts functions that return values | a user type named `void` keeps its meaning |
-| Recursion | strict files infer from the returns that do not call the function (local, global, module field, method of a module table); LN2020 when every return does | class methods without written results stay `any...` (no inference yet: write them; LN5005 asks for it in API files) |
+| Recursion | strict files infer from the returns that do not call the function (local, global, module field, method of a module table); LN2020 when every return does; nested recursive functions are inferred once per outer inference | class methods without written results stay `any...` (no inference yet: write them; LN5005 asks for it in API files) |
 | Lint | LN5005 (`WrittenResults`, `--written-results`): functions of the returned table, globals, public methods of exported classes | not in `--lint` |
-| `self` | result and parameter of instance members of classes, interfaces, declared classes; resolved per receiver (subclass, `Pool<integer>`) | a class implementing an interface method that returns `self` writes `self` too |
-| Utility types | §12.2 list; `ReturnType` = first result (or `nil`); `Parameters` = tuple; `T[K]` with `K: keyof T` in generic bodies; `x!` on `T` = `NonNil<T>` | — |
-| Linked results | `(A, B) \| (C, D)` in result positions; `local a, b = f()` (strict, unannotated, never reassigned) links; `not a`, `a == false`, `if b` narrow the others | only locals declared together from one call |
-| Units | unary `-` and `math.*` overloads that map a number type to itself (`abs`, `max`, `min`…) keep a common unit; `for t = a, b` over a unit gives it | — |
-| `@deprecated` | declarations, function statements, members (only attribute allowed on members); LN3017 at each use, also inherited members | a value copied to another local is not followed |
+| `self` | result and parameter of instance members of classes, interfaces, declared classes; resolved per receiver (subclass, `Pool<integer>`, `super:m()` = the current class); in structural comparisons it is the value compared; written `.d.lluna` class values use the class | a class implementing an interface method that returns `self` writes `self` too |
+| Utility types | §12.2 list; `ReturnType` = first result (or `nil`); `Parameters` = tuple (`T[]` for `fun(...: T)`); `T[K]` with `K: keyof T` in generic bodies; `x!` on `T` = `NonNil<T>`, which fits `T` and reads as T's constraint without nil | `Parameters` drops a vararg after fixed parameters |
+| Linked results | `(A, B) \| (C, D)` in result positions; `local a, b = f()` (strict, unannotated, never reassigned) links, keeping literal slots (`"a" \| "b"`); `not a`, `a == false`, `k == "a"`, `if b` narrow the others; `return a, b` passes the link on; extra trailing `nil`s fit a shorter alternative | only locals declared together from one call |
+| Units | unary `-` and `math.*` overloads that map a number type to itself (`abs`, `max`, `min`…) keep a common unit; `for t = a, b` over a unit gives it | an integer unit with a float operand or step is a float |
+| `@deprecated` | declarations, function statements, members (only attribute allowed on members); LN3017 at each use, also inherited members, class and enum values, `c["p"]`; a file's own declaration hides the environment's note | a value copied to another local is not followed; not across `require` nor in written `.d.lluna` |
 | Hover | `---` lines just above a declaration (attribute lines between are skipped), of this file or a declaration file; `@deprecated: note` | — |
 
 ### 12.7 Decisions (Marc, 2026-12-23)

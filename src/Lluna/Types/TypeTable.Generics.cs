@@ -170,6 +170,11 @@ namespace Lluna.Types
         /// </summary>
         public TypeId SelfType { get; }
 
+        private TypeId _selfStandIn;
+
+        /// <summary>What <c>self</c> becomes on both sides when two structural types that mention it are compared.</summary>
+        internal TypeId SelfStandIn => _selfStandIn.IsNone ? (_selfStandIn = NewTypeParam("self")) : _selfStandIn;
+
         /// <summary>Whether some member mentions <see cref="SelfType"/> (else nothing needs substituting).</summary>
         public bool SelfUsed { get; set; }
 
@@ -203,7 +208,25 @@ namespace Lluna.Types
                 case TypeKind.Func:
                     foreach (FuncParam p in info.Params) if (MentionsSelf(p.Type, depth + 1)) return true;
                     foreach (TypeId r in info.Results.Types) if (MentionsSelf(r, depth + 1)) return true;
+                    if (info.Results.Alternatives != null)
+                        foreach (TypePack alt in info.Results.Alternatives)
+                        {
+                            foreach (TypeId r in alt.Types) if (MentionsSelf(r, depth + 1)) return true;
+                            if (MentionsSelf(alt.Tail, depth + 1)) return true;
+                        }
                     return MentionsSelf(info.VarargParam, depth + 1) || MentionsSelf(info.Results.Tail, depth + 1);
+                case TypeKind.Distinct when info.Int == ClassMarker:
+                    // the arguments of a generic class ('Pool<self>'), not the class's own members
+                    if (!info.Value.IsNone) foreach (TypeId m in info.Members) if (MentionsSelf(m, depth + 1)) return true;
+                    return false;
+                case TypeKind.Distinct:
+                    return MentionsSelf(info.Element, depth + 1); // type Id<T> = distinct T
+                case TypeKind.Deferred:
+                    foreach (TypeId m in info.Members) if (MentionsSelf(m, depth + 1)) return true;
+                    return false;
+                case TypeKind.Alias:
+                    if (!info.Key.IsNone) foreach (TypeId m in info.Members) if (MentionsSelf(m, depth + 1)) return true;
+                    return false;
                 default:
                     return false;
             }

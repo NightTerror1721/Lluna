@@ -881,7 +881,30 @@ namespace Lluna.Checking
         /// use its own result, then once more assuming those, so that <c>return n * fact(n - 1)</c> counts too. When
         /// every return uses its own result, LN2020 asks for the annotation.
         /// </summary>
+        /// <summary>
+        /// While a recursive function's results are inferred (its body is checked thrice), the results inferred for the
+        /// recursive functions nested in it, so that each is inferred once and nesting does not multiply the passes.
+        /// </summary>
+        private Dictionary<FunctionBody, TypePack>? _nestedRecursion;
+
         private TypePack RecursiveResults(BodyShape b, Recursion recursive, FuncParam[] parameters, TypeId[] typeParams)
+        {
+            bool outermost = _nestedRecursion == null;
+            if (!outermost && _nestedRecursion!.TryGetValue(b.Body, out TypePack known)) return known;
+            if (outermost) _nestedRecursion = new Dictionary<FunctionBody, TypePack>();
+            try
+            {
+                TypePack results = RecursiveResultsCore(b, recursive, parameters, typeParams);
+                if (!outermost && !AnyLike(results)) _nestedRecursion![b.Body] = results; // a vague guess may depend on the outer one
+                return results;
+            }
+            finally
+            {
+                if (outermost) _nestedRecursion = null;
+            }
+        }
+
+        private TypePack RecursiveResultsCore(BodyShape b, Recursion recursive, FuncParam[] parameters, TypeId[] typeParams)
         {
             TypeId vararg = b.Vararg;
             Assume(recursive, _t.Func(parameters, vararg, new TypePack(System.Array.Empty<TypeId>(), _t.Error), typeParams));

@@ -157,11 +157,10 @@ namespace Lluna.Checking
                 TypeId outerSelf = _resolver.SelfMeaning;
                 try
                 {
-                    if (GlobalEnvironment.DeprecationOf(_src, ci.Decl.Attributes) is string classNote) _deprecatedHere["T:" + ci.Name] = classNote;
                     if (_exprTypes != null && _src.DocCommentBefore(ci.Decl.Span.Start) is string classDoc) _docsHere["T:" + ci.Name] = classDoc;
                     foreach (MemberNode m in ci.Decl.Members)
                     {
-                        if (m.Name != null && GlobalEnvironment.DeprecationOf(_src, m.Attributes) is string note) _deprecatedHere["M:" + ci.Name + "#" + Text(m.Name)] = note;
+                        if (m.Name != null) MarkHere("M:" + ci.Name + "#" + Text(m.Name), GlobalEnvironment.DeprecationOf(_src, m.Attributes));
                         if (m.Name != null && _exprTypes != null && _src.DocCommentBefore(m.Span.Start) is string doc) _docsHere["M:" + ci.Name + "#" + Text(m.Name)] = doc;
                         // 'self' in an instance member is the receiver's type, resolved at each access (plan §12.1)
                         _resolver.SelfMeaning = IsInstanceMember(m) ? _t.SelfType : TypeId.None;
@@ -827,7 +826,6 @@ namespace Lluna.Checking
             return _t.Shape(fields, value.Key, value.Value);
         }
 
-        /// <summary><c>super:m(a)</c> calls the base's method with this instance; <c>X.new()</c> refuses abstract classes (LN4002).</summary>
         /// <summary><c>x.name</c> read, <paramref name="container"/> being the type of x (narrowed fields first).</summary>
         private TypeId FieldValue(FieldExpr f, TypeId container)
         {
@@ -835,12 +833,14 @@ namespace Lluna.Checking
             if (_flow.Count > 0 && Target(f.Target) is Symbol owner &&
                 _paths.TryGetValue((owner, Text(f.Name)), out Symbol? path) && _flow.TryGet(path, out TypeId narrowed))
                 return narrowed;
-            return Member(container, Text(f.Name), f.Name.Span);
+            TypeId? selfAs = f.Target is NameExpr sn && _class != null && IsSuperName(sn.Name) ? _class.Instance : (TypeId?)null;
+            return Member(container, Text(f.Name), f.Name.Span, selfAs: selfAs);
         }
 
         // ------------------------------------------------------------------ @deprecated (plan §12.5)
 
         private readonly Dictionary<string, string> _deprecatedHere = new Dictionary<string, string>(StringComparer.Ordinal); // this file's, keys as GlobalEnvironment.Deprecated
+        private readonly HashSet<string> _notDeprecatedHere = new HashSet<string>(StringComparer.Ordinal); // this file's names that hide the environment's
         private readonly Dictionary<string, string> _docsHere = new Dictionary<string, string>(StringComparer.Ordinal); // this file's classes (tooling only)
         private readonly Dictionary<Symbol, string> _deprecatedSymbols = new Dictionary<Symbol, string>(); // local and global functions
         private readonly Dictionary<(Symbol, string), string> _deprecatedFields = new Dictionary<(Symbol, string), string>(); // 'function M.f'
@@ -848,7 +848,8 @@ namespace Lluna.Checking
         private bool AnyDeprecated => _env.Deprecated.Count > 0 || _deprecatedHere.Count > 0 || _deprecatedSymbols.Count > 0 || _deprecatedFields.Count > 0;
 
         private string? DeprecationNote(string key) =>
-            _deprecatedHere.TryGetValue(key, out string? here) ? here : _env.Deprecated.TryGetValue(key, out string? note) ? note : null;
+            _deprecatedHere.TryGetValue(key, out string? here) ? here
+            : !_notDeprecatedHere.Contains(key) && _env.Deprecated.TryGetValue(key, out string? note) ? note : null;
 
         /// <summary>LN3017: a use of something marked <c>@deprecated("use x")</c>.</summary>
         private void ReportDeprecated(string shown, string note, TextSpan span) =>
@@ -859,7 +860,8 @@ namespace Lluna.Checking
         {
             if (!AnyDeprecated) return;
             if (_deprecatedSymbols.TryGetValue(s, out string? mine)) ReportDeprecated(s.Name, mine, name.Span);
-            else if (s.Kind == SymbolKind.FreeGlobal && DeprecationNote("G:" + s.Name) is string note) ReportDeprecated(s.Name, note, name.Span);
+            else if (s.Kind == SymbolKind.FreeGlobal && (DeprecationNote("G:" + s.Name) ?? DeprecationNote("T:" + s.Name)) is string note)
+                ReportDeprecated(s.Name, note, name.Span); // a declared function or global, or a declared class's or enum's value
         }
 
         /// <summary><c>target.name</c> (a read, a write or a method call): a deprecated declared function, module field or class member.</summary>
@@ -876,6 +878,15 @@ namespace Lluna.Checking
                 ReportDeprecated(Text(n.Name) + "." + name, field, span);
                 return;
             }
+            // an interface (or another named type): its name is kept on the value's type ('c: Chain?')
+            TypeInfo raw = _t[container];
+            IReadOnlyList<TypeId> named = raw.Kind == TypeKind.Union ? raw.Members : new[] { container };
+            foreach (TypeId m in named)
+                if (_t[m].Kind == TypeKind.Alias && _t[m].Text is string alias && DeprecationNote("M:" + alias + "#" + name) is string member)
+                {
+                    ReportDeprecated(alias + "." + name, member, span);
+                    return;
+                }
             foreach (TypeId m in _t.MembersOf(_t.Resolve(container)))
             {
                 TypeId at = _classByValue.TryGetValue(_t.Resolve(m).Index, out ClassInfo? ci) ? ci.Instance : m;
@@ -902,6 +913,28 @@ namespace Lluna.Checking
             return null;
         }
 
+        /// <summary>
+        /// A type, interface, class or enum of this file marked <c>@deprecated</c> (its type names and, for classes and
+        /// enums, its value warn), and its members marked so (interfaces here; classes in <see cref="ResolveClass"/>).
+        /// </summary>
+        private void DeprecateDeclaration(DeclStat d, string name)
+        {
+            string? note = GlobalEnvironment.DeprecationOf(_src, d.Attributes);
+            MarkHere("T:" + name, note);
+            if (note != null && (d is ClassDecl || d is EnumDecl) && _bind.Declarations.TryGetValue(d.Name, out Symbol? sym))
+                _deprecatedSymbols[sym] = note;
+            if (d is InterfaceDecl i)
+                foreach (MemberNode m in i.Members)
+                    if (m.Name != null) MarkHere("M:" + name + "#" + Text(m.Name), GlobalEnvironment.DeprecationOf(_src, m.Attributes));
+        }
+
+        /// <summary>Records a declaration of this file: deprecated, or not (then it hides a deprecated one of the environment).</summary>
+        private void MarkHere(string key, string? note)
+        {
+            if (note != null) _deprecatedHere[key] = note;
+            else if (_env.Deprecated.ContainsKey(key)) _notDeprecatedHere.Add(key);
+        }
+
         /// <summary>A function statement marked <c>@deprecated</c>: its later uses warn.</summary>
         private void DeprecateFunction(IReadOnlyList<AttributeNode> attributes, Stat s)
         {
@@ -915,6 +948,7 @@ namespace Lluna.Checking
             }
         }
 
+        /// <summary><c>super:m(a)</c> calls the base's method with this instance; <c>X.new()</c> refuses abstract classes (LN4002).</summary>
         private bool ClassCall(CallExpr c, TypeId expected, out TypePack result)
         {
             result = default;
@@ -947,7 +981,7 @@ namespace Lluna.Checking
             }
             if (c.Method != null && c.Callee is NameExpr sn && IsSuperName(sn.Name) && _class?.Base != null)
             {
-                TypeId fn = Member(_class.BaseInstance, Text(c.Method), c.Method.Span);
+                TypeId fn = Member(_class.BaseInstance, Text(c.Method), c.Method.Span, selfAs: _class.Instance);
                 result = Invoke(fn, c, _class.Instance, expected);
                 return true;
             }

@@ -104,7 +104,7 @@ namespace Lluna.Checking
                 case FieldExpr f:
                     return FieldValue(f, Expr(f.Target));
                 case IndexExpr x:
-                    return Index(Expr(x.Target), x.Key, x.Span);
+                    return Index(Expr(x.Target), x.Key, x.Span, x.Target);
                 case FunctionExpr f:
                     return Function(f.Body, expected, TypeId.None, f.Span);
                 case TableExpr t:
@@ -177,15 +177,18 @@ namespace Lluna.Checking
             return true;
         }
 
-        /// <summary>Type of <c>value.name</c> (read).</summary>
-        private TypeId Member(TypeId target, string name, TextSpan nameSpan, TextSpan targetSpan = default)
+        /// <summary>
+        /// Type of <c>value.name</c> (read); <paramref name="selfAs"/> is what <c>self</c> in the member means when it is
+        /// not the value (<c>super:m()</c> and <c>super.m</c>: the current class).
+        /// </summary>
+        private TypeId Member(TypeId target, string name, TextSpan nameSpan, TextSpan targetSpan = default, TypeId? selfAs = null)
         {
             if (targetSpan.Length == 0) targetSpan = nameSpan;
             if (_classByNode.Count > 0) CheckAccess(target, name, nameSpan, read: true);
             var results = new List<TypeId>();
             bool missing = false;
             IReadOnlyList<TypeId> operands = _t.Operands(target);
-            TypeId receiver = Receiver(target, operands);
+            TypeId receiver = selfAs ?? Receiver(target, operands);
             foreach (TypeId m in operands)
             {
                 TypeId r = MemberOf(m, name, nameSpan, out bool found, receiver);
@@ -232,7 +235,7 @@ namespace Lluna.Checking
             return k == TypeKind.Distinct || k == TypeKind.TypeParam ? r : TypeId.None;
         }
 
-        private TypeId MemberOf(TypeId m, string name, TextSpan span, out bool found, TypeId receiver = default)
+        private TypeId MemberOf(TypeId m, string name, TextSpan span, out bool found, TypeId? receiver = null)
         {
             found = true;
             TypeInfo info = _t.Info(m);
@@ -246,7 +249,7 @@ namespace Lluna.Checking
                 case TypeKind.Shape:
                 {
                     int i = Relations.FindField(info.Fields, name);
-                    if (i >= 0) return SelfIn(info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type, receiver.IsNone ? m : receiver);
+                    if (i >= 0) return SelfIn(info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type, receiver is TypeId rv && !rv.IsNone ? rv : m);
                     if (!info.Key.IsNone && _rel.IsAssignable(_t.StringLiteral(name), info.Key)) return _t.Optional(info.Value);
                     found = false;
                     return _t.Error;
@@ -292,9 +295,11 @@ namespace Lluna.Checking
         }
 
         /// <summary>Type of <c>value[key]</c> (read).</summary>
-        private TypeId Index(TypeId target, Expr keyExpr, TextSpan span)
+        private TypeId Index(TypeId target, Expr keyExpr, TextSpan span, Expr? targetExpr = null)
         {
             TypeId key = Expr(keyExpr);
+            if (targetExpr != null && AnyDeprecated && _t[key].Kind == TypeKind.StringLiteral)
+                Deprecation(targetExpr, target, _t[key].Text!, keyExpr.Span); // c["p"] as c.p
             if (IsKeyOf(key, target)) return _t.ApplyOperator("index", new[] { target, key }, out _, out _);
             var results = new List<TypeId>();
             IReadOnlyList<TypeId> members = _t.Operands(target);
@@ -622,9 +627,13 @@ namespace Lluna.Checking
             bool lu = IsMeasure(l), ru = IsMeasure(r);
             if (!lu && !ru) return null;
             if (lu && ru) return _t.Resolve(l) == _t.Resolve(r) && op != TokenKind.Star && op != TokenKind.SlashSlash ? l : (TypeId?)null;
-            if (lu) return op == TokenKind.Star || op == TokenKind.SlashSlash || op == TokenKind.Percent ? l : (TypeId?)null;
-            return op == TokenKind.Star ? r : (TypeId?)null;
+            if (lu) return (op == TokenKind.Star || op == TokenKind.SlashSlash || op == TokenKind.Percent) && KeepsUnit(l, r) ? l : (TypeId?)null;
+            return op == TokenKind.Star && KeepsUnit(r, l) ? r : (TypeId?)null;
         }
+
+        /// <summary>Whether a plain number keeps <paramref name="unit"/>: an integer unit only with integers (a float makes a float).</summary>
+        private bool KeepsUnit(TypeId unit, TypeId other) =>
+            !_rel.IsAssignable(_t.Behaviour(unit), _t.Integer) || _rel.IsAssignable(other, _t.Integer);
 
         private bool IsMeasure(TypeId t)
         {

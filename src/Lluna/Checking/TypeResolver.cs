@@ -207,6 +207,8 @@ namespace Lluna.Checking
             SourceText saved = Source;
             int savedGuard = _guard;
             string? savedName = _declaring;
+            TypeId savedSelf = SelfMeaning;
+            SelfMeaning = TypeId.None; // an alias body has no receiver ('self' is LN2021 there; interfaces set their own)
             var savedParams = new List<Dictionary<string, TypeId>>(_typeParams);
             _typeParams.Clear();
             Source = p.Source;
@@ -221,6 +223,7 @@ namespace Lluna.Checking
             Source = saved;
             _guard = savedGuard;
             _declaring = savedName;
+            SelfMeaning = savedSelf;
             if (_pending.Remove(alias.Index)) _t.SetAliasTarget(alias, target);
             return alias;
         }
@@ -285,7 +288,6 @@ namespace Lluna.Checking
             }
         }
 
-        /// <summary><c>void</c> (plan §12.1): "no results", unless the file names a type <c>void</c>.</summary>
         /// <summary>
         /// What the type <c>self</c> means here (plan §12.1): <see cref="TypeTable.SelfType"/> in the instance members of
         /// a class, interface or declared class, the class itself in its method bodies; None elsewhere (LN2021).
@@ -305,15 +307,8 @@ namespace Lluna.Checking
             return true;
         }
 
-        private bool IsVoid(TypeNode t)
-        {
-            if (!(t is NamedType n) || n.Path.Count != 1 || n.TypeArgs.Count > 0) return false;
-            string name = Source.ToString(n.Path[0].Span);
-            if (name != "void" || Names.ContainsKey(name)) return false;
-            foreach (Dictionary<string, TypeId> scope in _typeParams)
-                if (scope.ContainsKey(name)) return false;
-            return true;
-        }
+        /// <summary><c>void</c> (plan §12.1): "no results", unless the file names a type <c>void</c>.</summary>
+        private bool IsVoid(TypeNode t) => t is NamedType n && IsReserved(n, "void");
 
         private TypeId Named(NamedType n)
         {

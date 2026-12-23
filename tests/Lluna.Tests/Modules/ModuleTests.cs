@@ -315,6 +315,26 @@ local n: number = q + q
         }
 
         [Test]
+        public void DeclarationWriterRoundTripsSelf()
+        {
+            CompileResult lib = new LlunaCompiler().Compile(SourceText.FromString("exp.lluna", @"export class Exp
+  n: integer = 0
+  add(o: self): self
+    self.n = self.n + o.n
+    return self
+  end
+end
+return { Exp = Exp }
+"), SourceKind.Lluna);
+            Assert.That(lib.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+            string d = LlunaCompiler.WriteDeclarations(lib)!;
+            Assert.That(d, Does.Contain("  add(o: self): self\n"));
+            Assert.That(d, Does.Contain("readonly add: fun(self: Exp, o: Exp): Exp"));
+            var compiler = new LlunaCompiler(new[] { SourceText.FromString("exp.d.lluna", d) });
+            Assert.That(compiler.DeclarationDiagnostics.Items.Select(x => x.ToString()), Is.Empty);
+        }
+
+        [Test]
         public void DeclarationWriterKeepsNamesAndHidesWhatIsPrivate()
         {
             CompileResult lib = new LlunaCompiler().Compile(SourceText.FromString("lib/writer.lluna", Files["lib/writer.lluna"]), SourceKind.Lluna);

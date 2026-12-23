@@ -238,6 +238,143 @@ local h: Ticks = math.floor(a)
 print(c, d, e, f, g, h)
 ", new[] { 2001, 2001 }).SetName("measure_extras"),
             // §12.5 @deprecated in the file
+            // review of v0.8 (PR 11)
+            new TestCaseData(@"type Ticks = distinct integer
+local a: Ticks = 30 as Ticks
+local x: Ticks = a * 0.5
+local y: Ticks = a // 0.5
+local w: Ticks = a * 2
+for t = a, a, 0.5 do local tt: Ticks = t end
+for t = a, a, 2 do local tt: Ticks = t end
+print(x, y, w)
+", new[] { 2103, 2103, 2103 }).SetName("review_units_with_floats"),
+            new TestCaseData(@"class Node
+  v: integer = 0
+  setV(v: integer): self
+    self.v = v
+    return self
+  end
+end
+class Named extends Node
+  name: string = """"
+  override setV(v: integer): self
+    return super:setV(v)
+  end
+  again(): self
+    local s = super.setV(self, 1)
+    return s
+  end
+end
+local n: Named = Named.new():setV(2):again()
+print(n.name)
+", System.Array.Empty<int>()).SetName("review_self_through_super"),
+            new TestCaseData(@"local function f<T>(x: T): T return x! end
+local function g<T: { a: integer }?>(x: T): integer return x!.a end
+local function h<T: string | integer>(x: T): string | integer return x! end
+print(f(1), g({ a = 1 }), h(1))
+", System.Array.Empty<int>()).SetName("review_nonnil_of_type_parameter"),
+            new TestCaseData(@"class Pool<T>
+  items: T[] = {}
+end
+type Box<T> = { v: T }
+class Named
+  kids: Pool<self>? = nil
+  box: Box<self>? = nil
+end
+local n: Named = Named.new()
+local p: Pool<Named>? = n.kids
+local b: Box<Named>? = n.box
+print(p, b)
+", System.Array.Empty<int>()).SetName("review_self_in_type_arguments"),
+            new TestCaseData(@"class Node
+  v: integer = 0
+  setV(v: integer): self
+    self.v = v
+    return self
+  end
+end
+interface Chain
+  setV(v: integer): self
+end
+interface Chain2
+  setV(v: integer): self
+end
+local n: Node = Node.new()
+local a: { setV: fun(self: any, v: integer): Node } = n
+local c: Chain = n
+local c2: Chain2 = c
+local bad: { setV: fun(self: any, v: integer): string } = n
+print(a, c, c2, bad)
+", new[] { 2001 }).SetName("review_self_in_structural_types"),
+            new TestCaseData(@"class C
+  f: F? = nil
+end
+type F = fun(x: self): integer
+print(C.new())
+", new[] { 2021 }).SetName("review_self_in_later_alias"),
+            new TestCaseData(@"type Refusal = ""busy"" | ""far""
+local function move(n: integer): (true) | (false, Refusal)
+  if n > 2 then return false, ""far"" end
+  return true, nil
+end
+local function relay(n: integer): (true) | (false, Refusal)
+  local ok, why = move(n)
+  return ok, why
+end
+local function swapped(n: integer): (true) | (false, Refusal)
+  local ok, why = move(n)
+  return why, ok
+end
+local function tagged(n: integer): (""a"", integer) | (""b"", string)
+  if n > 0 then return ""a"", 1 end
+  return ""b"", ""x""
+end
+local k, v = tagged(1)
+if k == ""a"" then
+  local i: integer = v
+else
+  local s: string = v
+end
+print(relay(1), swapped(1))
+", new[] { 2010 }).SetName("review_linked_pass_on_and_tags"),
+            new TestCaseData(@"local function log(m: string): void print(m) end
+local function g(): integer return log(""a"") end
+print(g())
+", new[] { 2019 }).SetName("review_void_returned_for_a_value"),
+            new TestCaseData(@"type F = fun(...: integer): integer
+type G = fun(a: string, ...: integer)
+local p: Parameters<F> = { 1, 2 }
+local q: Parameters<G> = { ""x"" }
+print(p, q)
+", System.Array.Empty<int>()).SetName("review_parameters_of_varargs"),
+            new TestCaseData(@"@deprecated(""use Y"")
+type X = { n: integer }
+@deprecated(""use J"")
+interface I
+  n: integer
+end
+interface K
+  @deprecated(""use m"")
+  n: integer
+  m: integer
+end
+@deprecated(""use F"")
+enum E
+  A
+end
+@deprecated(""use D"")
+class C
+  @deprecated(""use q"")
+  get p(): integer return 1 end
+  q: integer = 2
+end
+local x: X = { n = 1 }
+local i: I = { n = 1 }
+local k: K = { n = 1, m = 2 }
+local e = E.A
+local c = C.new()
+print(x, i, k.n, e, c[""p""])
+", new[] { 3017, 3017, 3017, 3017, 3017, 3017 }).SetName("review_deprecated_in_file"),
             new TestCaseData(@"@deprecated(""use newer"")
 local function older() return 1 end
 local d = older()
@@ -257,7 +394,7 @@ local bx: Box = Box.new()
 bx.count = 2
 print(d, e, bx.count, bx.size)
 return M
-", new[] { 3017, 3017, 3016, 3017, 3017, 3017 }).SetName("deprecated_here"),
+", new[] { 3017, 3017, 3016, 3017, 3017, 3017, 3017 }).SetName("deprecated_here"),
         };
 
         [Test]
@@ -270,6 +407,30 @@ return M
                 "local b = make()\nlocal c: Big = b:grow(1):grow(2)\nb:copyFrom(c)\nlocal s: string = b:grow(1).extra\nlocal d: integer = b:grow(1)\nprint(c, s, d)"), SourceKind.Lluna);
             Assert.That(compiler.DeclarationDiagnostics.Count, Is.EqualTo(0));
             Assert.That(r.Diagnostics.Items.Select(d => d.Code), Is.EqualTo(new[] { 2001 }));
+        }
+
+        [Test]
+        public void LocalDeclarationsHideDeprecatedHostOnes()
+        {
+            var api = SourceText.FromString("d.d.lluna", @"@deprecated(""host one"")
+declare class Unit
+  @deprecated(""use hp"")
+  health: integer
+end
+@deprecated(""use Spot"")
+declare enum Old
+  A = 1
+end
+");
+            var compiler = new LlunaCompiler(new[] { api });
+            CompileResult r = compiler.Compile(SourceText.FromString("a.lluna", @"class Unit
+  health: integer = 1
+end
+local u: Unit = Unit.new()
+print(u.health, Old.A)
+"), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Select(d => d.ToString()),
+                Is.EqualTo(new[] { "LN3017 [80..83) 'Old' is deprecated: use Spot." }));
         }
 
         [Test]
