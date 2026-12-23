@@ -8,8 +8,11 @@ namespace Lluna.Emit
 {
     /// <summary>
     /// Classes (plan §4.8) lower to the hand-written Lua idiom: the class is a table that is its instances' metatable
-    /// (<c>C.__index = C</c>); a base class is reached through the class table's own metatable. Properties
-    /// (<c>get</c>/<c>set</c>) add a lookup function for <c>__index</c>/<c>__newindex</c>, only in classes that have them.
+    /// (<c>C.__index = C</c>); a base class is reached through the class table's own metatable. The constructor body
+    /// becomes <c>C.__init(self, …)</c> and <c>C.new(…)</c> makes the instance (with its final metatable, so methods
+    /// called while a base initialises already dispatch to the subclass) and calls it; <c>super.new(…)</c> calls the
+    /// base's <c>__init</c>. Properties (<c>get</c>/<c>set</c>) add a lookup function for <c>__index</c>/<c>__newindex</c>,
+    /// only in classes that have them (or whose bases do).
     /// </summary>
     internal sealed partial class Lowering
     {
@@ -30,7 +33,7 @@ namespace Lluna.Emit
 
         private ClassCtx? _class;
         private HashSet<NameNode>? _supers;
-        private MemberNode? _ctor; // the constructor being walked (its 'return's give self back)
+        private MemberNode? _ctor; // the constructor being walked
         private bool _inNested;    // inside a function nested in a member body
 
         private readonly Dictionary<string, ClassDecl> _classesInFile = new Dictionary<string, ClassDecl>();
@@ -74,8 +77,7 @@ namespace Lluna.Emit
         private void ClassBodies(ClassDecl c)
         {
             string name = Text(c.Name);
-            string? baseName = BaseExpr(c);
-            var ctx = new ClassCtx(c, name, baseName);
+            var ctx = new ClassCtx(c, name, BaseExpr(c));
             ClassCtx? outer = _class;
             _class = ctx;
             try
@@ -87,12 +89,11 @@ namespace Lluna.Emit
                 MemberNode? ctor = null;
                 foreach (MemberNode m in c.Members)
                 {
-                    Member(m, ctx);
                     if (m.Kind == MemberKind.Constructor && ctor == null) ctor = m;
+                    Member(m, ctx, m == ctor);
                 }
                 // the class's 'end': the default constructor when none is written
-                int endStart = c.Span.End - 3;
-                Replace(endStart, c.Span.End, ctor == null ? DefaultConstructor(ctx) : "");
+                Replace(c.Span.End - 3, c.Span.End, ctor == null ? DefaultConstructor(ctx) : ";");
             }
             finally
             {
@@ -100,14 +101,14 @@ namespace Lluna.Emit
             }
         }
 
-        /// <summary>Field defaults as assignments (<c> self.hp = 0</c>), in declaration order; their text keeps its erasures.</summary>
+        /// <summary>Field defaults as assignments (<c> self.hp = 0</c>), in declaration order, lowered.</summary>
         private string Defaults(ClassDecl c)
         {
             var sb = new StringBuilder();
             foreach (MemberNode m in c.Members)
             {
                 if (m.Kind != MemberKind.Field || m.DefaultValue == null || (m.Modifiers & Modifiers.Static) != 0) continue;
-                string value = Erased(m.DefaultValue.Span);
+                string value = LoweredText(m.DefaultValue);
                 if (value.IndexOf('\n') >= 0 || value.IndexOf('\r') >= 0)
                 {
                     _diagnostics.Error(4016, m.DefaultValue.Span,
@@ -119,19 +120,6 @@ namespace Lluna.Emit
             return sb.ToString();
         }
 
-        /// <summary>The source text of <paramref name="span"/> with its type syntax erased (no lowering inside: defaults are plain values).</summary>
-        private string Erased(Text.TextSpan span)
-        {
-            byte[] bytes = _src.Bytes.Slice(span.Start, span.Length).ToArray();
-            foreach (Text.TextSpan e in _tree.Erasures)
-            {
-                int from = System.Math.Max(e.Start, span.Start), to = System.Math.Min(e.End, span.End);
-                for (int i = from; i < to; i++)
-                    if (bytes[i - span.Start] != (byte)'\n' && bytes[i - span.Start] != (byte)'\r') bytes[i - span.Start] = (byte)' ';
-            }
-            return Encoding.UTF8.GetString(bytes);
-        }
-
         private void Header(ClassDecl c, ClassCtx ctx)
         {
             string n = ctx.Name;
@@ -140,7 +128,7 @@ namespace Lluna.Emit
                 sb.Append(" = {} ").Append(n).Append(".__index = ").Append(n);
             else
             {
-                sb.Append(" = setmetatable({}, { __index = ").Append(ctx.BaseName).Append(" }) ").Append(n).Append(".__index = ").Append(n);
+                sb.Append(" = ").Append(G("setmetatable")).Append("({}, { __index = ").Append(ctx.BaseName).Append(" }) ").Append(n).Append(".__index = ").Append(n);
                 if (_classesInFile.TryGetValue(ctx.BaseName, out ClassDecl? b))
                 {
                     // metamethods are looked up raw in the metatable: a subclass copies its bases'
@@ -149,30 +137,31 @@ namespace Lluna.Emit
                 }
                 else
                 {
-                    sb.Append(" for k, v in pairs(").Append(ctx.BaseName).Append(") do if type(k) == \"string\" and k:sub(1, 2) == \"__\" and ")
-                      .Append("k ~= \"__index\" and k ~= \"__newindex\" and k ~= \"__get\" and k ~= \"__set\" and rawget(").Append(n)
-                      .Append(", k) == nil then rawset(").Append(n).Append(", k, v) end end");
+                    sb.Append(" for k, v in ").Append(G("pairs")).Append('(').Append(ctx.BaseName).Append(") do if ").Append(G("type"))
+                      .Append("(k) == \"string\" and k:sub(1, 2) == \"__\" and k ~= \"__index\" and k ~= \"__newindex\" and k ~= \"__get\" and ")
+                      .Append("k ~= \"__set\" and k ~= \"__init\" and ").Append(G("rawget")).Append('(').Append(n).Append(", k) == nil then ")
+                      .Append(G("rawset")).Append('(').Append(n).Append(", k, v) end end");
                 }
             }
             bool? props = PropertiesInChain(c);
             if (props != false)
             {
                 string body = PropertyTables(ctx);
-                if (props == null) sb.Append(" if rawget(").Append(ctx.BaseName).Append(", \"__get\") ~= nil then").Append(body).Append(" end");
+                if (props == null) sb.Append(" if ").Append(G("rawget")).Append('(').Append(ctx.BaseName).Append(", \"__get\") ~= nil then").Append(body).Append(" end");
                 else sb.Append(body);
             }
-            Replace(c.Span.Start, c.HeaderEnd, sb.ToString());
+            Replace(c.Span.Start, c.HeaderEnd, sb.Append(';').ToString());
         }
 
         /// <summary>Getter/setter tables (chained to the base's) and the <c>__index</c>/<c>__newindex</c> functions that use them.</summary>
-        private static string PropertyTables(ClassCtx ctx)
+        private string PropertyTables(ClassCtx ctx)
         {
-            string n = ctx.Name;
-            string get = ctx.BaseName == null ? "{}" : "setmetatable({}, { __index = " + ctx.BaseName + ".__get })";
-            string set = ctx.BaseName == null ? "{}" : "setmetatable({}, { __index = " + ctx.BaseName + ".__set })";
-            return " " + n + ".__get = " + get + " " + n + ".__set = " + set +
+            string n = ctx.Name, set = G("setmetatable"), raw = G("rawset");
+            string get = ctx.BaseName == null ? "{}" : set + "({}, { __index = " + ctx.BaseName + ".__get })";
+            string put = ctx.BaseName == null ? "{}" : set + "({}, { __index = " + ctx.BaseName + ".__set })";
+            return " " + n + ".__get = " + get + " " + n + ".__set = " + put +
                    " " + n + ".__index = function(t, k) local g = " + n + ".__get[k] if g ~= nil then return g(t) end return " + n + "[k] end" +
-                   " " + n + ".__newindex = function(t, k, v) local s = " + n + ".__set[k] if s ~= nil then s(t, v) else rawset(t, k, v) end end";
+                   " " + n + ".__newindex = function(t, k, v) local s = " + n + ".__set[k] if s ~= nil then s(t, v) else " + raw + "(t, k, v) end end";
         }
 
         private List<string> InheritedMetamethods(ClassDecl b)
@@ -183,7 +172,7 @@ namespace Lluna.Emit
             {
                 foreach (MemberNode m in at.Members)
                     if (m.Kind == MemberKind.Method && m.Name != null && Text(m.Name).StartsWith("__", System.StringComparison.Ordinal) &&
-                        !names.Contains(Text(m.Name)))
+                        (m.Modifiers & Modifiers.Static) == 0 && !names.Contains(Text(m.Name)))
                         names.Add(Text(m.Name));
                 string? next = BaseExpr(at);
                 at = next != null && _classesInFile.TryGetValue(next, out ClassDecl? nb) ? nb : null;
@@ -191,15 +180,20 @@ namespace Lluna.Emit
             return names;
         }
 
+        /// <summary><c>function C.new(...)</c>: the instance with its final metatable, initialised by <c>C.__init</c>.</summary>
+        private string NewFunction(ClassCtx ctx) =>
+            "function " + ctx.Name + ".new(...) local self = " + G("setmetatable") + "({}, " + ctx.Name + ") " + ctx.Name + ".__init(self, ...) return self end";
+
         private string DefaultConstructor(ClassCtx ctx)
         {
             string n = ctx.Name;
-            return ctx.BaseName == null
-                ? "function " + n + ".new() local self = setmetatable({}, " + n + ")" + ctx.Defaults + " return self end"
-                : "function " + n + ".new(...) local self = setmetatable(" + ctx.BaseName + ".new(...), " + n + ")" + ctx.Defaults + " return self end";
+            string init = ctx.BaseName == null
+                ? "function " + n + ".__init(self)" + ctx.Defaults + " end"
+                : "function " + n + ".__init(self, ...) " + ctx.BaseName + ".__init(self, ...)" + ctx.Defaults + " end";
+            return init + " " + NewFunction(ctx);
         }
 
-        private void Member(MemberNode m, ClassCtx ctx)
+        private void Member(MemberNode m, ClassCtx ctx, bool isCtor)
         {
             string n = ctx.Name;
             bool isStatic = (m.Modifiers & Modifiers.Static) != 0;
@@ -211,6 +205,7 @@ namespace Lluna.Emit
                         Replace(m.Span.Start, m.Name!.Span.Start, n + ".");
                         Replace(m.Name.Span.End, m.DefaultValue.Span.Start, " = ");
                         Expr(m.DefaultValue);
+                        Replace(m.DefaultValue.Span.End, m.DefaultValue.Span.End, ";");
                     }
                     else
                     {
@@ -219,13 +214,12 @@ namespace Lluna.Emit
                     return;
                 case MemberKind.Constructor:
                 {
-                    Replace(m.Span.Start, m.OpenParen, "function " + n + ".new");
-                    string start = ctx.BaseName == null ? " local self = setmetatable({}, " + n + ")" + ctx.Defaults : " local self";
-                    Replace(m.CloseParen, m.CloseParen, start);
+                    if (!isCtor) { Replace(m.Span, ""); return; } // a second 'new' (reported)
+                    bool hasParams = m.Parameters.Count > 0;
+                    Replace(m.Span.Start, m.OpenParen + 1, "function " + n + ".__init(self" + (hasParams ? ", " : ""));
+                    Replace(m.CloseParen, m.CloseParen, ctx.BaseName == null ? ctx.Defaults + ";" : ";");
                     Body(m, ctor: true);
-                    Block body = m.Function!.Body;
-                    bool endsInReturn = body.Return != null;
-                    Replace(m.Span.End - 3, m.Span.End - 3, endsInReturn ? "" : "return self ");
+                    Replace(m.Span.End, m.Span.End, " " + NewFunction(ctx));
                     return;
                 }
                 case MemberKind.Method:
@@ -262,15 +256,9 @@ namespace Lluna.Emit
             }
         }
 
-        /// <summary>Inside a constructor, <c>return</c> gives the instance back.</summary>
-        private void ConstructorReturn(ReturnStat r)
-        {
-            if (_ctor != null && !_inNested && r.Values.Count == 0) Replace(r.Span, "return self");
-        }
-
         /// <summary>
-        /// <c>super.new(a)</c> (a statement in a constructor) → <c>self = setmetatable(B.new(a), C)</c> plus the
-        /// field defaults; <c>super.m(self, a)</c> → <c>B.m(self, a)</c>; <c>super:m(a)</c> → <c>B.m(self, a)</c>.
+        /// <c>super.new(a)</c> (the first statement of a constructor) → <c>B.__init(self, a)</c> plus the field defaults;
+        /// <c>super.m(self, a)</c> → <c>B.m(self, a)</c>; <c>super:m(a)</c> → <c>B.m(self, a)</c>.
         /// </summary>
         private bool SuperCall(CallExpr c, bool statement)
         {
@@ -280,45 +268,45 @@ namespace Lluna.Emit
             {
                 if (Text(f.Name) == "new" && statement && _ctor != null && !_inNested)
                 {
-                    Replace(f.Span, "self = setmetatable(" + b + ".new");
-                    Replace(c.Span.End, c.Span.End, ", " + _class.Name + ")" + _class.Defaults);
+                    CallWithSelf(c, f.Span.End, b + ".__init");
+                    Replace(c.Span.End, c.Span.End, _class.Defaults + ";");
+                    return true;
                 }
-                else
-                {
-                    Replace(n.Span, b);
-                }
+                Replace(n.Span, b);
                 Exprs(c.Arguments);
                 return true;
             }
             if (c.Method != null && c.Callee is NameExpr sn && IsSuper(sn))
             {
-                // super:m(a) → B.m(self, a)
-                int open = OpenParenOf(c);
-                if (open >= c.Span.End)
-                {
-                    _diagnostics.Error(9004, c.Span, "'super:" + Text(c.Method) + "' needs parentheses around its arguments.");
-                    return true;
-                }
-                Replace(c.Span.Start, open + 1, b + "." + Text(c.Method) + "(self" + (c.Arguments.Count > 0 ? ", " : ""));
-                Exprs(c.Arguments);
+                CallWithSelf(c, c.TypeArgs.Count > 0 ? c.TypeArgs[c.TypeArgs.Count - 1].Span.End : c.Method.Span.End, b + "." + Text(c.Method));
                 return true;
             }
             return false;
+        }
+
+        /// <summary>Rewrites the call so that it calls <paramref name="function"/> with <c>self</c> first (<c>f"x"</c> and <c>f{}</c> too).</summary>
+        private void CallWithSelf(CallExpr c, int afterCallee, string function)
+        {
+            System.ReadOnlySpan<byte> src = _src.Bytes;
+            int at = afterCallee;
+            int argsStart = c.Arguments.Count > 0 ? c.Arguments[0].Span.Start : c.Span.End;
+            while (at < argsStart && src[at] != (byte)'(') at++; // past blanks and the '>' of '::<...>'
+            if (at < argsStart || (c.Arguments.Count == 0 && at < c.Span.End && src[at] == (byte)'('))
+            {
+                Replace(c.Span.Start, at + 1, function + "(self" + (c.Arguments.Count > 0 ? ", " : ""));
+                Exprs(c.Arguments);
+                return;
+            }
+            // a string or table argument without parentheses
+            Replace(c.Span.Start, argsStart, function + "(self, ");
+            Exprs(c.Arguments);
+            Replace(c.Span.End, c.Span.End, ")");
         }
 
         private bool IsSuper(NameExpr n)
         {
             _supers ??= new HashSet<NameNode>(_bind.Supers);
             return _supers.Contains(n.Name);
-        }
-
-        /// <summary>The '(' of a method call's arguments (after the method name and any '::&lt;...&gt;').</summary>
-        private int OpenParenOf(CallExpr c)
-        {
-            int at = c.Method!.Span.End;
-            System.ReadOnlySpan<byte> src = _src.Bytes;
-            while (at < c.Span.End && src[at] != (byte)'(') at++;
-            return at;
         }
     }
 }

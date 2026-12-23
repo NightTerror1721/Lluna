@@ -39,6 +39,7 @@ namespace Lluna.Checking
             public bool Resolving, Resolved;
             public readonly Dictionary<string, ClassMember> Members = new Dictionary<string, ClassMember>(StringComparer.Ordinal);
             public ClassMember? Constructor;
+            public TypeId SuperValue = TypeId.None; // the base class value seen from this class (base parameters replaced)
 
             public bool IsAbstract => Decl.IsAbstract;
         }
@@ -206,6 +207,7 @@ namespace Lluna.Checking
 
         private void DeclareMember(ClassInfo ci, MemberNode m, FuncParam self, List<ShapeField> fields, List<ShapeField> values)
         {
+            CheckModifiers(m);
             bool isStatic = (m.Modifiers & Modifiers.Static) != 0;
             if (m.Kind == MemberKind.Constructor)
             {
@@ -219,7 +221,7 @@ namespace Lluna.Checking
                 return;
             }
             string name = Text(m.Name!);
-            if (name == "__index" || name == "__newindex" || name == "__get" || name == "__set")
+            if (name == "__index" || name == "__newindex" || name == "__get" || name == "__set" || name == "__init")
             {
                 Error(4020, m.Name!.Span, "'" + name + "' is managed by the class (methods and properties): use 'get'/'set' properties instead.");
                 return;
@@ -266,6 +268,26 @@ namespace Lluna.Checking
             Put(fields, new ShapeField(name, method, false, false)); // writable, as in Lua (and so it fits interfaces)
             // on the class value the method is generic in the class's parameters: 'Pool.add(p, x)' infers T from p
             Put(values, new ShapeField(name, ci.TypeParams.Length == 0 ? method : Generic(method, ci.TypeParams), false, true));
+        }
+
+        /// <summary>LN4024: modifiers that mean nothing on a member kind (<c>static get</c>, <c>abstract</c> field...).</summary>
+        private void CheckModifiers(MemberNode m)
+        {
+            Modifiers refused, mods = m.Modifiers;
+            string what;
+            switch (m.Kind)
+            {
+                case MemberKind.Constructor: refused = Modifiers.Static | Modifiers.Abstract | Modifiers.Override | Modifiers.Readonly; what = "'new'"; break;
+                case MemberKind.Getter: case MemberKind.Setter: refused = Modifiers.Static | Modifiers.Abstract | Modifiers.Readonly; what = "a property"; break;
+                case MemberKind.Field: refused = Modifiers.Abstract | Modifiers.Override; what = "a field"; break;
+                case MemberKind.Method: refused = Modifiers.Readonly; what = "a method"; break;
+                default: return;
+            }
+            Modifiers bad = mods & refused;
+            if (bad == Modifiers.None) return;
+            string word = (bad & Modifiers.Static) != 0 ? "static" : (bad & Modifiers.Abstract) != 0 ? "abstract" : (bad & Modifiers.Override) != 0 ? "override" : "readonly";
+            int end = m.Name != null ? m.Name.Span.End : m.OpenParen >= 0 ? m.OpenParen : m.Span.End;
+            Error(4024, TextSpan.FromBounds(m.Span.Start, end), "Modifier '" + word + "' is not allowed on " + what + ".");
         }
 
         private TypeId Generic(TypeId fn, TypeId[] typeParams)
@@ -344,16 +366,20 @@ namespace Lluna.Checking
                         ci.Members.TryGetValue(Text(m.Name!), out ClassMember? f);
                         TypeId t = Expr(m.DefaultValue, f?.Type ?? TypeId.None);
                         if (f != null) CheckAssignable(t, f.Type, m.DefaultValue.Span);
+                        if ((m.Modifiers & Modifiers.Static) == 0) CheckDefaultNotHidden(ci, m);
                     }
                     if (m.Function == null) continue;
                     bool isStatic = (m.Modifiers & Modifiers.Static) != 0;
                     TypeId self = isStatic ? TypeId.None : ci.Instance;
                     if (m.Kind == MemberKind.Constructor)
                     {
-                        CheckConstructor(ci, m);
+                        if (ci.Constructor?.Node == m) CheckConstructor(ci, m);
                         continue;
                     }
-                    Function(m.Function, TypeId.None, self, m.Span);
+                    bool outerStatic = _inStatic;
+                    _inStatic = isStatic;
+                    try { Function(m.Function, TypeId.None, self, m.Span); }
+                    finally { _inStatic = outerStatic; }
                 }
                 if (ci.Constructor == null) CheckFieldsAssigned(ci, null);
                 CheckInheritance(ci);
@@ -366,15 +392,21 @@ namespace Lluna.Checking
             }
         }
 
+        private bool _inStatic; // checking a static method (no 'self' for 'super:m()')
+        private CallExpr? _firstSuperNew; // the 'super.new(...)' that starts the constructor being checked
+
         private void CheckConstructor(ClassInfo ci, MemberNode m)
         {
             Block body = m.Function!.Body;
+            CallExpr? outerFirst = _firstSuperNew;
+            _firstSuperNew = null;
             if (ci.Base != null)
             {
                 Stat? first = body.Statements.Count > 0 ? body.Statements[0] : null;
-                if (!(first is CallStat cs && cs.Call is CallExpr call && IsSuperNew(call)))
+                if (first is CallStat cs && cs.Call is CallExpr call && IsSuperNew(call)) _firstSuperNew = call;
+                else
                     Error(4015, TextSpan.FromBounds(m.Span.Start, m.CloseParen),
-                        "The constructor of '" + ci.Name + "' must start with 'super.new(...)' (class '" + ci.Base.Name + "' builds the instance).");
+                        "The constructor of '" + ci.Name + "' must start with 'super.new(...)' (class '" + ci.Base.Name + "' initialises the instance).");
             }
             WalkStatements(body, s =>
             {
@@ -382,8 +414,48 @@ namespace Lluna.Checking
                     Error(4014, r.Span, "'new' cannot return a value: it returns the instance.");
             });
             _ctorPending = ci;
-            Function(m.Function, TypeId.None, ci.Instance, m.Span);
+            try { Function(m.Function, TypeId.None, ci.Instance, m.Span); }
+            finally { _firstSuperNew = outerFirst; }
             CheckFieldsAssigned(ci, body);
+        }
+
+        /// <summary>LN4021: a field default runs inside 'new', where its parameters hide the names the default means.</summary>
+        private void CheckDefaultNotHidden(ClassInfo ci, MemberNode field)
+        {
+            if (ci.Constructor == null) return;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Param p in ci.Constructor.Node.Parameters)
+                if (p.Name != null) names.Add(Text(p.Name));
+            if (names.Count == 0) return;
+            var used = new List<NameExpr>();
+            CollectNames(field.DefaultValue!, used);
+            foreach (NameExpr n in used)
+                if (names.Contains(Text(n.Name)))
+                {
+                    Error(4021, n.Span, "The default of field '" + Text(field.Name!) + "' uses '" + Text(n.Name) +
+                        "', which a parameter of 'new' hides (defaults are set inside 'new').");
+                    return;
+                }
+        }
+
+        private static void CollectNames(Expr? e, List<NameExpr> into)
+        {
+            switch (e)
+            {
+                case NameExpr n: into.Add(n); break;
+                case FieldExpr f: CollectNames(f.Target, into); break;
+                case IndexExpr x: CollectNames(x.Target, into); CollectNames(x.Key, into); break;
+                case CallExpr c: CollectNames(c.Callee, into); foreach (Expr a in c.Arguments) CollectNames(a, into); break;
+                case BinaryExpr b: CollectNames(b.Left, into); CollectNames(b.Right, into); break;
+                case UnaryExpr u: CollectNames(u.Operand, into); break;
+                case ParenExpr p: CollectNames(p.Inner, into); break;
+                case CastExpr c: CollectNames(c.Operand, into); break;
+                case IsExpr i: CollectNames(i.Operand, into); break;
+                case NonNilExpr nn: CollectNames(nn.Operand, into); break;
+                case TableExpr t:
+                    foreach (TableField f in t.Fields) { CollectNames(f.Key, into); CollectNames(f.Value, into); }
+                    break;
+            }
         }
 
         private ClassInfo? _ctorPending; // the next function body is this class's constructor
@@ -400,14 +472,20 @@ namespace Lluna.Checking
         /// <summary>LN4005: a field with no default whose type has no <c>nil</c> must be assigned in <c>new</c> (outside nested functions).</summary>
         private void CheckFieldsAssigned(ClassInfo ci, Block? ctorBody)
         {
-            var assigned = new HashSet<string>(StringComparer.Ordinal);
+            // the fields assigned on every way out of 'new' (its end and its returns; a path ending in error() does not count)
+            HashSet<string>? assigned = null;
+            void Exit(HashSet<string> set)
+            {
+                if (assigned == null) assigned = new HashSet<string>(set, StringComparer.Ordinal);
+                else assigned.IntersectWith(set);
+            }
             if (ctorBody != null)
-                WalkStatements(ctorBody, s =>
-                {
-                    if (!(s is AssignStat a)) return;
-                    foreach (Expr target in a.Targets)
-                        if (target is FieldExpr f && f.Target is NameExpr n && Text(n.Name) == "self") assigned.Add(Text(f.Name));
-                });
+            {
+                HashSet<string>? end = Assigned(ctorBody, new HashSet<string>(StringComparer.Ordinal), Exit);
+                if (end != null) Exit(end);
+            }
+            assigned ??= ctorBody != null ? null : new HashSet<string>(StringComparer.Ordinal);
+            if (assigned == null) return; // every path raises an error
             foreach (MemberNode m in ci.Decl.Members)
             {
                 if (m.Kind != MemberKind.Field || (m.Modifiers & Modifiers.Static) != 0 || m.DefaultValue != null || m.Optional) continue;
@@ -415,6 +493,62 @@ namespace Lluna.Checking
                 if (assigned.Contains(name) || !ci.Members.TryGetValue(name, out ClassMember? f) || _t.ContainsNil(f.Type) || _t.IsAnyLike(f.Type)) continue;
                 Error(4005, m.Name!.Span, "Field '" + name + "' is not assigned in 'new'.");
             }
+        }
+
+        /// <summary>The <c>self.x</c> assigned when the block completes (null when it never does); returns are passed to <paramref name="exit"/>.</summary>
+        private HashSet<string>? Assigned(Block block, HashSet<string> current, Action<HashSet<string>> exit)
+        {
+            foreach (Stat s in block.Statements)
+            {
+                switch (s)
+                {
+                    case AssignStat a:
+                        foreach (Expr target in a.Targets)
+                            if (target is FieldExpr f && f.Target is NameExpr n && Text(n.Name) == "self") current.Add(Text(f.Name));
+                        break;
+                    case CallStat c when c.Call is CallExpr call && call.Method == null && call.Callee is NameExpr fn && Text(fn.Name) == "error":
+                        return null;
+                    case ReturnStat r:
+                        exit(current);
+                        return null;
+                    case BreakStat _: case GotoStat _:
+                        return null;
+                    case DoStat d:
+                    {
+                        HashSet<string>? r = Assigned(d.Body, current, exit);
+                        if (r == null) return null;
+                        current = r;
+                        break;
+                    }
+                    case IfStat i:
+                    {
+                        HashSet<string>? all = null;
+                        bool completes = false;
+                        void Join(HashSet<string>? r)
+                        {
+                            if (r == null) return;
+                            completes = true;
+                            if (all == null) all = r;
+                            else all.IntersectWith(r);
+                        }
+                        foreach (IfClause clause in i.Clauses) Join(Assigned(clause.Body, new HashSet<string>(current, StringComparer.Ordinal), exit));
+                        Join(i.Else != null ? Assigned(i.Else, new HashSet<string>(current, StringComparer.Ordinal), exit) : new HashSet<string>(current, StringComparer.Ordinal));
+                        if (!completes) return null;
+                        current = all!;
+                        break;
+                    }
+                    case WhileStat w: Assigned(w.Body, new HashSet<string>(current, StringComparer.Ordinal), exit); break;
+                    case NumericForStat nf: Assigned(nf.Body, new HashSet<string>(current, StringComparer.Ordinal), exit); break;
+                    case GenericForStat gf: Assigned(gf.Body, new HashSet<string>(current, StringComparer.Ordinal), exit); break;
+                    case RepeatStat rp: Assigned(rp.Body, new HashSet<string>(current, StringComparer.Ordinal), exit); break; // may break early
+                }
+            }
+            if (block.Return != null)
+            {
+                exit(current);
+                return null;
+            }
+            return current;
         }
 
         /// <summary>Statements of a block and of the blocks nested in it, not of nested functions.</summary>
@@ -454,20 +588,28 @@ namespace Lluna.Checking
                 MemberNode node = m.Node;
                 bool marked = (node.Modifiers & Modifiers.Override) != 0;
                 ClassMember? inherited = ci.Base != null ? FindMember(ci.Base, m.Name) : null;
-                if (m.IsAbstract && !ci.IsAbstract)
+                if (m.IsAbstract && m.IsMethod && !ci.IsAbstract)
                     Error(4011, node.Name!.Span, "Abstract method '" + m.Name + "' in class '" + ci.Name + "': make the class abstract or give the method a body.");
                 if (inherited == null)
                 {
                     if (marked) Error(4004, node.Name!.Span, "'" + m.Name + "' is marked 'override' but the base class has no '" + m.Name + "'.");
                     continue;
                 }
-                if (!m.IsMethod || !inherited.IsMethod)
+                if (m.IsProperty && inherited.IsProperty)
                 {
-                    if (!(m.IsProperty && inherited.IsProperty))
-                        Error(3003, node.Name!.Span, "'" + m.Name + "' is already declared in base class '" + inherited.Owner.Name + "'.");
+                    TypeId theirsP = Inherited(ci, inherited);
+                    bool both = m.HasSetter || inherited.HasSetter;
+                    if (both ? !_rel.IsEquivalent(m.Type, theirsP) : !_rel.IsAssignable(m.Type, theirsP))
+                        Error(4012, node.Name!.Span, "Property '" + m.Name + "' of '" + ci.Name + "' is not compatible with '" + inherited.Owner.Name + "." + m.Name +
+                            "': '" + Show(m.Type) + "' is not " + (both ? "the same as" : "assignable to") + " '" + Show(theirsP) + "'.");
                     continue;
                 }
-                if (m.IsStatic != inherited.IsStatic) continue; // static and instance names live in different tables
+                if (!m.IsMethod || !inherited.IsMethod || m.IsStatic != inherited.IsStatic)
+                {
+                    // static and instance members share the class table: one hides the other
+                    Error(3003, node.Name!.Span, "'" + m.Name + "' is already declared in base class '" + inherited.Owner.Name + "'.");
+                    continue;
+                }
                 if (!marked && !inherited.IsAbstract)
                     Error(4003, node.Name!.Span, "Method '" + m.Name + "' overrides a base method: add 'override'.");
                 TypeId mine = WithoutSelf(m.Type), theirs = WithoutSelf(Inherited(ci, inherited));
@@ -526,6 +668,15 @@ namespace Lluna.Checking
                             Error(4001, ci.Decl.Name.Span, "Class '" + ci.Name + "' does not implement '" + Show(iface) + "': missing '" + f.Name + "'.");
                         continue;
                     }
+                    ClassMember? member = FindMember(ci, f.Name);
+                    string? why = member != null && member.Visibility != Modifiers.None ? "'" + f.Name + "' is " + ((member.Visibility & Modifiers.Private) != 0 ? "private" : "protected")
+                        : mine.Fields[at].Readonly && !f.Readonly ? "'" + f.Name + "' is read-only"
+                        : mine.Fields[at].Optional && !f.Optional ? "'" + f.Name + "' is optional" : null;
+                    if (why != null)
+                    {
+                        Error(4013, node.Span, "Class '" + ci.Name + "' incorrectly implements '" + Show(iface) + "': " + why + ".");
+                        continue;
+                    }
                     if (!_rel.IsAssignable(mine.Fields[at].Type, f.Type))
                         Error(4013, node.Span, "Class '" + ci.Name + "' incorrectly implements '" + Show(iface) + "': '" + f.Name + "' has type '" +
                             Show(mine.Fields[at].Type) + "', not '" + Show(f.Type) + "'.");
@@ -557,7 +708,7 @@ namespace Lluna.Checking
         }
 
         /// <summary>Visibility (LN4006, LN4007) of <c>x.name</c> where x is a class instance or value.</summary>
-        private void CheckAccess(TypeId container, string name, TextSpan span)
+        private void CheckAccess(TypeId container, string name, TextSpan span, bool read)
         {
             foreach (TypeId part in _t.MembersOf(container))
             {
@@ -566,10 +717,20 @@ namespace Lluna.Checking
                 ClassMember? m = name == "new" ? null : FindMember(ci, name);
                 if (m == null) continue;
                 if ((m.Visibility & Modifiers.Private) != 0 && _class != m.Owner)
+                {
                     Error(4006, span, "'" + name + "' is private to class '" + m.Owner.Name + "'.");
-                else if ((m.Visibility & Modifiers.Protected) != 0 && (_class == null || !Derives(_class, m.Owner)))
+                    return;
+                }
+                if ((m.Visibility & Modifiers.Protected) != 0 && (_class == null || !Derives(_class, m.Owner)))
+                {
                     Error(4007, span, "'" + name + "' is protected: only '" + m.Owner.Name + "' and its subclasses can use it.");
-                return;
+                    return;
+                }
+                if (read && m.IsProperty && !m.HasGetter)
+                {
+                    Error(4025, span, "Property '" + name + "' has no getter: it can only be assigned.");
+                    return;
+                }
             }
         }
 
@@ -592,7 +753,40 @@ namespace Lluna.Checking
         private TypeId? SuperType(NameNode name)
         {
             if (_bind.Supers.Count == 0 || !IsSuperName(name)) return null;
-            return _class?.Base?.Value ?? _t.Error;
+            ClassInfo? ci = _class;
+            if (ci?.Base == null) return _t.Error;
+            if (ci.SuperValue.IsNone) ci.SuperValue = SuperValueOf(ci);
+            return ci.SuperValue;
+        }
+
+        /// <summary>The base class value with the base's parameters replaced by the arguments of 'extends' (<c>Pool&lt;integer&gt;</c>).</summary>
+        private TypeId SuperValueOf(ClassInfo ci)
+        {
+            ClassInfo b = ci.Base!;
+            if (b.TypeParams.Length == 0) return b.Value;
+            TypeInfo bi = _t[ci.BaseInstance];
+            var map = new Dictionary<int, TypeId>();
+            for (int i = 0; i < b.TypeParams.Length; i++) map[b.TypeParams[i].Index] = i < bi.Members.Length ? bi.Members[i] : b.TypeParams[i];
+            TypeInfo value = _t.Info(b.Value);
+            if (value.Kind != TypeKind.Shape) return b.Value;
+            var fields = new ShapeField[value.Fields.Length];
+            for (int i = 0; i < fields.Length; i++)
+            {
+                ShapeField f = value.Fields[i];
+                TypeInfo fi = _t[f.Type];
+                TypeId type;
+                if (fi.Kind == TypeKind.Func && fi.TypeParams.Length >= b.TypeParams.Length && b.TypeParams.Length > 0 && fi.TypeParams[0] == b.TypeParams[0])
+                {
+                    // generic in the class's parameters: instantiate those, keep the method's own
+                    TypeInfo inst = _t[_t.Resolve(_t.InstantiateFunc(f.Type, map))];
+                    var own = new TypeId[fi.TypeParams.Length - b.TypeParams.Length];
+                    System.Array.Copy(fi.TypeParams, b.TypeParams.Length, own, 0, own.Length);
+                    type = _t.Func(inst.Params, inst.VarargParam, inst.Results, own);
+                }
+                else type = _t.Substitute(f.Type, map);
+                fields[i] = new ShapeField(f.Name, type, f.Optional, f.Readonly);
+            }
+            return _t.Shape(fields, value.Key, value.Value);
         }
 
         /// <summary><c>super:m(a)</c> calls the base's method with this instance; <c>X.new()</c> refuses abstract classes (LN4002).</summary>
@@ -609,6 +803,18 @@ namespace Lluna.Checking
         {
             result = default;
             if (_classes.Count == 0) return false;
+            if (_class?.Base != null && SuperMember(c) is string superName)
+            {
+                if (superName == "new" && c.Method == null)
+                {
+                    if (!ReferenceEquals(c, _firstSuperNew))
+                        Error(4015, c.Span, "'super.new(...)' can only be the first statement of 'new'.");
+                }
+                else if (FindMember(_class.Base, superName) is ClassMember sm && sm.IsAbstract)
+                    Error(4022, c.Span, "Cannot call abstract method '" + superName + "' of '" + sm.Owner.Name + "' through 'super'.");
+                if (c.Method != null && _inStatic)
+                    Error(4023, c.Span, "'super:" + superName + "(...)' needs an instance: a static method has no 'self'.");
+            }
             if (c.Method == null && c.Callee is FieldExpr mf && Text(mf.Name) != "new" && !(mf.Target is NameExpr st && IsSuperName(st.Name)))
             {
                 TypeId container = Expr(mf.Target);
@@ -638,6 +844,13 @@ namespace Lluna.Checking
                 return true;
             }
             return false;
+        }
+
+        /// <summary>The member a call reaches through <c>super</c> (<c>super.m(...)</c>, <c>super:m(...)</c>), or null.</summary>
+        private string? SuperMember(CallExpr c)
+        {
+            if (c.Method != null) return c.Callee is NameExpr n && IsSuperName(n.Name) ? Text(c.Method) : null;
+            return c.Callee is FieldExpr f && f.Target is NameExpr t && IsSuperName(t.Name) ? Text(f.Name) : null;
         }
 
         /// <summary>Operators on class instances through their metamethods (<c>__add</c>, <c>__lt</c>...); null when none applies.</summary>

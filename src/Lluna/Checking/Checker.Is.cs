@@ -44,7 +44,7 @@ namespace Lluna.Checking
 
         private TypeId Is(IsExpr i)
         {
-            Expr(i.Operand);
+            TypeId operand = Expr(i.Operand);
             TypeId target = IsTarget(i);
             if (_isTests.ContainsKey(i)) return _t.Boolean;
             var tests = new List<IsTest>();
@@ -52,6 +52,11 @@ namespace Lluna.Checking
             foreach (TypeId m in _t.MembersOf(target))
                 if (!TestFor(m, tests, i.Type.Span)) ok = false;
             if (!ok) return _t.Boolean;
+            if (Indistinct(operand, target, tests) is TypeId alike)
+            {
+                Error(4017, i.Type.Span, "'is' cannot tell '" + Show(alike) + "' from '" + Show(target) + "' at run time: both pass the same test.");
+                return _t.Boolean;
+            }
             if (tests.Count > 1 && !IsSimple(i.Operand))
             {
                 Error(4018, i.Operand.Span, "'is' with a union type tests its operand several times: use a local variable or a field.");
@@ -65,6 +70,76 @@ namespace Lluna.Checking
         {
             if (!_isTargets.TryGetValue(i, out TypeId target)) _isTargets[i] = target = _resolver.Resolve(i.Type);
             return target;
+        }
+
+        /// <summary>A member of the operand that is not the target but passes its run-time test (<c>Meters | Seconds</c>, both numbers).</summary>
+        private TypeId? Indistinct(TypeId operand, TypeId target, List<IsTest> tests)
+        {
+            var own = new List<IsTest>();
+            foreach (TypeId m in _t.MembersOf(operand))
+            {
+                if (_t.IsAnyLike(m) || _rel.IsAssignable(m, target)) continue;
+                bool refined = false;
+                foreach (TypeId p in _t.MembersOf(target))
+                    if (_rel.IsAssignable(p, m)) { refined = true; break; }
+                if (refined) continue;
+                own.Clear();
+                if (!SilentTest(m, own)) continue;
+                foreach (IsTest a in own)
+                    foreach (IsTest b in tests)
+                        if (Overlap(a, b)) return m;
+            }
+            return null;
+        }
+
+        /// <summary>The run-time test of a type, without reporting (false when it has none).</summary>
+        private bool SilentTest(TypeId m, List<IsTest> into)
+        {
+            TypeInfo info = _t[_t.Resolve(m)];
+            switch (info.Kind)
+            {
+                case TypeKind.Distinct when info.Int == TypeTable.ClassMarker: return false;
+                case TypeKind.Distinct: return SilentTest(info.Element, into);
+                case TypeKind.Nil: case TypeKind.BoolLiteral: case TypeKind.Boolean: case TypeKind.Integer: case TypeKind.Float: case TypeKind.Number:
+                case TypeKind.String: case TypeKind.IntLiteral: case TypeKind.FloatLiteral: case TypeKind.StringLiteral:
+                    return TestFor(m, into, default); // these kinds never report
+                default: return false;
+            }
+        }
+
+        /// <summary>Whether some value passes both tests: same Lua type, and no two different math types or literals.</summary>
+        private static bool Overlap(IsTest a, IsTest b)
+        {
+            if (a.Kind == IsTestKind.Class || b.Kind == IsTestKind.Class) return false;
+            LuaClass(a, out string ta, out string? ma, out string? la);
+            LuaClass(b, out string tb, out string? mb, out string? lb);
+            if (ta != tb) return false;
+            if (ma != null && mb != null && ma != mb) return false;
+            return la == null || lb == null || la == lb;
+        }
+
+        private static void LuaClass(IsTest t, out string type, out string? math, out string? literal)
+        {
+            math = null;
+            literal = null;
+            switch (t.Kind)
+            {
+                case IsTestKind.LuaType: type = t.Text; return;
+                case IsTestKind.MathType: type = "number"; math = t.Text; return;
+                default:
+                    literal = t.Text;
+                    if (t.Text == "nil") type = "nil";
+                    else if (t.Text == "true" || t.Text == "false") type = "boolean";
+                    else if (t.Text.Length > 0 && (t.Text[0] == '"' || t.Text[0] == '\'')) type = "string";
+                    else
+                    {
+                        type = "number";
+                        math = "integer"; // integer literals are written in decimal digits; anything else is a float
+                        foreach (char c in t.Text)
+                            if ((c < '0' || c > '9') && c != '-') { math = "float"; break; }
+                    }
+                    return;
+            }
         }
 
         internal static bool IsSimple(Expr e) => e is NameExpr || (e is FieldExpr f && IsSimple(f.Target));

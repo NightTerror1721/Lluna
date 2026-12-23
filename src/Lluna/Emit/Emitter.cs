@@ -32,21 +32,25 @@ namespace Lluna.Emit
                 return null;
             var edits = new List<Edit>();
             if (binding != null) edits.AddRange(Lowering.Lower(tree, binding, diagnostics, check?.IsTests));
-            return Write(tree, edits);
+            return Write(tree, edits, 0, tree.Source.Bytes.Length);
         }
 
-        private static byte[] Write(SyntaxTree tree, List<Edit> lowered)
+        /// <summary>
+        /// The output for source bytes [<paramref name="from"/>, <paramref name="to"/>): edits applied (insertions at one
+        /// position in the order they were made), erasures blanked.
+        /// </summary>
+        internal static byte[] Write(SyntaxTree tree, List<Edit> lowered, int from, int to)
         {
-            ReadOnlySpan<byte> src = tree.Source.Bytes;
-            lowered.Sort((a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.End.CompareTo(b.End));
+            ReadOnlySpan<byte> src = tree.Source.Bytes.Slice(0, to);
+            lowered.Sort((a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : a.End != b.End ? a.End.CompareTo(b.End) : a.Order.CompareTo(b.Order));
             // erasures inside a lowered range are covered by it
             var erasures = new List<TextSpan>();
             foreach (TextSpan e in tree.Erasures)
-                if (!Covered(lowered, e)) erasures.Add(e);
+                if (e.Start >= from && e.End <= to && !Covered(lowered, e)) erasures.Add(e);
             erasures.Sort((a, b) => a.Start.CompareTo(b.Start));
             var separators = new HashSet<int>(tree.Separators);
-            var output = new MemoryStream(src.Length + 64);
-            int pos = 0, li = 0, ei = 0;
+            var output = new MemoryStream(to - from + 64);
+            int pos = from, li = 0, ei = 0;
             while (true)
             {
                 bool takeLowered = li < lowered.Count && (ei >= erasures.Count || lowered[li].Start <= erasures[ei].Start);

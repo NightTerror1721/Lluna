@@ -145,7 +145,7 @@ namespace Lluna.Checking
         private TypeId Member(TypeId target, string name, TextSpan nameSpan, TextSpan targetSpan = default)
         {
             if (targetSpan.Length == 0) targetSpan = nameSpan;
-            if (_classes.Count > 0) CheckAccess(target, name, nameSpan);
+            if (_classes.Count > 0) CheckAccess(target, name, nameSpan, read: true);
             var results = new List<TypeId>();
             bool missing = false;
             IReadOnlyList<TypeId> operands = _t.Operands(target);
@@ -376,7 +376,7 @@ namespace Lluna.Checking
             bool constructing = false;
             if (_classes.Count > 0)
             {
-                CheckAccess(container, name, span);
+                CheckAccess(container, name, span, read: false);
                 constructing = WritesReadonlyInConstructor(container, name, targetExpr);
             }
             foreach (TypeId m in _t.Operands(container))

@@ -13,16 +13,20 @@ namespace Lluna.Emit
     /// <summary>A replacement of source bytes [Start, End) by <see cref="Text"/>; the line breaks of the range are kept after it.</summary>
     public readonly struct Edit
     {
-        public Edit(int start, int end, string text)
+        public Edit(int start, int end, string text, int order = 0)
         {
             Start = start;
             End = end;
             Text = text;
+            Order = order;
         }
 
         public int Start { get; }
         public int End { get; }
         public string Text { get; }
+
+        /// <summary>Creation order: breaks ties between edits of the same range (insertions at one position).</summary>
+        public int Order { get; }
     }
 
     /// <summary>
@@ -66,25 +70,48 @@ namespace Lluna.Emit
             Block(_tree.Root.Body);
             foreach (Stat s in _tree.Root.Body.Statements)
                 if (s is EnumDecl e && !e.IsDeclared) EnumDeclaration(e);
-            InsertIsHelper();
+            InsertPrelude();
         }
 
         private string Text(Node n) => _src.ToString(n.Span);
 
-        private void Replace(TextSpan span, string text) => _edits.Add(new Edit(span.Start, span.End, text));
+        private void Replace(TextSpan span, string text) => Replace(span.Start, span.End, text);
 
-        private void Replace(int start, int end, string text) => _edits.Add(new Edit(start, end, text));
+        private void Replace(int start, int end, string text) => _edits.Add(new Edit(start, end, text, _order++));
+
+        private int _order;
+
+        /// <summary>The Lua text of an expression on its own (lowered, type syntax blanked); its edits are not kept.</summary>
+        private string LoweredText(Expr e)
+        {
+            int mark = _edits.Count;
+            Expr(e);
+            List<Edit> own = _edits.GetRange(mark, _edits.Count - mark);
+            _edits.RemoveRange(mark, _edits.Count - mark);
+            return Encoding.UTF8.GetString(Emitter.Write(_tree, own, e.Span.Start, e.Span.End));
+        }
+
+        // ------------------------------------------------------------------ run-time names
+
+        private readonly SortedDictionary<string, string> _runtime = new SortedDictionary<string, string>(System.StringComparer.Ordinal);
+
+        /// <summary>
+        /// A local alias of a standard function the generated code calls (<c>setmetatable</c> → <c>__lluna_setmetatable</c>),
+        /// declared on line 1: the file's own locals and <c>global</c> declarations cannot hide it.
+        /// </summary>
+        private string G(string name)
+        {
+            string alias = "__lluna_" + name.Replace(".", "");
+            _runtime[alias] = name;
+            return alias;
+        }
 
         // ------------------------------------------------------------------ walk
 
         private void Block(Block b)
         {
             foreach (Stat s in b.Statements) Statement(s);
-            if (b.Return != null)
-            {
-                ConstructorReturn(b.Return);
-                Exprs(b.Return.Values);
-            }
+            if (b.Return != null) Exprs(b.Return.Values);
         }
 
         private void Statement(Stat stat)
@@ -138,7 +165,6 @@ namespace Lluna.Emit
                     Exprs(s.Values);
                     break;
                 case ReturnStat s:
-                    ConstructorReturn(s);
                     Exprs(s.Values);
                     break;
                 case ClassDecl c:
@@ -171,6 +197,11 @@ namespace Lluna.Emit
                     Expr(x.Key);
                     return;
                 case CallExpr c:
+                    if (IsAssertNever(c))
+                    {
+                        Replace(c.Span, "nil"); // never returns: a compile-time check only
+                        return;
+                    }
                     if (EnumMethod(c) || SuperCall(c, statement: false)) return;
                     Expr(c.Callee);
                     Exprs(c.Arguments);
@@ -218,19 +249,34 @@ namespace Lluna.Emit
         /// <summary>Statements that lower as a whole; false to walk the call normally.</summary>
         private bool CallStatement(CallStat s)
         {
-            if (s.Call is CallExpr c && c.Method == null && c.Callee is NameExpr n && _src.ToString(n.Name.Span) == "assertNever" &&
-                _bind.References.TryGetValue(n.Name, out Reference r) && r.Symbol.Kind == SymbolKind.FreeGlobal)
+            if (s.Call is CallExpr c && IsAssertNever(c))
             {
                 Replace(s.Span, ""); // a compile-time check only (checked mode will make it an error() call)
                 return true;
             }
             if (s.Call is CallExpr m && m.Method != null && m.Callee is NameExpr en && EnumOf(en) != null)
             {
-                Replace(s.Span, ""); // E:values() as a statement does nothing
+                if (m.Arguments.Count == 0 || IsPure(m.Arguments[0]))
+                {
+                    Replace(s.Span, ""); // E:values() or E:name(x) as a statement does nothing
+                    return true;
+                }
+                // E:name(f()) still calls f
+                Replace(s.Span.Start, s.Span.Start, "do local _ = ");
+                Expr(m);
+                Replace(s.Span.End, s.Span.End, " end");
                 return true;
             }
             return false;
         }
+
+        private bool IsAssertNever(CallExpr c) =>
+            c.Method == null && c.Callee is NameExpr n && _src.ToString(n.Name.Span) == "assertNever" &&
+            _bind.References.TryGetValue(n.Name, out Reference r) && r.Symbol.Kind == SymbolKind.FreeGlobal;
+
+        /// <summary>Evaluating it has no effect (a literal, a name or a field of names).</summary>
+        private static bool IsPure(Expr e) =>
+            e is LiteralExpr || e is NameExpr || (e is FieldExpr f && IsPure(f.Target)) || (e is ParenExpr p && IsPure(p.Inner));
 
         // ------------------------------------------------------------------ enums
 
@@ -243,11 +289,25 @@ namespace Lluna.Emit
             if (!(f.Target is NameExpr n) || !(EnumOf(n) is Symbol s)) return false;
             EnumLayout layout = _enums[s];
             int i = layout.IndexOf(Text(f.Name));
-            if (i < 0) return true; // the checker reports it; the output keeps the lookup
+            if (i < 0)
+            {
+                _enumValues.Add(s); // 'E.values' as a value, or a missing member: the lookup needs the table
+                return true;
+            }
             string lua = layout.Members[i].Lua;
-            if (f.Span.End < _src.Bytes.Length && _src.Bytes[f.Span.End] == (byte)'.') lua += " "; // '2..x' would be a malformed number
+            if (NextIsSuffix(f.Span.End)) lua = "(" + lua + ")"; // '"a":upper()', '2..x', '"a"[1]' need parentheses
             Replace(f.Span, lua);
             return true;
+        }
+
+        /// <summary>Whether the next significant byte after <paramref name="at"/> continues an expression as a suffix or call.</summary>
+        private bool NextIsSuffix(int at)
+        {
+            System.ReadOnlySpan<byte> src = _src.Bytes;
+            while (at < src.Length && (src[at] == (byte)' ' || src[at] == (byte)'\t' || src[at] == (byte)'\n' || src[at] == (byte)'\r')) at++;
+            if (at >= src.Length) return false;
+            byte b = src[at];
+            return b == (byte)'.' || b == (byte)':' || b == (byte)'[' || b == (byte)'(' || b == (byte)'"' || b == (byte)'\'' || b == (byte)'{';
         }
 
         /// <summary><c>E:values()</c> → a table of the values; <c>E:name(v)</c> → a lookup in a table of names.</summary>
@@ -283,25 +343,27 @@ namespace Lluna.Emit
         {
             var sb = new StringBuilder("{ ");
             for (int i = 0; i < layout.Members.Count; i++)
-                sb.Append(i > 0 ? ", " : "").Append('[').Append(layout.Members[i].Lua).Append("] = ").Append(EnumLayout.Quote(layout.Members[i].Name));
+                sb.Append(i > 0 ? ", " : "").Append("[ ").Append(layout.Members[i].Lua).Append(" ] = ").Append(EnumLayout.Quote(layout.Members[i].Name)); // '[ [[s]] ]'
             return sb.Append(layout.Members.Count > 0 ? " }" : "}").ToString();
         }
 
         /// <summary>The declaration: nothing, or (used as a value) its table with <c>values</c>/<c>name</c> behind <c>__index</c>.</summary>
         private void EnumDeclaration(EnumDecl e)
         {
+            if (e.Export == ExportMode.Export)
+                _diagnostics.Error(9004, e.Name.Span, "'export enum' is not supported yet by this compiler version (modules arrive in L5).");
             if (!_bind.Declarations.TryGetValue(e.Name, out Symbol? s) || !_enumValues.Contains(s))
             {
                 Replace(e.Span, "");
                 return;
             }
             EnumLayout layout = _enums[s];
-            var sb = new StringBuilder("local ").Append(layout.Name).Append(" = setmetatable({ ");
+            var sb = new StringBuilder("local ").Append(layout.Name).Append(" = ").Append(G("setmetatable")).Append("({ ");
             for (int i = 0; i < layout.Members.Count; i++)
                 sb.Append(i > 0 ? ", " : "").Append(layout.Members[i].Name).Append(" = ").Append(layout.Members[i].Lua);
             sb.Append(layout.Members.Count > 0 ? " }" : "}");
             sb.Append(", { __index = { values = function() return ").Append(ValuesTable(layout))
-              .Append(" end, name = function(_, v) return (").Append(NamesTable(layout)).Append(")[v] end } })");
+              .Append(" end, name = function(_, v) return (").Append(NamesTable(layout)).Append(")[v] end } });");
             Replace(e.Span, sb.ToString());
         }
     }

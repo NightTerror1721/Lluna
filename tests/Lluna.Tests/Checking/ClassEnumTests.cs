@@ -383,6 +383,160 @@ class Later
 end
 print(f())
 ", new[] { 3001 }).SetName("class_used_before_declared_is_global"),
+            new TestCaseData(@"local size = 3
+class P
+  n: integer = size
+  m: integer = size + 1
+  new(size: integer)
+    self.m = size
+  end
+end
+", new[] { 4021, 4021 }).SetName("default_hidden_by_new_parameter"),
+            new TestCaseData(@"class B
+  v: integer = 1
+  static make(): integer return 1 end
+  get p(): integer return 1 end
+  set w(x: integer) end
+end
+class D extends B
+  static v(): integer return 2 end
+  make(): integer return 2 end
+  get p(): string return """" end
+end
+local b = B.new()
+print(b.w)
+", new[] { 3003, 3003, 4012, 4025 }).SetName("static_instance_clash_and_properties"),
+            new TestCaseData(@"class Pool<T>
+  items: T[] = {}
+  add(x: T)
+    self.items[#self.items + 1] = x
+  end
+  first(): T
+    return self.items[1]
+  end
+end
+class Ints extends Pool<integer>
+  override add(x: integer)
+    super.add(self, x)
+    super:add(x + 1)
+  end
+  sum(): integer
+    local f: integer = super.first(self)
+    return f
+  end
+end
+class Bad extends Pool<integer>
+  override add(x: integer)
+    super:add(""s"")
+  end
+end
+", new[] { 2002 }).SetName("super_of_generic_base"),
+            new TestCaseData(@"class P
+  a: integer
+  b: integer
+  c: integer
+  d: integer
+  new(x: integer)
+    if x > 0 then
+      self.a = 1
+      self.b = 1
+    else
+      self.a = 2
+    end
+    if x > 1 then
+      self.c = 1
+    end
+    while x > 5 do
+      self.d = 1
+      x = x - 1
+    end
+  end
+end
+class Q
+  a: integer
+  new(x: integer)
+    if x > 0 then
+      self.a = 1
+    else
+      error(""no"")
+    end
+  end
+end
+", new[] { 4005, 4005, 4005 }).SetName("fields_assigned_on_every_path"),
+            new TestCaseData(@"class A
+  private n: integer = 1
+end
+class B
+  n: integer = 2
+end
+local function f(x: A | B): integer
+  return x.n
+end
+print(f(B.new()))
+", new[] { 4006 }).SetName("access_checks_every_union_part"),
+            new TestCaseData(@"abstract class S
+  abstract area(): number
+end
+class C extends S
+  override area(): number
+    return super.area(self) + super:area()
+  end
+end
+", new[] { 4022, 4022 }).SetName("abstract_through_super"),
+            new TestCaseData(@"class B
+  m(): integer return 1 end
+end
+class C extends B
+  static s(): integer
+    return super:m()
+  end
+end
+", new[] { 4023 }).SetName("super_method_in_static"),
+            new TestCaseData(@"class C
+  static get x(): integer return 1 end
+  static new()
+  end
+  abstract f: integer = 1
+end
+", new[] { 4024, 4024, 4024 }).SetName("modifier_not_allowed"),
+            new TestCaseData(@"type Meters = distinct number
+type Seconds = distinct number
+local function f(x: Meters | Seconds, y: string | ""a"" | integer, z: integer | float)
+  if x is Meters then print(1) end
+  if y is ""a"" then print(2) end
+  if z is integer then print(3) end
+end
+", new[] { 4017 }).SetName("is_cannot_tell_parts_apart"),
+            new TestCaseData(@"interface I
+  n: integer
+  m: integer
+  o: integer
+end
+class C implements I
+  private n: integer = 1
+  readonly m: integer = 1
+  o?: integer
+end
+class D
+  __init(): integer return 1 end
+end
+", new[] { 4013, 4013, 4013, 4020 }).SetName("implements_checks_modifiers"),
+            new TestCaseData(@"class B
+  x: integer = 1
+end
+class C extends B
+  new()
+    print(1)
+    super.new()
+  end
+end
+class E extends B
+  new()
+    super.new()
+    super.new()
+  end
+end
+", new[] { 4015, 4015, 4015 }).SetName("super_new_only_first"),
         };
         [TestCaseSource(nameof(Cases))]
         public void Reports(string source, int[] expected)
@@ -414,15 +568,16 @@ print(f())
                         "  size(): integer\n    return self.hp\n  end\n  static count: integer = 0\nend\n");
             Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
             string[] lines = Lines(Lua(r));
-            Assert.That(lines[0], Is.EqualTo("local Group = {} Group.__index = Group"));
-            Assert.That(lines[1], Is.EqualTo("function Group.new() local self = setmetatable({}, Group) return self end"));
-            Assert.That(lines[2], Is.EqualTo("local Squad = setmetatable({}, { __index = Group }) Squad.__index = Squad"));
+            Assert.That(lines[0], Is.EqualTo("local __lluna_setmetatable = setmetatable local Group = {} Group.__index = Group;"));
+            Assert.That(lines[1], Is.EqualTo("function Group.__init(self) end function Group.new(...) local self = __lluna_setmetatable({}, Group) Group.__init(self, ...) return self end"));
+            Assert.That(lines[2], Is.EqualTo("local Squad = __lluna_setmetatable({}, { __index = Group }) Squad.__index = Squad;"));
             Assert.That(lines[3], Is.Empty);
-            Assert.That(lines[4], Is.EqualTo("  function Squad.new(n         ) local self"));
-            Assert.That(lines[5], Is.EqualTo("    self = setmetatable(Group.new(), Squad) self.hp = 0"));
-            Assert.That(lines[7], Is.EqualTo("  return self end"));
+            Assert.That(lines[4], Is.EqualTo("  function Squad.__init(self, n         );"));
+            Assert.That(lines[5], Is.EqualTo("    Group.__init(self) self.hp = 0;"));
+            Assert.That(lines[7], Is.EqualTo("  end function Squad.new(...) local self = __lluna_setmetatable({}, Squad) Squad.__init(self, ...) return self end"));
             Assert.That(lines[8], Is.EqualTo("  function Squad:size()"));
-            Assert.That(lines[11], Is.EqualTo("  Squad.count = 0"));
+            Assert.That(lines[11], Is.EqualTo("  Squad.count = 0;"));
+            Assert.That(lines[12], Is.EqualTo(";"));
         }
 
         [Test]
@@ -440,12 +595,12 @@ print(f())
         {
             string none = Lua(Compile("local x: any = 1\nprint(x is integer, x is (string | nil))\n"));
             Assert.That(none, Does.Not.Contain("__lluna_is"));
-            Assert.That(none, Does.Contain("(math.type(x) == \"integer\")"));
-            Assert.That(none, Does.Contain("((x == nil) or (type(x) == \"string\"))"));
+            Assert.That(none, Does.Contain("(__lluna_mathtype(x) == \"integer\")"));
+            Assert.That(none, Does.Contain("((x == nil) or (__lluna_type(x) == \"string\"))"));
             string cls = Lua(Compile("#!/usr/bin/lua\nclass A\nend\nlocal x: any = 1\nprint(x is A, x is A)\n"));
             string[] lines = Lines(cls);
             Assert.That(lines[0], Is.EqualTo("#!/usr/bin/lua"));
-            Assert.That(lines[1], Does.StartWith("local function __lluna_is(v, c) "));
+            Assert.That(lines[1], Does.StartWith("local __lluna_getmetatable = getmetatable ").And.Contain(" local function __lluna_is(v, c) "));
             Assert.That(cls.Split("local function __lluna_is").Length, Is.EqualTo(2));
             Assert.That(lines[4], Is.EqualTo("print(__lluna_is(x, A), __lluna_is(x, A))"));
         }
@@ -456,9 +611,9 @@ print(f())
             string inline = Lua(Compile("enum E\n  A, B\nend\nlocal x = E.B\n"));
             Assert.That(Lines(inline), Is.EqualTo(new[] { "", "", "", "local x = 2", "" }));
             string names = Lua(Compile("enum E\n  A, B\nend\nprint(E:name(E.A))\n"));
-            Assert.That(Lines(names), Is.EqualTo(new[] { "", "", "", "print(({ [1] = \"A\", [2] = \"B\" })[1])", "" }));
+            Assert.That(Lines(names), Is.EqualTo(new[] { "", "", "", "print(({ [ 1 ] = \"A\", [ 2 ] = \"B\" })[1])", "" }));
             string table = Lua(Compile("enum E\n  A, B\nend\nlocal all = E\nprint(all:name(E.A))\n"));
-            Assert.That(Lines(table)[0], Does.StartWith("local E = setmetatable({ A = 1, B = 2 }"));
+            Assert.That(Lines(table)[0], Does.StartWith("local __lluna_setmetatable = setmetatable local E = __lluna_setmetatable({ A = 1, B = 2 }"));
         }
 
         [Test]

@@ -13,10 +13,6 @@ namespace Lluna.Emit
     /// </summary>
     internal sealed partial class Lowering
     {
-        private const string IsHelper =
-            "local function __lluna_is(v, c) local m = getmetatable(v) while m do if m == c then return true end " +
-            "local p = getmetatable(m) m = p and rawget(p, \"__index\") end return false end ";
-
         private bool _needsIsHelper;
         private IReadOnlyDictionary<IsExpr, IsTest[]>? _isTests;
 
@@ -41,7 +37,7 @@ namespace Lluna.Emit
                 return;
             }
             // a union: the operand is a name or a field (checked), so it can be written once per test
-            string operand = _src.ToString(i.Operand.Span);
+            string operand = LoweredText(i.Operand).Trim();
             var sb = new StringBuilder("(");
             for (int k = 0; k < tests.Length; k++)
             {
@@ -59,9 +55,9 @@ namespace Lluna.Emit
                     _needsIsHelper = true;
                     return ("__lluna_is(", ", " + t.Text + ")");
                 case IsTestKind.LuaType:
-                    return ("(type(", ") == \"" + t.Text + "\")");
+                    return ("(" + G("type") + "(", ") == \"" + t.Text + "\")");
                 case IsTestKind.MathType:
-                    return ("(math.type(", ") == \"" + t.Text + "\")");
+                    return ("(" + G("math.type") + "(", ") == \"" + t.Text + "\")");
                 default:
                     return ("(", " == " + t.Text + ")");
             }
@@ -116,22 +112,32 @@ namespace Lluna.Emit
             }
         }
 
-        private void InsertIsHelper()
+        /// <summary>
+        /// Line 1 (after a byte order mark and a shebang line): the local aliases of the standard functions the generated
+        /// code uses, and the <c>is</c> helper. The helper stops on metatable cycles (at most 64 steps).
+        /// </summary>
+        private void InsertPrelude()
         {
-            if (!_needsIsHelper) return;
+            string helper = !_needsIsHelper ? "" :
+                "local function __lluna_is(v, c) local m, i = " + G("getmetatable") + "(v), 0 while m and i < 64 do if m == c then return true end " +
+                "local p = " + G("getmetatable") + "(m) m = p and " + G("rawget") + "(p, \"__index\") i = i + 1 end return false end ";
+            if (_runtime.Count == 0 && helper.Length == 0) return;
+            var sb = new StringBuilder();
+            foreach (var pair in _runtime) sb.Append("local ").Append(pair.Key).Append(" = ").Append(pair.Value).Append(' ');
+            sb.Append(helper);
             System.ReadOnlySpan<byte> src = _src.Bytes;
-            int at = 0;
-            if (src.Length > 0 && src[0] == (byte)'#')
+            int at = src.Length >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF ? 3 : 0;
+            if (at < src.Length && src[at] == (byte)'#')
             {
                 while (at < src.Length && src[at] != (byte)'\n') at++;
                 if (at >= src.Length)
                 {
-                    Replace(src.Length, src.Length, "\n" + IsHelper);
+                    _edits.Add(new Edit(src.Length, src.Length, "\n" + sb, -1));
                     return;
                 }
                 at++;
             }
-            Replace(at, at, IsHelper);
+            _edits.Add(new Edit(at, at, sb.ToString(), -1)); // before any other insertion there
         }
     }
 }
