@@ -28,6 +28,11 @@ attributes on functions with host handlers (`@hook`), the expected type of a scr
 L7: tooling: a language service in the library (`Lluna.Tooling.LanguageService`: hover, definition, references,
 completion), the language server `lluna lsp` and the VS Code extension in `editors/vscode` (TextMate grammar, language
 configuration, LSP client).
+L8 (v0.8, second round of types): `void` (= `()`, LN2018/LN2019), results inferred also for recursive functions
+(LN2020), `self` as a type in instance members (LN2021), `Record`/`Set`/`NonNil`/`Exclude`/`Extract`/`ReturnType`/
+`Parameters`/`Values`, `T[K]` on type parameters, linked results (`(true) | (false, Refusal)`) that narrow together,
+numeric `distinct` units through arithmetic, `math.*` and numeric `for`, `@deprecated("note")` (LN3017, also on
+members), `---` documentation in hovers and the opt-in lint LN5005 (`--written-results`) for exported functions.
 
 ## CLI
 ```
@@ -40,7 +45,8 @@ dotnet run --project src/Lluna.Cli -c Release -- build x.lluna -o out.lua
 `lluna lsp` is the language server (stdin/stdout) used by the VS Code extension in `editors/vscode`.
 `build --declarations` also writes the module's `.d.lluna`.
 `--checked` adds run-time checks, `--lint` the generic lints, `--remove io,math.random` and `--forbid __gc,__mode` act as a
-host sandbox, `--expect LevelScript` checks what each file returns against a host type.
+host sandbox, `--expect LevelScript` checks what each file returns against a host type, `--written-results` reports
+exported functions whose results are inferred (LN5005).
 
 ## Tests
 `dotnet test Lluna.sln -c Release`. Golden files in `tests/golden` (`LLUNA_UPDATE_GOLDEN=1` rewrites them);

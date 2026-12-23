@@ -27,11 +27,11 @@ stat         ::= ';'
                | 'local' attnamelist ['=' explist]
                | 'global' attnamelist ['=' explist]
                | 'global' [attrib] '*'
-               | typedecl                                                                  (L)
+               | [attributes] typedecl                                                     (L)
                | [attributes] [exportmod] classdecl                                        (L)
                | [attributes] [exportmod] enumdecl                                         (L)
                | attributes ('function' funcname | ('local' | 'global') 'function' Name) funcbody   (L: @hook…)
-               | declaration                                                               (L, .d.lluna and host names)
+               | [attributes] declaration                                                  (L, .d.lluna and host names)
 attnamelist  ::= [attrib] Name [attrib] [':' type] {',' Name [attrib] [':' type]}          (L: ': type' after the attribute)
 attrib       ::= '<' Name '>'
 retstat      ::= 'return' [explist] [';']
@@ -114,7 +114,8 @@ typeargsT    ::= '<' type {',' type} '>'
 functype     ::= 'fun' [typeparams] '(' [ftparams] ')' [':' rettype]
 ftparams     ::= ftparam {',' ftparam}
 ftparam      ::= [Name ['?'] ':'] type | '...' [':' type]
-rettype      ::= type | '(' [rtlist] ')'
+rettype      ::= type | pack {'|' (pack | intertype)}              -- '(A, B) | (C)': linked results (v0.8)
+pack         ::= '(' [rtlist] ')' | 'void'                       -- 'void' = '()'
 rtlist       ::= rtitem {',' rtitem}
 rtitem       ::= type | '...' [':' type]
 shapetype    ::= '{' [shapefield {(',' | ';') shapefield} [',' | ';']] '}'
@@ -124,7 +125,8 @@ tupletype    ::= '[' type {',' type} ']'
 typeparams   ::= '<' typeparam {',' typeparam} '>'
 typeparam    ::= ['in' | 'out'] Name [':' type] ['=' type]
 ```
-`{[K]: V}` is a shape with only an index signature (a map). Inside a type, `>>` is split into two `>` (nested generics).
+`{[K]: V}` is a shape with only an index signature (a map).
+v0.8: `void` (a contextual name) is `()` after `:` of a function or method and in a function type's results; elsewhere LN2018. `self` (a contextual name) is the receiver's type in the instance members of classes, interfaces and declared classes; elsewhere LN2021. In `rettype`, alternatives that are each one value (`(A) | (B)`, `(A) | B`) are the union `A | B`; with any pack of another length they are linked results, one alternative per return. `(A)[]`, `(A)?` and `(A) & B` are types, not packs. Inside a type, `>>` is split into two `>` (nested generics).
 A postfix `[` (`T[]`, `T[K]`) must be on the same line as the end of `primarytype`; on a new line `[` is not part of the type (rule R10).
 
 ## 4. Declarations (L)
@@ -132,13 +134,15 @@ A postfix `[` (`T[]`, `T[K]`) must be on the same line as the end of `primarytyp
 exportmod    ::= 'export' | 'local'
 typedecl     ::= [exportmod] 'type' Name [typeparams] '=' type
                | [exportmod] 'interface' Name [typeparams] ['extends' typeref {',' typeref}] {member} 'end'
-member       ::= ['readonly'] Name ['?'] ':' type                           -- field
+member       ::= [attributes] memberbody                                    -- v0.8: only '@deprecated(...)'
+memberbody   ::= ['readonly'] Name ['?'] ':' type                           -- field
                | Name [typeparams] '(' [ftparams] ')' [':' rettype]          -- method (self implicit)
                | '(' [ftparams] ')' [':' rettype]                           -- call signature
                | '[' type ']' ':' type                                      -- index signature
 classdecl    ::= ['abstract'] 'class' Name [typeparams] ['extends' typeref] ['implements' typeref {',' typeref}]
                  {classmember} 'end'
-classmember  ::= {modifier} Name ['?'] ':' type ['=' exp]                  -- field (default)
+classmember  ::= [attributes] classbody                                     -- v0.8: only '@deprecated(...)'
+classbody    ::= {modifier} Name ['?'] ':' type ['=' exp]                  -- field (default)
                | {modifier} 'new' '(' [parlist] ')' block 'end'             -- constructor
                | {modifier} Name [typeparams] '(' [parlist] ')' [':' rettype] block 'end'   -- method
                | {modifier} 'get' Name '(' ')' ':' type block 'end'         -- property getter

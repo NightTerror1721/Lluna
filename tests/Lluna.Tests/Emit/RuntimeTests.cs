@@ -241,6 +241,7 @@ print(table.concat(c.log, "",""), c.n, #A.new().log, C.new(1) is B)
         [TestCase("enums.lluna")]
         [TestCase("types-generics.lluna")]
         [TestCase("types-squads.lluna")]
+        [TestCase("second-round.lluna")]
         public void GoldensRun(string name)
         {
             string path = Path.Combine(RepoPaths.Root, "tests", "golden", name);

@@ -1,0 +1,6 @@
+second-round-errors.lluna:6:11: error LN2019: 'log' returns nothing (void): its value cannot be used.
+second-round-errors.lluna:7:10: error LN2018: 'void' is only a result type (after ':' of a function); for a value that may be missing, write T?.
+second-round-errors.lluna:8:16: error LN2020: Cannot infer the results of recursive function 'loop': every return uses its own result. Write them: 'function loop(...): T'.
+second-round-errors.lluna:11:23: error LN2021: The type 'self' is only valid in the instance members of a class, interface or declared class.
+second-round-errors.lluna:15:17: error LN2010: Function returns '(false, 1)' but is declared to return '(true) | (false, string)'.
+second-round-errors.lluna:20:30: warning LN3017: 'older' is deprecated: use newer.
