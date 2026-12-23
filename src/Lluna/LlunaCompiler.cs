@@ -105,6 +105,9 @@ namespace Lluna
 
         private readonly GlobalEnvironment _environment;
 
+        /// <summary>Global names and types of the library and host declarations (tools: completion).</summary>
+        internal GlobalEnvironment Environment => _environment;
+
         /// <summary>Problems found in the declaration files given to the constructor.</summary>
         public DiagnosticBag DeclarationDiagnostics { get; } = new DiagnosticBag();
 
@@ -139,7 +142,8 @@ namespace Lluna
                 GlobalEnvironment env = _environment.Fork();
                 var graph = new ModuleGraph(_resolver, env, source.Path, diagnostics);
                 check = Checker.Check(tree, binding, env, strictness, directives.StrictIndex, diagnostics, graph,
-                    recordExpressions: _options.GenericLints || _options.LintRules.Count > 0 || _options.Attributes.Count > 0, moduleType: expected);
+                    recordExpressions: _options.GenericLints || _options.LintRules.Count > 0 || _options.Attributes.Count > 0 ||
+                                       _options.RecordTypes, moduleType: expected);
                 dependencies = graph.Dependencies;
             }
             if (binding != null && kind == SourceKind.Lluna)

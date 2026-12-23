@@ -130,8 +130,9 @@ namespace Lluna.Binding
 
         private sealed class BlockCnt
         {
-            public BlockCnt(BlockCnt? previous, int nactvar, int firstLabel, int firstGoto, bool isLoop)
+            public BlockCnt(BlockCnt? previous, int nactvar, int firstLabel, int firstGoto, bool isLoop, int end)
             {
+                End = end;
                 Previous = previous;
                 NActVar = nactvar;
                 FirstLabel = firstLabel;
@@ -144,6 +145,9 @@ namespace Lluna.Binding
             public readonly int FirstLabel;
             public readonly int FirstGoto;
             public readonly bool IsLoop;
+
+            /// <summary>Byte offset where the block's names go out of scope.</summary>
+            public readonly int End;
         }
 
         private sealed class Func
@@ -186,7 +190,7 @@ namespace Lluna.Binding
         private void OpenFunction(int index, TextSpan span)
         {
             _fs = new Func(_fs, index, _entries.Count, _labels.Count, span);
-            EnterBlock(isLoop: false);
+            EnterBlock(isLoop: false, span.End);
         }
 
         private void CloseFunction()
@@ -197,12 +201,16 @@ namespace Lluna.Binding
 
         private int NActVar => _entries.Count - _fs.FirstEntry;
 
-        private void EnterBlock(bool isLoop) =>
-            _fs.Block = new BlockCnt(_fs.Block, NActVar, _labels.Count, _gotos.Count, isLoop);
+        private void EnterBlock(bool isLoop, int end = -1) =>
+            _fs.Block = new BlockCnt(_fs.Block, NActVar, _labels.Count, _gotos.Count, isLoop,
+                end >= 0 ? end : _fs.Block?.End ?? _fs.Span.End);
 
         private void LeaveBlock()
         {
             BlockCnt bl = _fs.Block!;
+            for (int i = _fs.FirstEntry + bl.NActVar; i < _entries.Count; i++)
+                if (_entries[i].Symbol != null && (bl.Previous != null || _fs.Previous != null)) // main chunk's: to the end of the file
+                    _entries[i].Symbol!.ScopeEnd = bl.End;
             _entries.RemoveRange(_fs.FirstEntry + bl.NActVar, NActVar - bl.NActVar);
             // solvegotos: pending gotos of this block either match one of its labels or move out
             int igt = bl.FirstGoto;
@@ -382,7 +390,7 @@ namespace Lluna.Binding
 
         private void Block(Block block, bool isLoop)
         {
-            EnterBlock(isLoop);
+            EnterBlock(isLoop, block.Span.End);
             StatList(block, repeatBody: false);
             LeaveBlock();
         }
@@ -421,7 +429,7 @@ namespace Lluna.Binding
                     Block(s.Body, isLoop: true);
                     break;
                 case RepeatStat s:
-                    EnterBlock(isLoop: true);
+                    EnterBlock(isLoop: true, s.Span.End);
                     EnterBlock(isLoop: false);
                     StatList(s.Body, repeatBody: true);
                     Expr(s.Condition); // 'until' sees the body's locals
@@ -437,7 +445,7 @@ namespace Lluna.Binding
                     if (s.Else != null) Block(s.Else, isLoop: false);
                     break;
                 case NumericForStat s:
-                    EnterBlock(isLoop: true);
+                    EnterBlock(isLoop: true, s.Span.End);
                     Expr(s.Start);
                     Expr(s.Limit);
                     if (s.Step != null) Expr(s.Step);
@@ -450,7 +458,7 @@ namespace Lluna.Binding
                     LeaveBlock();
                     break;
                 case GenericForStat s:
-                    EnterBlock(isLoop: true);
+                    EnterBlock(isLoop: true, s.Span.End);
                     Exprs(s.Values);
                     ActivateHidden(3);
                     EnterBlock(isLoop: false);

@@ -1,0 +1,87 @@
+{
+  "name": "lluna-vscode",
+  "displayName": "Lluna",
+  "description": "Lluna (typed Lua 5.5): highlighting, diagnostics, hover, go to definition, rename and completion.",
+  "version": "0.7.0",
+  "publisher": "nightterror",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NightTerror1721/Lluna.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:lluna"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "lluna",
+        "aliases": [
+          "Lluna",
+          "lluna"
+        ],
+        "extensions": [
+          ".lluna"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "lluna",
+        "scopeName": "source.lluna",
+        "path": "./syntaxes/lluna.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Lluna",
+      "properties": {
+        "lluna.server.command": {
+          "type": "string",
+          "default": "lluna",
+          "description": "The Lluna command line (it runs 'lluna lsp'). For a build of the repository: 'dotnet' with lluna.server.args ['path/to/Lluna.Cli.dll']."
+        },
+        "lluna.server.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Arguments before 'lsp'."
+        },
+        "lluna.declarations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Host declaration files (.d.lluna), e.g. the game API."
+        },
+        "lluna.paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Folders where require looks (default: the workspace folder)."
+        },
+        "lluna.lints": {
+          "type": "boolean",
+          "default": false,
+          "description": "Generic lints (LN5001-LN5003)."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

@@ -13,5 +13,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../build/Lluna.csproj" />
+    <ProjectReference Include="../../src/Lluna.Cli/Lluna.Cli.csproj" />
   </ItemGroup>
 </Project>

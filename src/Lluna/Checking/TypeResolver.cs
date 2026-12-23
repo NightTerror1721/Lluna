@@ -57,6 +57,9 @@ namespace Lluna.Checking
 
         public SourceText Source { get; set; } = SourceText.FromString("", "");
 
+        /// <summary>When set, collects the first name of every named type resolved through <see cref="Names"/> (editor tooling).</summary>
+        internal HashSet<NameNode>? NameUses { get; set; }
+
         /// <summary>
         /// Opens a scope of type parameters (<c>&lt;T: C = D&gt;</c>) and returns them; constraints and defaults are
         /// resolved inside the scope, so they may mention the parameters.
@@ -300,6 +303,7 @@ namespace Lluna.Checking
                 Diagnostics.Error(3002, n.Span, "Unknown type '" + name + "'.");
                 return _t.Error;
             }
+            NameUses?.Add(n.Path[0]);
             if (_pending.Count > 0) ResolveAlias(named);
             return Apply(n, name, named);
         }

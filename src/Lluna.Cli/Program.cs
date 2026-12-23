@@ -16,6 +16,7 @@ namespace Lluna.Cli
     /// Both take <c>--path dir</c> (where <c>require</c> looks, repeatable), <c>--decl file.d.lluna</c> (host declarations, repeatable),
     /// <c>--checked</c> (checked mode), <c>--lint</c> (generic lints), <c>--remove a,b.c</c> (removed globals) and
     /// <c>--forbid __gc,…</c> (forbidden metamethods) and <c>--expect Type</c> (a host type every file must return).
+    /// <c>lluna lsp</c>: the language server for editors (stdin/stdout).
     /// Exit codes: 0 ok, 1 errors in the sources, 2 bad usage or I/O error.
     /// </summary>
     public static class Program
@@ -30,6 +31,8 @@ namespace Lluna.Cli
             }
             if (args.Length == 0)
                 return Usage();
+            if (IsLsp(args))
+                return new Lsp.LspServer(Console.OpenStandardInput(), Console.OpenStandardOutput()).Run();
             string command = args[0];
             SourceKind? kind = null;
             string? output = null;
@@ -188,9 +191,13 @@ namespace Lluna.Cli
             return errors ? 1 : 0;
         }
 
+        /// <summary><c>lluna lsp</c>, also with the <c>--stdio</c> a language client may add.</summary>
+        public static bool IsLsp(string[] args) =>
+            args.Length >= 1 && args[0] == "lsp" && (args.Length == 1 || args.Length == 2 && args[1] == "--stdio");
+
         private static int Usage()
         {
-            Console.Error.WriteLine("usage: lluna --version | lluna check [options] files... | lluna build [options] file [-o out.lua] [--declarations]\n" +
+            Console.Error.WriteLine("usage: lluna --version | lluna lsp | lluna check [options] files... | lluna build [options] file [-o out.lua] [--declarations]\n" +
                                     "options: --kind lua|lluna|d, --path dir (require roots), --decl file.d.lluna (host declarations),\n" +
                                     "         --checked (run-time checks), --lint (LN5001-LN5003), --remove io,os.exit (removed globals),\n" +
                                     "         --forbid __gc,__mode (forbidden metamethods), --expect Type (what each file must return)");

@@ -30,6 +30,12 @@ namespace Lluna.Checking
             IsTests = isTests;
         }
 
+        /// <summary>
+        /// The first name of each type name of the file that names a declared type (<c>x: Unit</c>, <c>extends Unit</c>,
+        /// <c>is Unit</c>); kept with the expression types, empty otherwise.
+        /// </summary>
+        public IReadOnlyCollection<NameNode> TypeNames { get; internal set; } = System.Array.Empty<NameNode>();
+
         /// <summary>What each <c>x is T</c> tests at run time (missing for the ones with errors).</summary>
         public IReadOnlyDictionary<IsExpr, IsTest[]> IsTests { get; }
 
@@ -158,11 +164,15 @@ namespace Lluna.Checking
             bool strictIndex, DiagnosticBag diagnostics, ModuleGraph? modules, bool recordExpressions = false, TypeId? moduleType = null)
         {
             var c = new Checker(tree, bind, env, strictness, strictIndex, diagnostics, modules);
-            if (recordExpressions) c._exprTypes = new Dictionary<Expr, TypeId>();
+            if (recordExpressions)
+            {
+                c._exprTypes = new Dictionary<Expr, TypeId>();
+                c._resolver.NameUses = new HashSet<NameNode>();
+            }
             c._moduleType = moduleType ?? TypeId.None;
             c.Run();
             return new CheckResult(c._t, c._types, c._isTests, c.ModuleOf(), env.Enums, c._baseExprs, c._functionTypes, c._exprTypes)
-                { Strictness = strictness };
+                { Strictness = strictness, TypeNames = (IReadOnlyCollection<NameNode>?)c._resolver.NameUses ?? System.Array.Empty<NameNode>() };
         }
 
         private void Run()

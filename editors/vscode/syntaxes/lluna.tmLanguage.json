@@ -1,0 +1,392 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Lluna",
+  "scopeName": "source.lluna",
+  "comment": "Lua 5.5 plus Lluna's type syntax, declarations, attributes and directives (docs/Grammar.md).",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#attributes"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#functions"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#library"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.lua",
+          "begin": "--\\[(=*)\\[",
+          "end": "\\]\\1\\]",
+          "captures": {
+            "0": {
+              "name": "punctuation.definition.comment.lua"
+            }
+          }
+        },
+        {
+          "name": "meta.directive.lluna",
+          "match": "^\\s*(--!)(strict|nonstrict|nocheck|strictIndex|target)\\b.*$",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.directive.lluna"
+            },
+            "2": {
+              "name": "keyword.other.directive.lluna"
+            }
+          }
+        },
+        {
+          "name": "comment.line.ignore.lluna",
+          "match": "(--@lluna-ignore)(?:\\s+([A-Z]{1,8}[0-9]{4}))?.*$",
+          "captures": {
+            "1": {
+              "name": "keyword.other.directive.lluna"
+            },
+            "2": {
+              "name": "constant.other.diagnostic-code.lluna"
+            }
+          }
+        },
+        {
+          "name": "comment.line.double-dash.lua",
+          "begin": "--",
+          "end": "$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.lua"
+            }
+          }
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.lua",
+          "begin": "\"",
+          "end": "\\\"|(?<!\\\\)$",
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.lua",
+          "begin": "'",
+          "end": "'|(?<!\\\\)$",
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.other.multiline.lua",
+          "begin": "\\[(=*)\\[",
+          "end": "\\]\\1\\]"
+        }
+      ]
+    },
+    "escapes": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.lua",
+          "match": "\\\\([abfnrtv\\\\\\\"'\\n]|z|x[0-9A-Fa-f]{2}|[0-9]{1,3}|u\\{[0-9A-Fa-f]+\\})"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.lua",
+          "match": "\\b0[xX](?:[0-9A-Fa-f]*\\.?[0-9A-Fa-f]+|[0-9A-Fa-f]+\\.)(?:[pP][-+]?[0-9]+)?"
+        },
+        {
+          "name": "constant.numeric.decimal.lua",
+          "match": "(?<![\\w.])(?:[0-9]+\\.?[0-9]*|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
+        }
+      ]
+    },
+    "attributes": {
+      "patterns": [
+        {
+          "name": "meta.attribute.lluna",
+          "match": "(@)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.attribute.lluna"
+            },
+            "2": {
+              "name": "entity.name.function.decorator.lluna"
+            }
+          }
+        },
+        {
+          "name": "storage.modifier.attribute.lua",
+          "match": "<\\s*(const|close)\\s*>"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(abstract)\\s+(?=class\\b)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.lluna"
+            }
+          }
+        },
+        {
+          "match": "\\b(class|enum|interface)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.lluna"
+            },
+            "2": {
+              "name": "entity.name.type.lluna"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(?:(export|declare)\\s+)?(type)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(<|=))",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.lluna"
+            },
+            "2": {
+              "name": "storage.type.lluna"
+            },
+            "3": {
+              "name": "entity.name.type.lluna"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(declare)\\s+(global|function|module|extension)\\b",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.lluna"
+            },
+            "2": {
+              "name": "storage.type.lluna"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(export|declare)\\b(?=\\s+(abstract|class|enum|interface|type|local)\\b)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.lluna"
+            }
+          }
+        },
+        {
+          "match": "\\b(extends|implements)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.lluna"
+            },
+            "2": {
+              "name": "entity.other.inherited-class.lluna"
+            }
+          }
+        },
+        {
+          "match": "^\\s*((?:(?:abstract|private|protected|public|static|readonly|override)\\s+)+)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.lluna"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(get|set)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "storage.type.property.lluna"
+            },
+            "2": {
+              "name": "entity.name.function.lluna"
+            }
+          }
+        },
+        {
+          "match": "^\\s*(new)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.constructor.lluna"
+            }
+          }
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "match": "\\b(function)\\s+([A-Za-z_][A-Za-z0-9_]*(?:[.:][A-Za-z_][A-Za-z0-9_]*)*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.lua"
+            },
+            "2": {
+              "name": "entity.name.function.lua"
+            }
+          }
+        },
+        {
+          "match": "\\b(function)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.control.lua"
+            }
+          }
+        },
+        {
+          "match": "(?<=[:.])([A-Za-z_][A-Za-z0-9_]*)\\s*(?=[\\(\\{\\\"'])",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.call.lua"
+            }
+          }
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "match": "(?<!:)(:|->)(?!:)\\s*(fun|typeof|keyof|distinct|opaque)\\b",
+          "captures": {
+            "2": {
+              "name": "keyword.other.type.lluna"
+            }
+          }
+        },
+        {
+          "name": "keyword.other.type.lluna",
+          "match": "\\b(distinct|opaque|keyof)\\b(?=\\s+[A-Za-z_{(])|\\btypeof\\b(?=\\s*[A-Za-z_(])"
+        },
+        {
+          "name": "support.type.builtin.lluna",
+          "match": "(?<=[:,|&(<?\\[=]|->|\\bas|\\bis|\\bdistinct|\\bopaque|\\bkeyof)\\s*\\b(integer|number|float|string|boolean|any|unknown|never|table|thread|userdata)\\b(?!\\s*[\\(\\{\\\"'.:\\[])"
+        },
+        {
+          "match": "(?<!:)(:)(?!:)\\s*([A-Z][A-Za-z0-9_]*)\\b(?!\\s*[\\(\\{\\\"'])",
+          "captures": {
+            "2": {
+              "name": "entity.name.type.lluna"
+            }
+          }
+        },
+        {
+          "match": "\\b(is|as)\\s+([A-Z][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.word.lluna"
+            },
+            "2": {
+              "name": "entity.name.type.lluna"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.lua",
+          "match": "\\b(break|do|else|elseif|end|for|goto|if|in|repeat|return|then|until|while)\\b"
+        },
+        {
+          "name": "keyword.operator.word.lua",
+          "match": "\\b(and|or|not)\\b"
+        },
+        {
+          "name": "keyword.operator.word.lluna",
+          "match": "\\b(is|as)\\b(?=\\s)"
+        },
+        {
+          "name": "storage.modifier.local.lua",
+          "match": "\\blocal\\b"
+        },
+        {
+          "name": "storage.modifier.global.lua",
+          "match": "^\\s*global\\b(?=\\s*(function\\b|<|\\*|[A-Za-z_]))"
+        },
+        {
+          "name": "constant.language.lua",
+          "match": "\\b(nil|true|false)\\b"
+        },
+        {
+          "name": "variable.language.self.lua",
+          "match": "\\b(self|super)\\b"
+        },
+        {
+          "name": "constant.language.vararg.lua",
+          "match": "\\.\\.\\.(?!\\.)"
+        },
+        {
+          "name": "keyword.control.goto.lua",
+          "match": "::[A-Za-z_][A-Za-z0-9_]*::"
+        }
+      ]
+    },
+    "library": {
+      "patterns": [
+        {
+          "name": "support.function.lua",
+          "match": "(?<![.:])\\b(assert|collectgarbage|dofile|error|getmetatable|ipairs|load|loadfile|next|pairs|pcall|print|rawequal|rawget|rawlen|rawset|require|select|setmetatable|tonumber|tostring|type|warn|xpcall|assertNever)\\b(?=\\s*[\\(\\{\\\"'])"
+        },
+        {
+          "match": "(?<![.:])\\b(coroutine|debug|io|math|os|package|string|table|utf8)\\.([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "support.class.lua"
+            },
+            "2": {
+              "name": "support.function.library.lua"
+            }
+          }
+        },
+        {
+          "name": "variable.language.env.lua",
+          "match": "\\b_(ENV|G|VERSION)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.lua",
+          "match": "\\+|-|\\*|//|/|%|\\^|#|&|~=|~|\\||<<|>>|==|<=|>=|<|>|=|\\.\\.(?!\\.)|!|\\?"
+        }
+      ]
+    }
+  }
+}
