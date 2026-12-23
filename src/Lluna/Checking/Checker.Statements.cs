@@ -189,7 +189,7 @@ namespace Lluna.Checking
             var annotated = new TypeId[n];
             for (int i = 0; i < n; i++)
                 annotated[i] = s.Names[i].Type != null ? _resolver.Resolve(s.Names[i].Type) : TypeId.None;
-            TypePack values = List(s.Values, annotated, TypeId.None);
+            TypePack values = s.IsPattern ? PatternValues(s) : List(s.Values, annotated, TypeId.None);
             bool isConst = false;
             for (int i = 0; i < n; i++)
             {
@@ -198,7 +198,7 @@ namespace Lluna.Checking
                 isConst = sym.Attrib == VarAttrib.Const || sym.Attrib == VarAttrib.CompileTimeConstant;
                 bool hasValue = i < values.Count || values.HasTail;
                 TypeId value = At(values, i);
-                TextSpan span = i < s.Values.Count ? s.Values[i].Span : s.Values.Count > 0 ? s.Values[s.Values.Count - 1].Span : name.Span;
+                TextSpan span = s.IsPattern ? name.Name.Span : i < s.Values.Count ? s.Values[i].Span : s.Values.Count > 0 ? s.Values[s.Values.Count - 1].Span : name.Span;
                 if (!annotated[i].IsNone)
                 {
                     TypeId declared = annotated[i];
@@ -231,10 +231,10 @@ namespace Lluna.Checking
                 TypeId inferred = !_strict ? _t.Any : isConst ? value : Widen(value); // --!nonstrict: unannotated locals are 'any'
                 _types[sym] = inferred;
                 _flow.Reset(sym);
-                if (i < s.Values.Count && IsTableConstruction(s.Values[i]) && _t.Info(inferred).Kind == TypeKind.Shape)
+                if (!s.IsPattern && i < s.Values.Count && IsTableConstruction(s.Values[i]) && _t.Info(inferred).Kind == TypeKind.Shape)
                     MarkExpando(sym);
             }
-            if (values.Alternatives != null && n >= 2 && s.Values.Count == 1 && _strict) LinkLocals(s, values);
+            if (!s.IsPattern && values.Alternatives != null && n >= 2 && s.Values.Count == 1 && _strict) LinkLocals(s, values);
         }
 
         // ------------------------------------------------------------------ linked results (plan §12.3)

@@ -87,6 +87,43 @@
     "strings": {
       "patterns": [
         {
+          "name": "string.interpolated.lluna",
+          "begin": "`",
+          "end": "`",
+          "patterns": [
+            {
+              "name": "constant.character.escape.lluna",
+              "match": "\\\\[`{}]"
+            },
+            {
+              "include": "#escapes"
+            },
+            {
+              "name": "meta.embedded.expression.lluna",
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.begin.lluna"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.end.lluna"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "#braces"
+                },
+                {
+                  "include": "$self"
+                }
+              ]
+            }
+          ]
+        },
+        {
           "name": "string.quoted.double.lua",
           "begin": "\"",
           "end": "\\\"|(?<!\\\\)$",
@@ -293,6 +330,10 @@
           "match": "\\b(distinct|opaque|keyof)\\b(?=\\s+[A-Za-z_{(])|\\btypeof\\b(?=\\s*[A-Za-z_(])"
         },
         {
+          "name": "keyword.other.type.lluna",
+          "match": "\\b(range)\\b(?=\\s+-?[0-9])"
+        },
+        {
           "name": "support.type.builtin.lluna",
           "match": "(?<=[:,|&(<?\\[=]|->|\\bas|\\bis|\\bdistinct|\\bopaque|\\bkeyof)\\s*\\b(integer|number|float|string|boolean|any|unknown|never|table|thread|userdata)\\b(?!\\s*[\\(\\{\\\"'.:\\[])"
         },
@@ -396,7 +437,20 @@
       "patterns": [
         {
           "name": "keyword.operator.lua",
-          "match": "\\+|-|\\*|//|/|%|\\^|#|&|~=|~|\\||<<|>>|==|<=|>=|<|>|=|\\.\\.(?!\\.)|!|\\?"
+          "match": "=>|\\?\\?|\\?[.:]|\\+|-|\\*|//|/|%|\\^|#|&|~=|~|\\||<<|>>|==|<=|>=|<|>|=|\\.\\.(?!\\.)|!|\\?"
+        }
+      ]
+    },
+    "braces": {
+      "comment": "Balanced braces inside a template's {expression}, so a table constructor does not end it.",
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#braces"
+        },
+        {
+          "include": "$self"
         }
       ]
     }

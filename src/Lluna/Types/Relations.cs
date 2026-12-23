@@ -11,13 +11,21 @@ namespace Lluna.Types
     public sealed class Relations
     {
         private readonly TypeTable _t;
-        private readonly Dictionary<long, bool> _cache = new Dictionary<long, bool>();
+        private Dictionary<long, bool> _cache = new Dictionary<long, bool>();
+        private Dictionary<long, bool> _surelyCache = new Dictionary<long, bool>();
         private readonly HashSet<long> _assumed = new HashSet<long>();
+
+        /// <summary>While true (<see cref="SurelyAssignable"/>), a value fits a range only when it surely lies within its bounds.</summary>
+        private bool _surely;
 
         public Relations(TypeTable table) => _t = table;
 
         /// <summary>Forgets the relations computed so far (a pending function type got its results).</summary>
-        public void Clear() => _cache.Clear();
+        public void Clear()
+        {
+            _cache.Clear();
+            _surelyCache.Clear();
+        }
 
         /// <summary>When true (<c>--!nonstrict</c>), function parameters are compared bivariantly.</summary>
         public bool BivariantParameters { get; set; }
@@ -52,6 +60,39 @@ namespace Lluna.Types
             if (IsAssignable(source, target) || IsAssignable(target, source)) return true;
             TypeId sb = _t.EraseDistinct(source), tb = _t.EraseDistinct(target);
             return (sb != source || tb != target) && (IsAssignable(sb, tb) || IsAssignable(tb, sb));
+        }
+
+        /// <summary>Whether the literal <paramref name="literal"/> lies within the bounds of the range <paramref name="range"/>.</summary>
+        public bool InRange(TypeId literal, TypeId range)
+        {
+            TypeInfo ri = _t[_t.Resolve(range)];
+            if (ri.Kind != TypeKind.Range) return true;
+            TypeInfo li = _t[literal];
+            TypeInfo lo = _t[ri.Members[0]], hi = _t[ri.Members[1]];
+            if (li.Kind == TypeKind.IntLiteral && lo.Kind == TypeKind.IntLiteral && hi.Kind == TypeKind.IntLiteral)
+                return lo.Int <= li.Int && li.Int <= hi.Int; // exact for every 64-bit integer
+            double v = _t.BoundValue(literal);
+            return _t.BoundValue(ri.Members[0]) <= v && v <= _t.BoundValue(ri.Members[1]);
+        }
+
+        /// <summary>
+        /// Whether every value of <paramref name="source"/> surely has type <paramref name="target"/>: assignable, and not
+        /// only through the unchecked rule of ranges (an <c>integer</c> is assignable to <c>integer range 0 .. 9</c> but may
+        /// be 12), also inside arrays, maps, tuples, shapes and functions.
+        /// </summary>
+        public bool SurelyAssignable(TypeId source, TypeId target)
+        {
+            if (!IsAssignable(source, target)) return false;
+            if (_surely) return true;
+            Dictionary<long, bool> cache = _cache;
+            _surely = true;
+            _cache = _surelyCache;
+            try { return IsAssignable(source, target); }
+            finally
+            {
+                _surely = false;
+                _cache = cache;
+            }
         }
 
         /// <summary>Both ways (used for invariant positions: mutable array elements, map keys and values).</summary>
@@ -113,6 +154,16 @@ namespace Lluna.Types
                     if (!IsAssignable(s, m)) return false;
                 return true;
             }
+            // ranges (plan §12.6): a literal fits when inside the bounds; any other value of the base fits unchecked
+            // (checked mode tests it at run time), and a range fits wherever its base fits
+            if (tk == TypeKind.Range)
+            {
+                if (sk == TypeKind.IntLiteral || sk == TypeKind.FloatLiteral) return IsAssignable(s, ti.Element) && InRange(s, t);
+                if (sk == TypeKind.Range)
+                    return IsAssignable(si.Element, ti.Element) && (!_surely || (InRange(si.Members[0], t) && InRange(si.Members[1], t)));
+                return !_surely && IsAssignable(s, ti.Element);
+            }
+            if (sk == TypeKind.Range) return IsAssignable(si.Element, t);
             // classes are nominal: an instance fits its own class and its bases (generic classes are invariant)
             if (tk == TypeKind.Distinct && ti.Int == TypeTable.ClassMarker)
             {

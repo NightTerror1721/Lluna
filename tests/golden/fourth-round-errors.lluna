@@ -1,0 +1,36 @@
+-- v0.10 type errors: ?? that needs a closure, records, ranges
+type Skill = integer range 0 .. 255
+type Bad1 = string range 0 .. 4
+type Bad2 = integer range 0 .. 4.5
+type Bad3 = integer range 9 .. 1
+
+local function flag(): boolean return false end
+local function other(): boolean return true end
+local f = flag() ?? other()
+
+@record
+class P
+  x: number
+  new() end
+end
+
+class Plain
+  n: integer = 1
+end
+
+@record
+class Q extends Plain
+end
+
+@record
+local function g() end
+
+local s1: Skill = 300
+local s2: Skill = -1
+local function lv(k: Skill) return k end
+lv(256)
+local s3: Skill = 2.5
+local miss = P.new({})
+local x: any = 1
+local w = x ?? other()
+print(f, s1, s2, s3, miss, g, w)

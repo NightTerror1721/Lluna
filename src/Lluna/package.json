@@ -1,6 +1,6 @@
 {
   "name": "com.nightterror.lluna",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "displayName": "Lluna",
   "description": "Lluna: a typed superset of Lua 5.5. Optional static types checked by a C# compiler and erased to plain Lua 5.5 with the same line numbers.",
   "unity": "6000.3",

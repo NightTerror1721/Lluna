@@ -273,6 +273,15 @@ namespace Lluna.Tooling
                 error = "'" + symbol.Name + "' is implicit: it has no declaration to rename.";
                 return null;
             }
+            TextSpan declared = symbol.Declaration.Span;
+            var pattern = new Finder(n => n is VarDeclStat v && v.IsPattern && v.Pattern.Start <= declared.Start && declared.End <= v.Pattern.End);
+            pattern.Walk(r.Tree.Root);
+            if (pattern.Found != null)
+            {
+                error = "'" + symbol.Name + "' is declared by a 'local { ... }' pattern, where the name is also the field it reads: " +
+                        "write 'local " + symbol.Name + " = t." + symbol.Name + "' first to rename it.";
+                return null;
+            }
             var spans = new List<TextSpan>(References(r, offset));
             spans.Sort((a, b) => a.Start.CompareTo(b.Start));
             // Rename, compile again and check that the new names are this variable's names, and only they.
@@ -332,7 +341,9 @@ namespace Lluna.Tooling
             if (start > 0 && (bytes[start - 1] == (byte)'.' || bytes[start - 1] == (byte)':'))
             {
                 bool method = bytes[start - 1] == (byte)':';
-                List<string>? path = PathBefore(bytes, start - 1);
+                int dot = start - 1;
+                if (dot > 0 && bytes[dot - 1] == (byte)'?') dot--; // 'u?.', 'u?:' (v0.10)
+                List<string>? path = PathBefore(bytes, dot);
                 if (path == null) return items;
                 // A layered table: looking at an intersection interns its merged shape, and the shared one is frozen.
                 TypeTable table = last?.Check?.Table ?? new TypeTable(compiler.Environment.Table);
@@ -388,7 +399,10 @@ namespace Lluna.Tooling
 
         private static bool IsNameByte(byte b) => b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b >= 0x80;
 
-        /// <summary>The names of <c>a.b.c</c> ending at <paramref name="end"/> (exclusive), or null when it is not such a path.</summary>
+        /// <summary>
+        /// The names of <c>a.b.c</c> (or <c>a?.b.c</c>) ending at <paramref name="end"/> (exclusive), or null when it is not
+        /// such a path.
+        /// </summary>
         private static List<string>? PathBefore(byte[] bytes, int end)
         {
             var parts = new List<string>();
@@ -402,6 +416,7 @@ namespace Lluna.Tooling
                 if (at > 0 && bytes[at - 1] == (byte)'.' && !(at > 1 && bytes[at - 2] == (byte)'.'))
                 {
                     at--;
+                    if (at > 0 && bytes[at - 1] == (byte)'?') at--;
                     continue;
                 }
                 // 'a:b.', 'f().x.', 't[1].x.', '"s".x.': the root is not a variable

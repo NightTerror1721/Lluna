@@ -164,6 +164,24 @@ s:join()
         }
 
         [Test]
+        public void RenameRefusesPatternNamesAndCompletionFollowsOptionalChains()
+        {
+            LlunaCompiler c = Compiler();
+            const string text = "local p: { x: integer, y: integer }? = { x = 1, y = 2 }\nlocal { x, y } = p!\nprint(x, y)\n";
+            CompileResult r = Compile(c, text);
+            Assert.That(LanguageService.Rename(c, r, At(text, "x, y)"), "z", out string error), Is.Null);
+            Assert.That(error, Does.Contain("pattern"));
+            foreach (string more in new[] { "p?.", "p?:", "p?.x." })
+            {
+                string typed = text + more;
+                var labels = LanguageService.Complete(c, r, typed, End(typed)).Select(i => i.Label).ToList();
+                if (more == "p?.") Assert.That(labels, Does.Contain("x").And.Contain("y"));
+                else if (more == "p?:") Assert.That(labels, Is.Empty);
+                else Assert.That(labels, Is.Empty.Or.Not.Contain("x"));
+            }
+        }
+
+        [Test]
         public void CompletionFollowsScopes()
         {
             LlunaCompiler c = Compiler();

@@ -1,8 +1,8 @@
-# Lluna diagnostics catalogue (v0.6)
+# Lluna diagnostics catalogue (v0.10)
 
 Stable codes: never renumber or reuse a code; retire it instead. Text is English (Spanish table later, plan Q11).
 Severity: **E** error (no output for strict files), **W** warning, **I** info. `{0}` = argument.
-Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN0002). Only LN2000–LN8999 can be suppressed: syntax and compiler errors never are, nor the host's sandbox rules LN4008 and LN5004. Host rules report with their own prefix (1–8 upper-case letters and 4 digits, e.g. `POP0001`) and can always be suppressed the same way (`--@lluna-ignore POP0001`). Plain `.lua` files ignore directives and ignores.
+Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN0002). Only LN2000–LN8999 can be suppressed: syntax and compiler errors never are, nor the host's sandbox rules LN4008 and LN5004, nor the v0.10 constructs that cannot be lowered (LN4108, LN4109). Host rules report with their own prefix (1–8 upper-case letters and 4 digits, e.g. `POP0001`) and can always be suppressed the same way (`--@lluna-ignore POP0001`). Plain `.lua` files ignore directives and ignores.
 
 | Range | Area |
 | --- | --- |
@@ -27,7 +27,7 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | Code | Sev | Message |
 | --- | --- | --- |
 | LN1001 | E | Unexpected character '{0}'. |
-| LN1002 | E | Unfinished string. |
+| LN1002 | E | Unfinished string. (v0.10: "Unfinished interpolated string." for a backquoted string.) |
 | LN1003 | E | Unfinished long string or comment. |
 | LN1004 | E | Malformed number '{0}'. |
 | LN1005 | E | Invalid escape sequence '{0}'. |
@@ -58,6 +58,10 @@ Suppress one: `--@lluna-ignore LNxxxx` on the line before (a bare ignore is LN00
 | LN1034 | E | Parameter '{0}' has a default: write it without '?'. |
 | LN1035 | E | A parameter default cannot use '...' (the default is set inside the function). (v0.9: a function inside the default may.) |
 | LN1036 | E | The target of a compound assignment must be written on one line (it is read again there). (v0.9) |
+| LN1037 | E | Empty '{}' in an interpolated string: write '\{' for a brace. (v0.10) |
+| LN1038 | E | Cannot mix '??' with 'and'/'or' without parentheses: write '(a ?? b) or c' or 'a ?? (b or c)'. (v0.10: `??` has the precedence of `or`.) |
+| LN1039 | E | An optional chain ('?.') cannot be assigned to. (v0.10: also `?.[k]` and as the target of a compound assignment.) |
+| LN1040 | E | A destructuring 'local { … }' needs at least one name. (v0.10. Also: "A destructuring 'local { … } = e' takes exactly one value.") |
 
 LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports after parsing (lparser.c). The binder reports them in `.lua` and `.lluna` files alike, so they can never be suppressed (real Lua would reject the output).
 
@@ -85,10 +89,12 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2019 | E | '{0}' returns nothing (void): its value cannot be used. (A call whose results are `()` used as a value: `local x = f()`, `g(f())` as a lone argument, `f() + 1`, `return f()` in a function with results. `return f()` in a `void` function and statement calls are fine.) |
 | LN2020 | E | Cannot infer the results of recursive function '{0}': every return uses its own result. Write them: 'function {0}(...): T'. (Strict files infer the results of a recursive function without written results from its returns that do not call it; LN2020 when each return does. v0.9, class methods: "Cannot infer the results of method 'C:a': every return uses the result of 'b', which uses it. Write them: 'a(...): T'.") |
 | LN2021 | E | The type 'self' is only valid in the instance members of a class, interface or declared class. (`self` as a type is the receiver's type, resolved at each access: `Pool<T>:add(x: T): self` returns `Pool<integer>` on a `Pool<integer>`, a subclass on a subclass.) |
+| LN2022 | E | Invalid range '{0}': its base must be 'integer', 'float' or 'number' (not '{1}'). (v0.10, `integer range 0 .. 255`. Also: "the bound {1} is not an integer" / "is not a float"; "the low bound is greater than the high bound".) |
 | LN2101 | E | Integer literal {0} is not a member of enum '{1}'. |
 | LN2102 | E | String literal "{0}" is not assignable to '{1}'. |
 | LN2103 | E | 'float' value used where 'integer' is required (use math.tointeger or //). |
 | LN2104 | E | 'integer' is not assignable to 'float' (write {0}). |
+| LN2105 | E | {0} is outside '{1}' ({2}). (v0.10: a literal assigned or passed to a range type; the part in parentheses is the range when '{1}' is an alias. A value that is not a literal fits unchecked: checked mode tests it at run time.) |
 | LN2201 | E | Value may be nil: '{0}' has type '{1}'. |
 | LN2202 | E | Variable '{0}' is used before being assigned. |
 | LN2203 | W | Non-nil assertion on a value that is never nil. |
@@ -100,6 +106,7 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2305 | E | Variable '{0}' needs a type annotation or an initial value (strict mode). |
 
 L2 modes: `--!strict` (default in `.lluna`) reports LN2301, LN2305, LN3001 and nil safety (LN2201). `--!nonstrict` is Luau-like: unannotated locals and results are `any`, untyped parameters optional, `{}` is `table`, nil fits every type, strings allowed in arithmetic. `--!nocheck` and `.lua` files skip checking. `--!strictIndex` makes `a[i]`/`m[k]` reads `T?`. Library functions marked `@intrinsic` (assert, ipairs, pairs, next, select, setmetatable, table.insert/remove/unpack) are typed by the checker (their types depend on the argument's kind).
+L10 (v0.10): optional chains `a?.b`, `a?.[k]`, `a?:m()` give `T?` and stop at the first nil (a chain that calls goes through prelude helpers so every part is evaluated once); `a ?? b` (LN1038, LN4108, LN4109 for a chain from a call whose later key or argument calls); short functions `(x: T): R => e`; interpolated strings `` `n = {n}` `` (LN1037) are `string`; destructuring `local { x, y: T } = e` (LN1040; a missing field is LN2005); reserved words as field names (`t.end`, `{ end = 1 }`, `{ end: integer }`); `@record` classes (LN4027, LN4028; `new` takes a table of the fields, required ones are LN2008 when missing); ranges `integer range 0 .. 255` (LN2022, LN2105; a range behaves as its base, `is` and checked `as`/parameters test the bounds).
 L9 (v0.9): `continue` (LN1030, LN1031); compound assignment `x op= e` for `+ - * / // % ^ ..` reads `x` once (a call in the target's table or key goes to a local) and is checked like `x = x op e`; parameter defaults `p: T = e` (also untyped: `p = e` gives `p` the default's type; `T` may include nil, inside the function `p` is `T` without nil) set when the argument is nil (LN1032–LN1034); `match subject when … then … else … end` with value cases (`==`, one evaluation of the subject) and `is T` cases, narrowing like `if`; without `else` a `match` must cover every member of its subject's union or enum (LN4107, strict mode only); `x as T` in checked mode tests T when the operand does not already fit and T can be tested (`is` rules), raising "cast to 'T' failed (got <type>)".
 L8 (v0.8): `void` results (LN2018, LN2019); results inferred also for recursive functions (LN2020); `self` type (LN2021); linked results `(true) | (false, Refusal)`: a return that fits no alternative is LN2010, and a test of one of the locals declared from such a call narrows the others; a numeric `distinct` keeps its type through unary `-` and `math.*` functions that map a number type to itself (`abs`, `max`, `min`…) when every argument has it, and a numeric `for` over it; an integer unit with a float (`t * 0.5`, a float step) gives a float.
 L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are not fields), LN4202 (strict only, when a result needs the parameter) and LN4203; type-parameter constraints at use sites are checked after all aliases resolve. `distinct` values mix only through `as` (LN2302 when the base does not fit).
@@ -155,6 +162,8 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4024 | E | Modifier '{0}' is not allowed on {1}. (`static`/`abstract`/`override`/`readonly` on 'new'; `static`/`abstract`/`readonly` on a property; `abstract`/`override` on a field; `readonly` on a method.) |
 | LN4025 | E | Property '{0}' has no getter: it can only be assigned. |
 | LN4026 | E | 'is' uses class '{0}' before its declaration (line {1}): its table does not exist there. (v0.9: also inside a table type's test and a checked `as`; a class of another module before its `require` local is LN3014, "'m' is declared after this use".) |
+| LN4027 | E | A '@record' class gets its 'new' from its fields: it cannot write one. (v0.10) |
+| LN4028 | E | A '@record' class can only extend another '@record' class ('{0}' is not one). (v0.10) |
 | LN4101 | E | Duplicate enum value {0} in '{1}'. |
 | LN4102 | E | Enum '{0}' mixes integer and string values. |
 | LN4103 | E | Operator '{0}' on enum '{1}' requires '@flags'. |
@@ -162,6 +171,8 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4105 | E | '{0}' cannot name an enum member: it is the enum's own method ('{1}:{0}(...)'). (Reserved: `values`, `name`.) |
 | LN4106 | E | The value of enum member '{0}' must be an integer or a string. (Also: "A '@flags' enum must have integer values.") |
 | LN4107 | E | 'match' does not cover {0}: add 'when' cases for it or an 'else'. (v0.9, strict mode: a `match` without `else` on a union, an enum or a boolean.) |
+| LN4108 | E | '??' cannot be written without a closure here: its left side may be 'false' and its right side would run before the test (a call, or a field of a value that may be nil). Put one side in a local first. (v0.10: `a ?? b` is `(a or b)` when `a` is never false, `__lluna_coalesce(a, b)` when `b` can be read early, `((a) == nil and b or (a))` when `a` is simple and `b` is never false. Read early: a name, a literal, `-n`, `not`/parentheses of those, and field paths whose tables are plain table types that are never nil (no class: a field may be a getter; no `!` or cast on the way) or `?.` links; without types only names and literals. Cannot be suppressed.) |
+| LN4109 | E | This optional chain starts from a call, so this part would run even when the chain stops: put the call's result in a local first. (v0.10: from the first call on, a chain's links are helpers whose key and arguments are evaluated before the helper tests for nil, so a key or argument that calls is refused. Cannot be suppressed.) |
 | LN4201 | E | Type argument '{0}' does not satisfy the constraint '{1}'. |
 | LN4202 | E | Cannot infer type argument '{0}': give it with '::<...>'. |
 | LN4203 | E | Generic type '{0}' expects {1} type arguments, got {2}. (Calls: "Generic function '{0}' …"; a non-generic function given `::<...>`: "Function '{0}' is not generic: …".) |

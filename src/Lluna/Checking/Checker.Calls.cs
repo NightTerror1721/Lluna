@@ -24,18 +24,19 @@ namespace Lluna.Checking
             }
             TypeId fn;
             TypeId self = TypeId.None;
+            bool shorts;
             if (c.Method != null)
             {
-                self = Expr(c.Callee);
+                self = LinkTarget(c.Callee, c.Optional, out shorts);
                 Deprecation(c.Callee, self, Text(c.Method), c.Method.Span);
                 fn = Member(self, Text(c.Method), c.Method.Span);
                 self = _t.RemoveNil(self); // a nil receiver was reported by Member
             }
             else
             {
-                fn = Expr(c.Callee);
+                fn = LinkTarget(c.Callee, false, out shorts);
             }
-            return Invoke(fn, c, self, expected);
+            return ChainResult(c, Invoke(fn, c, self, expected), shorts);
         }
 
         /// <summary>

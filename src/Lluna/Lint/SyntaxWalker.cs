@@ -152,6 +152,9 @@ namespace Lluna.Lint
                 case NonNilExpr n:
                     Walk(n.Operand);
                     break;
+                case TemplateExpr t:
+                    All(t.Values);
+                    break;
             }
             Leave(node);
         }

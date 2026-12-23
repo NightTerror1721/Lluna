@@ -44,6 +44,9 @@ namespace Lluna.Emit
         private readonly Dictionary<Symbol, EnumLayout> _enums = new Dictionary<Symbol, EnumLayout>();
         private readonly HashSet<Symbol> _enumValues = new HashSet<Symbol>();
 
+        /// <summary>The file's types (null without them: <c>--!nocheck</c>, or a caller that passes none).</summary>
+        private CheckResult? _check;
+
         private Lowering(SyntaxTree tree, BindResult bind, DiagnosticBag diagnostics)
         {
             _tree = tree;
@@ -55,10 +58,10 @@ namespace Lluna.Emit
         /// <summary>The edits for <paramref name="tree"/>, in no particular order and never overlapping.</summary>
         public static List<Edit> Lower(SyntaxTree tree, BindResult bind, DiagnosticBag diagnostics,
             IReadOnlyDictionary<IsExpr, IsTest[]>? isTests = null, IReadOnlyDictionary<string, EnumLayout>? hostEnums = null,
-            IReadOnlyDictionary<ClassDecl, string>? baseExpressions = null, CheckResult? checkedMode = null)
+            IReadOnlyDictionary<ClassDecl, string>? baseExpressions = null, CheckResult? checkedMode = null, CheckResult? check = null)
         {
             var l = new Lowering(tree, bind, diagnostics)
-                { _isTests = isTests, _hostEnums = hostEnums, _baseExpressions = baseExpressions, _checked = checkedMode };
+                { _isTests = isTests, _hostEnums = hostEnums, _baseExpressions = baseExpressions, _checked = checkedMode, _check = check ?? checkedMode };
             l.Run();
             return l._edits;
         }
@@ -121,14 +124,22 @@ namespace Lluna.Emit
             switch (stat)
             {
                 case AssignStat s:
+                    if (s.Targets.Count > 0 && LeadingParen(s.Targets[0])) Replace(s.Span.Start, s.Span.Start, ";");
                     Exprs(s.Targets);
                     Exprs(s.Values);
                     break;
                 case CompoundAssignStat s:
+                    if (LeadingParen(s.Target)) Replace(s.Span.Start, s.Span.Start, ";");
                     CompoundAssignment(s);
                     break;
                 case CallStat s:
+                    if (OptionalChain.Has(s.Call))
+                    {
+                        Chain(s.Call, statement: true);
+                        break;
+                    }
                     if (s.Call is CallExpr sc && SuperCall(sc, statement: true)) break;
+                    if (LeadingParen(s.Call)) Replace(s.Span.Start, s.Span.Start, ";");
                     if (!CallStatement(s)) Expr(s.Call);
                     break;
                 case DoStat s:
@@ -176,7 +187,8 @@ namespace Lluna.Emit
                     Nested(s.Body.Body);
                     break;
                 case VarDeclStat s:
-                    Exprs(s.Values);
+                    if (s.IsPattern) Pattern(s);
+                    else Exprs(s.Values);
                     break;
                 case ReturnStat s:
                     Exprs(s.Values);
@@ -185,6 +197,29 @@ namespace Lluna.Emit
                     ClassBodies(c);
                     break;
             }
+        }
+
+        /// <summary>
+        /// Whether the lowered statement starting with <paramref name="e"/> starts with a generated <c>(</c> (an optional
+        /// chain or an interpolated string at its start): after a statement that ends in an expression, Lua would read it
+        /// as a call of that expression, so the statement gets a <c>;</c> first.
+        /// </summary>
+        private static bool LeadingParen(Expr e)
+        {
+            for (int depth = 0; depth < 256; depth++)
+            {
+                if (OptionalChain.Has(e) || e is TemplateExpr) return true;
+                switch (e)
+                {
+                    case FieldExpr f: e = f.Target; continue;
+                    case IndexExpr x: e = x.Target; continue;
+                    case CallExpr c: e = c.Callee; continue;
+                    case NonNilExpr n: e = n.Operand; continue;
+                    case CastExpr c: e = c.Operand; continue;
+                    default: return false;
+                }
+            }
+            return false;
         }
 
         private void Exprs(IReadOnlyList<Expr> list)
@@ -207,22 +242,44 @@ namespace Lluna.Emit
                     else if (_class?.BaseName != null && IsSuper(n)) Replace(n.Span, _class.BaseName);
                     return;
                 case FieldExpr f:
+                    if (OptionalChain.Has(f))
+                    {
+                        Chain(f, statement: false);
+                        return;
+                    }
                     if (EnumConstant(f)) return;
                     Expr(f.Target);
+                    KeywordField(f);
                     return;
                 case IndexExpr x:
+                    if (OptionalChain.Has(x))
+                    {
+                        Chain(x, statement: false);
+                        return;
+                    }
                     Expr(x.Target);
                     Expr(x.Key);
                     return;
                 case CallExpr c:
+                    if (OptionalChain.Has(c))
+                    {
+                        Chain(c, statement: false);
+                        return;
+                    }
                     if (IsAssertNever(c))
                     {
                         if (!NeverCheck(c)) Replace(c.Span, "nil"); // never returns: a compile-time check only
                         return;
                     }
-                    if (EnumMethod(c) || SuperCall(c, statement: false)) return;
+                    if (EnumMethod(c) || SuperCall(c, statement: false) || KeywordMethod(c)) return;
                     Expr(c.Callee);
                     Exprs(c.Arguments);
+                    return;
+                case FunctionExpr f when f.IsArrow:
+                    Arrow(f);
+                    return;
+                case TemplateExpr te:
+                    Template(te);
                     return;
                 case FunctionExpr f:
                     ParamChecks(f.Body, "anonymous function");
@@ -231,9 +288,13 @@ namespace Lluna.Emit
                 case TableExpr t:
                     foreach (TableField f in t.Fields)
                     {
+                        if (f.Name != null && IsKeyword(f.Name)) Replace(f.Name.Span, KeywordKey(Text(f.Name)));
                         Expr(f.Key);
                         Expr(f.Value);
                     }
+                    return;
+                case BinaryExpr b when b.Op == TokenKind.QuestionQuestion:
+                    Coalesce(b);
                     return;
                 case BinaryExpr b:
                     Expr(b.Left);
@@ -378,7 +439,7 @@ namespace Lluna.Emit
                 if (target is FieldExpr f)
                 {
                     head = "do local __lluna_o = " + OneLine(LoweredText(f.Target)) + " ";
-                    place = "__lluna_o." + Text(f.Name);
+                    place = "__lluna_o" + (TokenKinds.IsReservedWord(Text(f.Name)) ? KeywordKey(Text(f.Name)) : "." + Text(f.Name));
                 }
                 else
                 {
@@ -399,7 +460,7 @@ namespace Lluna.Emit
         }
 
         /// <summary>Generated text goes on the statement's line: a target written over several lines is joined.</summary>
-        private static string OneLine(string text) => text.IndexOf('\n') < 0 && text.IndexOf('\r') < 0 ? text : text.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ');
+        private static string OneLine(string text) => JoinLines(text);
 
         private static bool HasCall(Expr? e)
         {
@@ -417,6 +478,10 @@ namespace Lluna.Emit
                 case TableExpr t:
                     foreach (TableField tf in t.Fields)
                         if (HasCall(tf.Key) || HasCall(tf.Value)) return true;
+                    return false;
+                case TemplateExpr te:
+                    foreach (Expr v in te.Values)
+                        if (HasCall(v)) return true;
                     return false;
                 default: return false;
             }

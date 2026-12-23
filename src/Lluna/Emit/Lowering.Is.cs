@@ -13,7 +13,7 @@ namespace Lluna.Emit
     /// </summary>
     internal sealed partial class Lowering
     {
-        private bool _needsIsHelper;
+        private bool _needsIsHelper, _needsRangeHelper;
         private IReadOnlyDictionary<IsExpr, IsTest[]>? _isTests;
 
         /// <summary>The tests of <paramref name="i"/> (from the checker, or syntactic without one); null after reporting.</summary>
@@ -89,6 +89,9 @@ namespace Lluna.Emit
                     return ("(" + G("type") + "(", ") == \"" + t.Text + "\")");
                 case IsTestKind.MathType:
                     return ("(" + G("math.type") + "(", ") == \"" + t.Text + "\")");
+                case IsTestKind.Range:
+                    _needsRangeHelper = true;
+                    return ("__lluna_inrange(", ", " + t.Text + ")");
                 default:
                     return ("(", " == " + t.Text + ")");
             }
@@ -270,6 +273,13 @@ namespace Lluna.Emit
             return tests.ToArray();
         }
 
+        /// <summary>A bound as Lua text, without the spaces a negative one may have (<c>- 1</c> → <c>-1</c>).</summary>
+        private string BoundText(LiteralType bound)
+        {
+            string text = _src.ToString(bound.Span);
+            return text.Length > 0 && text[0] == '-' ? "-" + text.Substring(1).Trim() : text;
+        }
+
         private bool Syntactic(TypeNode type, List<IsTest> tests)
         {
             switch (type)
@@ -283,6 +293,14 @@ namespace Lluna.Emit
                 case LiteralType l:
                     tests.Add(new IsTest(IsTestKind.Equals, _src.ToString(l.Span)));
                     return true;
+                case RangeType r when r.Element is NamedType b && b.Path.Count == 1 && b.TypeArgs.Count == 0:
+                {
+                    string name = Text(b.Path[0]);
+                    if (name != "integer" && name != "float" && name != "number") return false;
+                    string kind = name == "number" ? "nil" : "\"" + name + "\"";
+                    tests.Add(new IsTest(IsTestKind.Range, BoundText(r.Low) + ", " + BoundText(r.High) + ", " + kind));
+                    return true;
+                }
                 case NamedType n when n.Path.Count == 1 && n.TypeArgs.Count == 0:
                 {
                     string name = Text(n.Path[0]);
@@ -321,7 +339,11 @@ namespace Lluna.Emit
             string helper = !_needsIsHelper ? "" :
                 "local function __lluna_is(v, c) local m, i = " + G("getmetatable") + "(v), 0 while m and i < 64 do if m == c then return true end " +
                 "local p = " + G("getmetatable") + "(m) m = p and " + G("rawget") + "(p, \"__index\") i = i + 1 end return false end ";
-            helper += structured + casts + CheckedHelpers();
+            string checks = CheckedHelpers();
+            if (_needsRangeHelper)
+                helper += "local function __lluna_inrange(v, lo, hi, k) if k then if " + G("math.type") + "(v) ~= k then return false end " +
+                    "elseif " + G("type") + "(v) ~= \"number\" then return false end return v >= lo and v <= hi end ";
+            helper += structured + casts + checks + SugarHelpers();
             if (_runtime.Count == 0 && helper.Length == 0) return;
             var sb = new StringBuilder();
             foreach (var pair in _runtime) sb.Append("local ").Append(pair.Key).Append(" = ").Append(pair.Value).Append(' ');

@@ -117,6 +117,19 @@ namespace Lluna.Syntax
 
         private NameNode ExpectName() => new NameNode(Expect(TokenKind.Name).Span);
 
+        /// <summary>
+        /// A field or method name: in Lluna files also a reserved word (<c>t.end</c>, v0.10), lowered to <c>t["end"]</c>; only
+        /// on the line of the dot, so that a half-written <c>t.</c> does not take the next line's <c>end</c>.
+        /// </summary>
+        private NameNode ExpectFieldName()
+        {
+            if (Lluna && TokenKinds.IsReservedWord(Kind) && !Current.StartsLine) return new NameNode(Advance().Span);
+            return ExpectName();
+        }
+
+        /// <summary>Whether <paramref name="b"/> starts right where <paramref name="a"/> ends (<c>?.</c>, <c>?:</c>).</summary>
+        private static bool Adjacent(Token a, Token b) => a.Span.End == b.Span.Start;
+
         private bool IsWord(Token t, string word)
         {
             if (t.Kind != TokenKind.Name || t.Span.Length != word.Length) return false;
@@ -648,7 +661,34 @@ namespace Lluna.Syntax
             }
             if (Lluna && Kind == TokenKind.Name && IsDeclarationWord(0) && IsNameOnSameLine(1))
                 return ParseDeclarationBody(start, Array.Empty<AttributeNode>(), ExportMode.Local);
+            if (Lluna && Kind == TokenKind.OpenBrace)
+                return ParseLocalPattern(start);
             return ParseVarDecl(start, false);
+        }
+
+        /// <summary><c>local '{' Name [':' type] {',' Name [':' type]} '}' '=' exp</c> (v0.10): fields of one value.</summary>
+        private Stat ParseLocalPattern(int start)
+        {
+            Token open = Advance(); // {
+            var names = new List<AttName>();
+            do
+            {
+                if (Kind == TokenKind.CloseBrace) break; // trailing comma
+                int nameStart = Current.Span.Start;
+                NameNode name = ExpectName();
+                TypeNode? type = ParseOptionalAnnotation();
+                names.Add(new AttName(From(nameStart), name, null, type));
+            } while (Accept(TokenKind.Comma));
+            ExpectMatch(TokenKind.CloseBrace, open);
+            TextSpan pattern = From(open.Span.Start);
+            if (names.Count == 0) throw Error(1040, pattern, "A destructuring 'local { … }' needs at least one name.");
+            Expect(TokenKind.Equal);
+            Expr value = ParseExpr();
+            if (Kind == TokenKind.Comma)
+                throw Error(1040, Current.Span, "A destructuring 'local { … } = e' takes exactly one value.");
+            var decl = new VarDeclStat(From(start), false, null, names, new[] { value }, true) { Pattern = pattern };
+            _lowerings.Add(decl);
+            return decl;
         }
 
         private bool IsGlobalStart(Token next) =>
@@ -767,6 +807,8 @@ namespace Lluna.Syntax
 
         private Expr CheckAssignable(Expr e)
         {
+            if ((e is IndexExpr || e is FieldExpr) && OptionalChain.Has(e))
+                throw Error(1039, e.Span, "An optional chain ('?.') cannot be assigned to.");
             if (e is NameExpr || e is IndexExpr || e is FieldExpr) return e;
             throw Error(1014, e.Span, "Syntax error near '" + _source.ToString(e.Span) + "'.");
         }
@@ -942,6 +984,7 @@ namespace Lluna.Syntax
                     left = right = 3; return true;
                 case TokenKind.And: left = right = 2; return true;
                 case TokenKind.Or: left = right = 1; return true;
+                case TokenKind.QuestionQuestion: left = right = 1; return true; // never mixed with 'and'/'or' (LN1038)
                 default: left = right = 0; return false;
             }
         }
@@ -971,12 +1014,26 @@ namespace Lluna.Syntax
                     TokenKind op = Advance().Kind;
                     Expr right = ParseSubExpr(rp);
                     left = new BinaryExpr(From(start), op, left, right);
+                    if (op == TokenKind.QuestionQuestion || op == TokenKind.And || op == TokenKind.Or) Coalescing((BinaryExpr)left);
                 }
                 return left;
             }
             finally
             {
                 Leave();
+            }
+        }
+
+        /// <summary>LN1038: <c>??</c> next to <c>and</c>/<c>or</c> without parentheses (which one binds first is not obvious).</summary>
+        private void Coalescing(BinaryExpr b)
+        {
+            bool coalesce = b.Op == TokenKind.QuestionQuestion;
+            foreach (Expr side in new[] { b.Left, b.Right })
+            {
+                if (!(side is BinaryExpr o)) continue;
+                bool mixed = coalesce ? o.Op == TokenKind.And || o.Op == TokenKind.Or : o.Op == TokenKind.QuestionQuestion;
+                if (mixed)
+                    _diagnostics.Error(1038, b.Span, "Cannot mix '??' with 'and'/'or' without parentheses: write '(a ?? b) or c' or 'a ?? (b or c)'.");
             }
         }
 
@@ -1040,9 +1097,119 @@ namespace Lluna.Syntax
                     FunctionBody body = ParseFunctionBody(start);
                     return new FunctionExpr(From(start), body);
                 }
+                case TokenKind.TemplateString:
+                case TokenKind.TemplateHead:
+                    return ParseTemplate();
+                case TokenKind.OpenParen when Lluna:
+                    return TryParseArrow() ?? ParseSuffixedExpr();
                 default:
                     return ParseSuffixedExpr();
             }
+        }
+
+        /// <summary><c>`text{exp}text`</c> (v0.10).</summary>
+        private Expr ParseTemplate()
+        {
+            int start = Current.Span.Start;
+            var pieces = new List<TextSpan>();
+            var values = new List<Expr>();
+            Token first = Advance();
+            pieces.Add(first.Span);
+            if (first.Kind == TokenKind.TemplateHead)
+            {
+                while (true)
+                {
+                    if (Kind == TokenKind.TemplateMiddle || Kind == TokenKind.TemplateTail)
+                        throw Error(1037, TextSpan.FromBounds(LastEnd - 1, Current.Span.Start + 1),
+                            "Empty '{}' in an interpolated string: write '\\{' for a brace.");
+                    values.Add(ParseExpr());
+                    if (Kind == TokenKind.TemplateMiddle)
+                    {
+                        pieces.Add(Advance().Span);
+                        continue;
+                    }
+                    if (Kind == TokenKind.TemplateTail)
+                    {
+                        pieces.Add(Advance().Span);
+                        break;
+                    }
+                    throw Error(1010, Current.Span, "Expected '}' to end the expression in the interpolated string, found " + Describe(Current) + ".");
+                }
+            }
+            var e = new TemplateExpr(From(start), pieces, values);
+            _lowerings.Add(e);
+            return e;
+        }
+
+        /// <summary>
+        /// <c>'(' [parlist] ')' [':' rettype] '=>' exp</c> (v0.10), a function returning <c>exp</c>; null (nothing read)
+        /// when the parenthesis does not start one (it is then a parenthesized expression).
+        /// </summary>
+        private Expr? TryParseArrow()
+        {
+            int close = MatchingParen(_pos);
+            if (close < 0) return null;
+            TokenKind after = _tokens[close + 1].Kind;
+            if (after != TokenKind.Arrow && after != TokenKind.Colon) return null;
+            int pos = _pos, diagnostics = _diagnostics.Count, erasures = _erasures.Count, lowerings = _lowerings.Count, separators = _separators.Count;
+            int start = Current.Span.Start;
+            List<Param> parameters;
+            ReturnType? returns = null;
+            Token open = Advance();
+            try
+            {
+                parameters = ParseParamList(typeOnly: false);
+                ExpectMatch(TokenKind.CloseParen, open);
+                if (Kind == TokenKind.Colon)
+                {
+                    int colon = Current.Span.Start;
+                    Advance();
+                    returns = ParseReturnType();
+                    Erase(colon, LastEnd);
+                }
+                if (Kind != TokenKind.Arrow) throw new SyntaxError();
+            }
+            catch (SyntaxError) when (after == TokenKind.Colon)
+            {
+                // '(x):m()': a method call on a parenthesized expression
+                _pos = pos;
+                _diagnostics.Truncate(diagnostics);
+                _erasures.RemoveRange(erasures, _erasures.Count - erasures);
+                _lowerings.RemoveRange(lowerings, _lowerings.Count - lowerings);
+                _separators.RemoveRange(separators, _separators.Count - separators);
+                return null;
+            }
+            int headerEnd = LastEnd;
+            Token arrow = Expect(TokenKind.Arrow);
+            bool outer = _inVarargFunction, outerDefault = _inDefault;
+            _inVarargFunction = parameters.Count > 0 && parameters[parameters.Count - 1].IsVararg;
+            _inDefault = false;
+            Expr value;
+            try { value = ParseExpr(); }
+            finally
+            {
+                _inVarargFunction = outer;
+                _inDefault = outerDefault;
+            }
+            var ret = new ReturnStat(value.Span, new[] { value });
+            var block = new Block(value.Span, Array.Empty<Stat>(), ret);
+            var body = new FunctionBody(From(start), Array.Empty<TypeParam>(), parameters, returns, block) { HeaderEnd = headerEnd };
+            var f = new FunctionExpr(From(start), body) { ArrowAt = arrow.Span.Start };
+            _lowerings.Add(f);
+            return f;
+        }
+
+        /// <summary>Index of the ')' that closes the '(' at token <paramref name="open"/>; -1 when there is none.</summary>
+        private int MatchingParen(int open)
+        {
+            int depth = 0;
+            for (int i = open; i < _tokens.Count - 1; i++)
+            {
+                TokenKind k = _tokens[i].Kind;
+                if (k == TokenKind.OpenParen) depth++;
+                else if (k == TokenKind.CloseParen && --depth == 0) return i;
+            }
+            return -1;
         }
 
         private Expr ParsePrimaryExpr()
@@ -1068,11 +1235,38 @@ namespace Lluna.Syntax
             {
                 switch (Kind)
                 {
+                    case TokenKind.Question when Lluna && Adjacent(Current, PeekToken()) &&
+                                                 (PeekToken().Kind == TokenKind.Dot || PeekToken().Kind == TokenKind.Colon):
+                    {
+                        // v0.10 optional chain: '?.name', '?.[key]', '?:m(args)'
+                        int q = Current.Span.Start;
+                        Advance(); // ?
+                        if (Kind == TokenKind.Colon)
+                        {
+                            e = ParseMethodCall(start, e, q);
+                            break;
+                        }
+                        Advance(); // .
+                        if (Kind == TokenKind.OpenBracket)
+                        {
+                            Advance();
+                            Expr key = ParseExpr();
+                            Expect(TokenKind.CloseBracket);
+                            e = new IndexExpr(From(start), e, key) { OptionalAt = q };
+                        }
+                        else
+                        {
+                            NameNode name = ExpectFieldName();
+                            e = new FieldExpr(From(start), e, name) { DotAt = q, OptionalAt = q };
+                        }
+                        _lowerings.Add(e);
+                        break;
+                    }
                     case TokenKind.Dot:
                     {
-                        Advance();
-                        NameNode name = ExpectName();
-                        e = new FieldExpr(From(start), e, name);
+                        int dot = Advance().Span.Start;
+                        NameNode name = ExpectFieldName();
+                        e = new FieldExpr(From(start), e, name) { DotAt = dot };
                         break;
                     }
                     case TokenKind.OpenBracket:
@@ -1084,27 +1278,23 @@ namespace Lluna.Syntax
                         break;
                     }
                     case TokenKind.Colon:
-                    {
-                        Advance();
-                        NameNode method = ExpectName();
-                        IReadOnlyList<TypeNode> typeArgs = ParseOptionalCallTypeArgs();
-                        List<Expr> args = ParseCallArgs();
-                        e = new CallExpr(From(start), e, method, typeArgs, args);
+                        e = ParseMethodCall(start, e, -1);
                         break;
-                    }
                     case TokenKind.ColonColon when Lluna && PeekToken().Kind == TokenKind.Less:
                     {
                         IReadOnlyList<TypeNode> typeArgs = ParseOptionalCallTypeArgs();
+                        int argsStart = Current.Span.Start;
                         List<Expr> args = ParseCallArgs();
-                        e = new CallExpr(From(start), e, null, typeArgs, args);
+                        e = new CallExpr(From(start), e, null, typeArgs, args) { ArgsSpan = From(argsStart) };
                         break;
                     }
                     case TokenKind.OpenParen:
                     case TokenKind.String:
                     case TokenKind.OpenBrace:
                     {
+                        int argsStart = Current.Span.Start;
                         List<Expr> args = ParseCallArgs();
-                        e = new CallExpr(From(start), e, null, Array.Empty<TypeNode>(), args);
+                        e = new CallExpr(From(start), e, null, Array.Empty<TypeNode>(), args) { ArgsSpan = From(argsStart) };
                         break;
                     }
                     case TokenKind.Bang when Lluna:
@@ -1116,6 +1306,20 @@ namespace Lluna.Syntax
                         return e;
                 }
             }
+        }
+
+        /// <summary><c>':' Name [typeargs] args</c>; <paramref name="optional"/> is the position of the <c>?</c> of <c>?:</c> (or -1).</summary>
+        private CallExpr ParseMethodCall(int start, Expr target, int optional)
+        {
+            int colon = Advance().Span.Start;
+            NameNode method = ExpectFieldName();
+            IReadOnlyList<TypeNode> typeArgs = ParseOptionalCallTypeArgs();
+            int argsStart = Current.Span.Start;
+            List<Expr> args = ParseCallArgs();
+            var call = new CallExpr(From(start), target, method, typeArgs, args)
+                { ColonAt = optional >= 0 ? optional : colon, OptionalAt = optional, ArgsSpan = From(argsStart) };
+            if (optional >= 0 || TokenKinds.IsReservedWord(_tokens[IndexAt(method.Span.Start)].Kind)) _lowerings.Add(call);
+            return call;
         }
 
         /// <summary><c>::&lt;T, U&gt;</c> before call arguments; erased.</summary>
@@ -1169,9 +1373,9 @@ namespace Lluna.Syntax
                     Expr value = ParseExpr();
                     fields.Add(new TableField(From(fieldStart), TableFieldKind.Keyed, key, null, value));
                 }
-                else if (Kind == TokenKind.Name && PeekToken().Kind == TokenKind.Equal)
+                else if ((Kind == TokenKind.Name || Lluna && TokenKinds.IsReservedWord(Kind)) && PeekToken().Kind == TokenKind.Equal)
                 {
-                    NameNode name = ExpectName();
+                    NameNode name = ExpectFieldName();
                     Advance(); // =
                     Expr value = ParseExpr();
                     fields.Add(new TableField(From(fieldStart), TableFieldKind.Named, null, name, value));
@@ -1345,11 +1549,31 @@ namespace Lluna.Syntax
                             path.Add(ExpectName());
                         return new TypeofType(From(start), path);
                     }
-                    return ParseNamedType();
+                    NamedType named = ParseNamedType();
+                    if (IsWord("range") && !Current.StartsLine && StartsBound(PeekToken()))
+                    {
+                        Advance();
+                        LiteralType low = ParseBound();
+                        Expect(TokenKind.DotDot);
+                        LiteralType high = ParseBound();
+                        return new RangeType(From(start), named, low, high);
+                    }
+                    return named;
                 }
                 default:
                     throw Error(1022, Current.Span, "Expected a type, found " + Describe(Current) + ".");
             }
+        }
+
+        private static bool StartsBound(Token t) => t.Kind == TokenKind.Number || t.Kind == TokenKind.Minus;
+
+        /// <summary>A bound of a range: <c>['-'] Number</c>.</summary>
+        private LiteralType ParseBound()
+        {
+            int start = Current.Span.Start;
+            Accept(TokenKind.Minus);
+            Expect(TokenKind.Number);
+            return new LiteralType(From(start), LiteralKind.Number);
         }
 
         private static bool StartsType(Token t)
@@ -1532,10 +1756,11 @@ namespace Lluna.Syntax
                 }
                 else
                 {
-                    Modifiers mods = IsWord("readonly") && PeekToken().Kind == TokenKind.Name && AcceptWord("readonly")
+                    Modifiers mods = IsWord("readonly") && (PeekToken().Kind == TokenKind.Name || TokenKinds.IsReservedWord(PeekToken().Kind)) &&
+                                     AcceptWord("readonly")
                         ? Modifiers.Readonly
                         : Modifiers.None;
-                    NameNode name = ExpectName();
+                    NameNode name = ExpectFieldName();
                     bool optional = Accept(TokenKind.Question);
                     Expect(TokenKind.Colon);
                     TypeNode type = ParseType();

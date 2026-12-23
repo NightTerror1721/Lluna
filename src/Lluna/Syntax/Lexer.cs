@@ -21,6 +21,9 @@ namespace Lluna.Syntax
 
         private readonly bool _compound;
 
+        /// <summary>Open interpolated strings: for each, the depth of '{' inside its current embedded expression.</summary>
+        private readonly List<int> _templates = new List<int>();
+
         /// <summary>A lexer; <paramref name="compound"/> lexes the Lluna compound assignment tokens (<c>+=</c>…), off for plain Lua.</summary>
         public Lexer(SourceText source, DiagnosticBag diagnostics, bool compound = false)
         {
@@ -150,7 +153,11 @@ namespace Lluna.Syntax
                     }
                     return Single(TokenKind.OpenBracket);
                 }
-                case '=': return Peek(1) == '=' ? Double(TokenKind.EqualEqual) : Single(TokenKind.Equal);
+                case '=':
+                    if (Peek(1) == '=') return Double(TokenKind.EqualEqual);
+                    return _compound && Peek(1) == '>' ? Double(TokenKind.Arrow) : Single(TokenKind.Equal);
+                case '`' when _compound:
+                    return LexTemplate(s, opening: true);
                 case '<':
                     if (Peek(1) == '=') return Double(TokenKind.LessEqual);
                     if (Peek(1) == '<') return Double(TokenKind.LessLess);
@@ -181,13 +188,21 @@ namespace Lluna.Syntax
                 case '|': return Single(TokenKind.Pipe);
                 case '(': return Single(TokenKind.OpenParen);
                 case ')': return Single(TokenKind.CloseParen);
-                case '{': return Single(TokenKind.OpenBrace);
-                case '}': return Single(TokenKind.CloseBrace);
+                case '{':
+                    if (_templates.Count > 0) _templates[_templates.Count - 1]++;
+                    return Single(TokenKind.OpenBrace);
+                case '}':
+                    if (_templates.Count > 0)
+                    {
+                        if (_templates[_templates.Count - 1] == 0) return LexTemplate(s, opening: false);
+                        _templates[_templates.Count - 1]--;
+                    }
+                    return Single(TokenKind.CloseBrace);
                 case ']': return Single(TokenKind.CloseBracket);
                 case ';': return Single(TokenKind.Semicolon);
                 case ',': return Single(TokenKind.Comma);
                 case '!': return Single(TokenKind.Bang);
-                case '?': return Single(TokenKind.Question);
+                case '?': return _compound && Peek(1) == '?' ? Double(TokenKind.QuestionQuestion) : Single(TokenKind.Question);
                 case '@': return Single(TokenKind.At);
             }
 
@@ -364,6 +379,53 @@ namespace Lluna.Syntax
                 if (c == '\\')
                 {
                     LexEscape();
+                    continue;
+                }
+                _pos++;
+            }
+        }
+
+        /// <summary>
+        /// A piece of an interpolated string (v0.10), from its <c>`</c> (<paramref name="opening"/>) or from the <c>}</c>
+        /// that ends an embedded expression, to the next <c>{</c> (an expression follows) or the closing <c>`</c>. Line
+        /// breaks are part of the text; escapes are Lua's plus <c>\`</c>, <c>\{</c> and <c>\}</c>.
+        /// </summary>
+        private Token LexTemplate(int start, bool opening)
+        {
+            _pos++; // '`' or '}'
+            while (true)
+            {
+                int c = Peek();
+                if (c < 0)
+                {
+                    _diagnostics.Error(1002, TextSpan.FromBounds(start, _pos), "Unfinished interpolated string.");
+                    if (!opening) _templates.RemoveAt(_templates.Count - 1);
+                    return Make(opening ? TokenKind.TemplateString : TokenKind.TemplateTail, start, _pos);
+                }
+                if (c == '`')
+                {
+                    _pos++;
+                    if (!opening) _templates.RemoveAt(_templates.Count - 1);
+                    return Make(opening ? TokenKind.TemplateString : TokenKind.TemplateTail, start, _pos);
+                }
+                if (c == '{')
+                {
+                    _pos++;
+                    if (opening) _templates.Add(0);
+                    return Make(opening ? TokenKind.TemplateHead : TokenKind.TemplateMiddle, start, _pos);
+                }
+                if (c == '\\')
+                {
+                    int next = Peek(1);
+                    if (next == '`' || next == '{' || next == '}') _pos += 2;
+                    else LexEscape();
+                    continue;
+                }
+                if (IsNewline(c))
+                {
+                    bool seen = _lineBreakSeen;
+                    SkipNewline();
+                    _lineBreakSeen = seen; // inside a token: not a break between tokens
                     continue;
                 }
                 _pos++;

@@ -344,6 +344,13 @@ namespace Lluna.Syntax
         public IReadOnlyList<AttName> Names { get; }
         public IReadOnlyList<Expr> Values { get; }
         public bool HasAssign { get; }
+
+        /// <summary>
+        /// <c>local { x, z } = e</c> (v0.10): each name is the field of that name of the single value; the span of the
+        /// pattern's braces.
+        /// </summary>
+        public TextSpan Pattern { get; internal set; }
+        public bool IsPattern => Pattern.Length > 0;
     }
 
     /// <summary><c>global [attrib] *</c>.</summary>
@@ -707,6 +714,10 @@ namespace Lluna.Syntax
 
         public Expr Target { get; }
         public Expr Key { get; }
+
+        /// <summary>Position of the <c>?</c> of <c>obj?.[key]</c> (v0.10 optional chain); -1 for a plain index.</summary>
+        public int OptionalAt { get; internal set; } = -1;
+        public bool Optional => OptionalAt >= 0;
     }
 
     /// <summary><c>obj.name</c>.</summary>
@@ -720,6 +731,13 @@ namespace Lluna.Syntax
 
         public Expr Target { get; }
         public NameNode Name { get; }
+
+        /// <summary>Position of the <c>.</c> (or of the <c>?</c> of <c>?.</c>).</summary>
+        public int DotAt { get; internal set; } = -1;
+
+        /// <summary>Position of the <c>?</c> of <c>obj?.name</c> (v0.10 optional chain); -1 for a plain field.</summary>
+        public int OptionalAt { get; internal set; } = -1;
+        public bool Optional => OptionalAt >= 0;
     }
 
     /// <summary><c>f::&lt;T&gt;(args)</c> or <c>obj:m::&lt;T&gt;(args)</c> (<see cref="Method"/> set).</summary>
@@ -738,12 +756,105 @@ namespace Lluna.Syntax
         public NameNode? Method { get; }
         public IReadOnlyList<TypeNode> TypeArgs { get; }
         public IReadOnlyList<Expr> Arguments { get; }
+
+        /// <summary>Position of the <c>:</c> of a method call (or of the <c>?</c> of <c>?:</c>); -1 otherwise.</summary>
+        public int ColonAt { get; internal set; } = -1;
+
+        /// <summary>Position of the <c>?</c> of <c>obj?:m()</c> (v0.10 optional chain); -1 otherwise.</summary>
+        public int OptionalAt { get; internal set; } = -1;
+        public bool Optional => OptionalAt >= 0;
+
+        /// <summary>Span of the arguments: <c>(…)</c>, a string or a table constructor.</summary>
+        public TextSpan ArgsSpan { get; internal set; }
     }
 
     public sealed class FunctionExpr : Expr
     {
         public FunctionExpr(TextSpan span, FunctionBody body) : base(span) => Body = body;
         public FunctionBody Body { get; }
+
+        /// <summary>Position of the <c>=&gt;</c> of a short function <c>(x) =&gt; e</c> (v0.10); -1 for <c>function … end</c>.</summary>
+        public int ArrowAt { get; internal set; } = -1;
+        public bool IsArrow => ArrowAt >= 0;
+    }
+
+    /// <summary>Optional chains (v0.10): <c>a?.b.c</c> is one chain of links (fields, indexes, calls) on <c>a</c>.</summary>
+    public static class OptionalChain
+    {
+        /// <summary>The expression a link applies to (null when <paramref name="e"/> is not a link).</summary>
+        public static Expr? TargetOf(Expr e) =>
+            e is FieldExpr f ? f.Target : e is IndexExpr x ? x.Target : e is CallExpr c ? c.Callee : null;
+
+        /// <summary>Whether <paramref name="e"/> or a link below it (down to the chain's base) is optional.</summary>
+        public static bool Has(Expr e)
+        {
+            for (Expr? x = e; x != null; x = TargetOf(x))
+                if (x is FieldExpr f && f.Optional || x is IndexExpr i && i.Optional || x is CallExpr c && c.Optional) return true;
+            return false;
+        }
+
+        public static bool IsOptional(Expr e) => e is FieldExpr f && f.Optional || e is IndexExpr i && i.Optional || e is CallExpr c && c.Optional;
+    }
+
+    /// <summary>Expressions the generated code may read twice, or read early (v0.10 <c>?.</c>, <c>??</c>, <c>local { }</c>).</summary>
+    public static class SimpleExpr
+    {
+        /// <summary>
+        /// A name, a literal, or fields and indexes (with a literal or name key) of one, possibly in parentheses, cast or
+        /// asserted non-nil: reading it again calls nothing (but <c>__index</c>) and gives the same value.
+        /// </summary>
+        public static bool Is(Expr e)
+        {
+            for (int depth = 0; depth < 64; depth++)
+            {
+                switch (e)
+                {
+                    case NameExpr _:
+                    case LiteralExpr _:
+                        return true;
+                    case FieldExpr f:
+                        e = f.Target;
+                        continue;
+                    case IndexExpr x:
+                        if (!(x.Key is LiteralExpr || x.Key is NameExpr)) return false;
+                        e = x.Target;
+                        continue;
+                    case ParenExpr p:
+                        e = p.Inner;
+                        continue;
+                    case CastExpr c:
+                        e = c.Operand;
+                        continue;
+                    case NonNilExpr n:
+                        e = n.Operand;
+                        continue;
+                    case UnaryExpr u when u.Op == TokenKind.Not:
+                        e = u.Operand;
+                        continue;
+                    case UnaryExpr u when u.Op == TokenKind.Minus && u.Operand is LiteralExpr:
+                        return true; // a negative number
+                    default:
+                        return false;
+                }
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// <c>`text{e}text`</c> (v0.10): <see cref="Pieces"/> are the string's tokens (one for a string without expressions,
+    /// else head, middles and tail), <see cref="Values"/> the embedded expressions between them.
+    /// </summary>
+    public sealed class TemplateExpr : Expr
+    {
+        public TemplateExpr(TextSpan span, IReadOnlyList<TextSpan> pieces, IReadOnlyList<Expr> values) : base(span)
+        {
+            Pieces = pieces;
+            Values = values;
+        }
+
+        public IReadOnlyList<TextSpan> Pieces { get; }
+        public IReadOnlyList<Expr> Values { get; }
     }
 
     public enum TableFieldKind : byte
@@ -874,6 +985,21 @@ namespace Lluna.Syntax
     {
         public LiteralType(TextSpan span, LiteralKind kind) : base(span) => Kind = kind;
         public LiteralKind Kind { get; }
+    }
+
+    /// <summary><c>integer range 0 .. 255</c> (plan §12.6): a base type and two literal bounds.</summary>
+    public sealed class RangeType : TypeNode
+    {
+        public RangeType(TextSpan span, TypeNode element, LiteralType low, LiteralType high) : base(span)
+        {
+            Element = element;
+            Low = low;
+            High = high;
+        }
+
+        public TypeNode Element { get; }
+        public LiteralType Low { get; }
+        public LiteralType High { get; }
     }
 
     public sealed class ArrayType : TypeNode
