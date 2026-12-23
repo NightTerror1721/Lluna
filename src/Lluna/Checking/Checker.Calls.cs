@@ -785,7 +785,7 @@ namespace Lluna.Checking
             TypePack? declared = body.Returns != null ? _resolver.Pack(body.Returns) : inferResults ? null : context?.Results;
             if (body.Returns == null && declared is TypePack ctx && IsVoid(ctx)) declared = null; // a callback may return a value where void is expected
             FuncParam[] parameters = ps.ToArray();
-            var shape = new BodyShape(body, declared, vararg, self, paramSymbols, span, _ctorPending);
+            var shape = new BodyShape(body, declared, vararg, self, paramSymbols, span, _ctorPending) { Prepass = method != null && _methodPrepass > 0 };
             _ctorPending = null;
             Recursion? self2 = null;
             if (recursive != null) self2 = new Recursion(recursive);
@@ -870,6 +870,9 @@ namespace Lluna.Checking
             public readonly TextSpan Span;
             public readonly ClassInfo? Constructor;
 
+            /// <summary>A class method's first passes (<see cref="Checker.CheckClass"/>): returns of unknown results do not count.</summary>
+            public bool Prepass;
+
             /// <summary>A method of a module table whose results are being inferred: <c>self</c> is the table as it is now.</summary>
             public Symbol? SelfOwner;
         }
@@ -918,6 +921,13 @@ namespace Lluna.Checking
                     if (!_fn.Tainted.Contains(i)) (AnyLike(_fn.Returns[i]) ? vague : kept).Add(_fn.Returns[i]);
                 if (kept.Count == 0 && _flow.Unreachable) kept = vague;
                 results = kept.Count == 0 && _flow.Unreachable ? (TypePack?)null : MergeReturns(kept, !_flow.Unreachable);
+            }
+            else if (b.Prepass)
+            {
+                // a sibling method whose results are not known yet gives an error: such returns wait for the next pass
+                var kept = new List<TypePack>();
+                foreach (TypePack r in _fn.Returns) if (!HasError(r)) kept.Add(r);
+                results = kept.Count == 0 && _fn.Returns.Count > 0 ? UnknownResults : MergeReturns(kept, !_flow.Unreachable);
             }
             else
             {
@@ -974,6 +984,17 @@ namespace Lluna.Checking
             TypePack again = first;
             Speculate(() => again = Body(b, null)!.Value);
             return SamePack(again, first) ? first : again;
+        }
+
+        /// <summary>The results of a pending class method before its first pass gives them.</summary>
+        private TypePack UnknownResults => new TypePack(System.Array.Empty<TypeId>(), _t.Error);
+
+        private bool IsUnknownResults(TypePack p) => p.Count == 0 && p.Tail == _t.Error;
+
+        private bool HasError(TypePack p)
+        {
+            foreach (TypeId t in p.Types) if (_t.Resolve(t) == _t.Error) return true;
+            return p.HasTail && _t.Resolve(p.Tail) == _t.Error;
         }
 
         private bool AnyLike(TypePack p)

@@ -306,27 +306,35 @@ namespace Lluna.Emit
             }
             for (int a = 0; a < s.Arms.Count; a++)
             {
+                // the cases stay where they are (lowered in place, so their lines do not move): 'when 1, is T then' →
+                // 'if m == (1) or <T test on m> then'
                 MatchArm arm = s.Arms[a];
-                var sb = new StringBuilder(a == 0 ? "if " : "elseif ");
+                string keyword = a == 0 ? "if " : "elseif ";
+                int at = arm.Head.Start;
+                bool open = false; // a value case's '(' waits for its ')'
                 for (int k = 0; k < arm.Cases.Count; k++)
                 {
                     MatchCase c = arm.Cases[k];
-                    if (k > 0) sb.Append(" or ");
+                    string lead = (open ? ")" : "") + (k == 0 ? keyword : " or ");
                     if (c.Test != null)
                     {
                         IsTest[]? tests = TestsOf(c.Test);
-                        sb.Append(tests != null ? IsCondition(tests, operand) : "false");
+                        Replace(at, c.Span.End, lead + (tests != null ? IsCondition(tests, operand) : "false"));
+                        at = c.Span.End;
+                        open = false;
                     }
                     else
                     {
-                        string value = LoweredText(c.Value!).Trim();
                         bool parens = c.Value is BinaryExpr b && (b.Op == TokenKind.And || b.Op == TokenKind.Or || b.Op == TokenKind.EqualEqual ||
                                                                  b.Op == TokenKind.TildeEqual || b.Op == TokenKind.Less || b.Op == TokenKind.LessEqual ||
                                                                  b.Op == TokenKind.Greater || b.Op == TokenKind.GreaterEqual);
-                        sb.Append(operand).Append(" == ").Append(parens ? "(" + value + ")" : value);
+                        Replace(at, c.Value!.Span.Start, lead + operand + (parens ? " == (" : " == "));
+                        Expr(c.Value);
+                        at = c.Value.Span.End;
+                        open = parens;
                     }
                 }
-                Replace(arm.Head, sb.Append(" then").ToString());
+                Replace(at, arm.Head.End, (open ? ")" : "") + " then");
                 Block(arm.Body);
             }
             if (s.Else != null) Block(s.Else);

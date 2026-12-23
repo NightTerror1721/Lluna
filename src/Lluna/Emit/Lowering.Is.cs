@@ -65,7 +65,7 @@ namespace Lluna.Emit
 
         /// <summary>
         /// The text around an operand that tests it. Inside a helper (<paramref name="inHelper"/>) classes are the helper's
-        /// parameters; at a use site a structured test passes the classes its helpers need (filled in at the end).
+        /// parameters; at a use site a structured test passes the classes its helpers need (only those).
         /// </summary>
         private (string Prefix, string Suffix) Wrap(IsTest t, bool inHelper = false)
         {
@@ -78,7 +78,7 @@ namespace Lluna.Emit
                 case IsTestKind.Array:
                 case IsTestKind.Map:
                 case IsTestKind.Tuple:
-                    return (Helper(t) + "(", (inHelper ? ClassParams() : ClassArguments) + ")");
+                    return (Helper(t) + "(", ClassList(new[] { t }, inHelper) + ")");
                 case IsTestKind.Host:
                 {
                     string fn = G(t.Text);
@@ -96,36 +96,70 @@ namespace Lluna.Emit
 
         // ------------------------------------------------------------------ structured tests (plan §12.4)
 
-        /// <summary>Stands for <c>, C1, C2</c> (the classes the helpers test) in use-site text until the file is lowered.</summary>
-        private const string ClassArguments = "\u0001";
-
         /// <summary>Helpers by test key: their names and full tests, in the order they were first used.</summary>
         private readonly Dictionary<string, (string Name, IsTest Test)> _helpers = new Dictionary<string, (string, IsTest)>();
+        /// <summary>Every class a helper tests, in first-use order: <c>__lluna_cN</c> is the parameter of the N-th.</summary>
         private readonly List<string> _helperClasses = new List<string>();
         private readonly Dictionary<string, string> _tagSets = new Dictionary<string, string>(System.StringComparer.Ordinal);
 
         private string Helper(IsTest t)
         {
-            if (_helpers.TryGetValue(t.Text, out var h)) return h.Name;
-            string name = "__lluna_is" + (_helpers.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-            _helpers[t.Text] = (name, t); // a recursive reference (no parts) only appears inside its own full test, met first
+            string name;
+            if (_helpers.TryGetValue(t.Text, out var h))
+            {
+                if (h.Test.Parts != null || t.Parts == null) return h.Name;
+                name = h.Name; // the full test, met after a reference to it
+            }
+            else
+            {
+                name = "__lluna_is" + (_helpers.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            _helpers[t.Text] = (name, t); // a recursive reference (no parts) appears inside its own full test, met first
             if (t.Parts != null)
                 foreach (IsTestPart p in t.Parts)
                     foreach (IsTest a in p.Tests)
-                    {
-                        if (a.Kind == IsTestKind.Class && !_helperClasses.Contains(a.Text)) _helperClasses.Add(a.Text);
-                        else if (a.IsStructured) Helper(a);
-                    }
+                        if (a.IsStructured) Helper(a);
             return name;
         }
 
-        private string ClassParam(string cls) => "__lluna_c" + (_helperClasses.IndexOf(cls) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-
-        private string ClassParams()
+        private string ClassParam(string cls)
         {
+            int at = _helperClasses.IndexOf(cls);
+            if (at < 0)
+            {
+                at = _helperClasses.Count;
+                _helperClasses.Add(cls);
+            }
+            return "__lluna_c" + (at + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// <c>, A, B</c>: the classes <paramref name="tests"/> need (directly or in their helpers, each once), as the
+        /// helper's parameters or, at a use site, as the class tables.
+        /// </summary>
+        private string ClassList(IReadOnlyList<IsTest> tests, bool asParameters)
+        {
+            var classes = new List<string>();
+            CollectClasses(tests, classes, new HashSet<string>(System.StringComparer.Ordinal));
             var sb = new StringBuilder();
-            for (int i = 0; i < _helperClasses.Count; i++) sb.Append(", ").Append(ClassParam(_helperClasses[i]));
+            foreach (string c in classes) sb.Append(", ").Append(asParameters ? ClassParam(c) : c);
             return sb.ToString();
+        }
+
+        private void CollectClasses(IReadOnlyList<IsTest> tests, List<string> into, HashSet<string> seen)
+        {
+            foreach (IsTest t in tests)
+            {
+                if (t.Kind == IsTestKind.Class)
+                {
+                    if (!into.Contains(t.Text)) into.Add(t.Text);
+                    continue;
+                }
+                if (!t.IsStructured || !seen.Add(t.Text)) continue;
+                IReadOnlyList<IsTestPart>? parts = t.Parts ?? (_helpers.TryGetValue(t.Text, out var h) ? h.Test.Parts : null);
+                if (parts == null) continue;
+                foreach (IsTestPart p in parts) CollectClasses(p.Tests, into, seen);
+            }
         }
 
         private string TagSet(IsTest t)
@@ -136,20 +170,6 @@ namespace Lluna.Emit
             if (!_tagSets.TryGetValue(set, out string? name))
                 _tagSets[set] = name = "__lluna_tags" + (_tagSets.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
             return name;
-        }
-
-        /// <summary>Use sites get the classes now that every helper of the file is known.</summary>
-        private void FillClassArguments()
-        {
-            var sb = new StringBuilder();
-            foreach (string c in _helperClasses) sb.Append(", ").Append(c);
-            string args = sb.ToString();
-            for (int i = 0; i < _edits.Count; i++)
-            {
-                Edit e = _edits[i];
-                if (e.Text.IndexOf(ClassArguments, System.StringComparison.Ordinal) >= 0)
-                    _edits[i] = new Edit(e.Start, e.End, e.Text.Replace(ClassArguments, args), e.Order);
-            }
         }
 
         /// <summary>The helpers' definitions (after forward declarations, so they may call each other).</summary>
@@ -169,8 +189,9 @@ namespace Lluna.Emit
         private string HelperBody(IsTest t)
         {
             string type = G("type");
-            var sb = new StringBuilder("function(v").Append(ClassParams()).Append(") ");
-            IReadOnlyList<IsTestPart> parts = t.Parts!;
+            var sb = new StringBuilder("function(v").Append(ClassList(new[] { t }, true)).Append(") ");
+            if (t.Parts == null) return sb.Append("return ").Append(type).Append("(v) == \"table\" end").ToString(); // not met: the checker gives every helper its full test
+            IReadOnlyList<IsTestPart> parts = t.Parts;
             switch (t.Kind)
             {
                 case IsTestKind.Shape:
@@ -296,7 +317,6 @@ namespace Lluna.Emit
         private void InsertPrelude()
         {
             string casts = CastDefinitions(); // first: they may need helpers, the class helper and standard aliases
-            FillClassArguments();
             string structured = HelperDefinitions();
             string helper = !_needsIsHelper ? "" :
                 "local function __lluna_is(v, c) local m, i = " + G("getmetatable") + "(v), 0 while m and i < 64 do if m == c then return true end " +

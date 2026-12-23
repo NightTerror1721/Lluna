@@ -119,6 +119,32 @@ print(fails(h, 's'))
             Assert.That(Run(src).Split('\n')[3], Is.EqualTo("s")); // normal builds erase the casts: h returns its argument
         }
 
+        [Test]
+        public void ReviewedIsAndMatchRun()
+        {
+            Assert.That(Run(@"type A = { b: B?, n: integer }
+type B = { a: A?, s: string }
+type X = { kind: ""a"", x: integer }
+type Y = { kind: ""a"", y: string }
+local function f(z: any): boolean return z is B end
+local function g(v: X | Y): string
+  if v is X then return ""x"" end
+  return ""y""
+end
+local function h(n: integer): string
+  match n
+    when 1 +
+      1 then return ""two""
+    when 3, 4,
+      5 then return ""345""
+    else return ""other""
+  end
+end
+print(f({ s = ""x"", a = { n = 1 } }), f({ s = ""x"", a = { n = ""no"" } }), g({ kind = ""a"", y = ""s"" }))
+print(h(2), h(5), h(9), debug.getinfo(1, ""l"").currentline)
+"), Is.EqualTo("true\tfalse\ty\ntwo\t345\tother\t20\n")); // line 20: the cases written over two lines keep them
+        }
+
         private static string Exec(string lua, string arguments, string directory)
         {
             var start = new ProcessStartInfo(lua, arguments)

@@ -375,7 +375,7 @@ namespace Lluna.Binding
         {
             if (_untilBody != null && _untilBody.Remove(reference.Symbol))
                 _diagnostics.Error(1031, name.Span, "'until' cannot use '" + reference.Symbol.Name +
-                                                    "', a local of the loop body, in a loop with 'continue'.");
+                                                    "', declared in the loop body, in a loop with 'continue'.");
             _references[name] = reference;
             return reference;
         }
@@ -472,8 +472,8 @@ namespace Lluna.Binding
                     {
                         // the lowering moves the body into 'do … end' (before the label 'continue' jumps to)
                         _untilBody = new HashSet<Symbol>();
-                        for (int i = bodyFirst; i < _entries.Count; i++)
-                            if (!_entries[i].IsGlobal && _entries[i].Symbol != null) _untilBody.Add(_entries[i].Symbol!);
+                        for (int i = bodyFirst; i < _entries.Count; i++) // a 'global' declaration's scope ends there too
+                            if (_entries[i].Symbol != null) _untilBody.Add(_entries[i].Symbol!);
                     }
                     Expr(s.Condition); // 'until' sees the body's locals
                     _untilBody = outerUntil;

@@ -340,14 +340,20 @@ namespace Lluna.Checking
             try
             {
                 var ps = new List<FuncParam>();
-                if (self is FuncParam s) ps.Add(s);
+                var earlier = new List<(Symbol, TypeId)>(); // what an untyped default sees: 'self' and the parameters before it
+                if (self is FuncParam s)
+                {
+                    ps.Add(s);
+                    if (m.Function != null && _bind.SelfParameters.TryGetValue(m.Function, out Symbol? selfSymbol)) earlier.Add((selfSymbol, s.Type));
+                }
                 TypeId vararg = TypeId.None;
                 foreach (Param p in m.Parameters)
                 {
                     TypeId type = p.Type != null ? _resolver.Resolve(p.Type)
-                        : p.Default != null ? DefaultType(p.Default, new List<(Symbol, TypeId)>()) : _t.Any;
+                        : p.Default != null ? DefaultType(p.Default, earlier) : _t.Any;
                     if (p.IsVararg) { vararg = type; continue; }
                     ps.Add(new FuncParam(p.Name != null ? Text(p.Name) : null, type, p.Optional || p.Default != null));
+                    if (p.Name != null && _bind.Declarations.TryGetValue(p.Name, out Symbol? ps2)) earlier.Add((ps2, p.Optional ? _t.Optional(type) : type));
                 }
                 bool returnsValue = results == null && m.Returns == null && m.Body != null && ReturnsValue(m.Body);
                 TypePack pack = results ?? (m.Returns != null ? _resolver.Pack(m.Returns) : returnsValue ? _t.AnyPack : TypePack.Empty);
@@ -398,13 +404,7 @@ namespace Lluna.Checking
             TypeId outerSelf = _resolver.SelfMeaning;
             try
             {
-                // methods without written results: a first pass gives each one results its siblings can use (plan §12.1)
-                int pending = 0;
-                foreach (ClassMember member in ci.Members.Values) if (member.Pending && member.Owner == ci) pending++;
-                if (pending > 1)
-                    foreach (MemberNode m in decl.Members)
-                        if (m.Function != null && m.Name != null && ci.Members.TryGetValue(Text(m.Name), out ClassMember? cm) && cm.Pending && cm.Node == m)
-                            Speculate(() => CheckMethod(ci, m, cm));
+                InferMethods(ci, decl);
                 foreach (MemberNode m in decl.Members)
                 {
                     _resolver.SelfMeaning = IsInstanceMember(m) ? ci.Instance : TypeId.None; // in its own bodies 'self' is the class
@@ -450,6 +450,58 @@ namespace Lluna.Checking
                 _resolver.SelfMeaning = outerSelf;
                 _resolver.PopTypeParams();
                 _class = outer;
+            }
+        }
+
+        private int _methodPrepass; // inside InferMethods' first passes
+
+        /// <summary>
+        /// Methods without written results (plan §12.1): first passes give each one results its siblings can use, until
+        /// none changes (a chain <c>a → b → c</c> needs a pass per link). Results start unknown, so that a call to a
+        /// sibling not inferred yet does not count (mutual recursion: the returns that do not use it decide); a method
+        /// whose every return waits on a sibling that waits on it gets LN2020.
+        /// </summary>
+        private void InferMethods(ClassInfo ci, ClassDecl decl)
+        {
+            var methods = new List<(MemberNode Node, ClassMember Member)>();
+            foreach (MemberNode m in decl.Members)
+                if (m.Function != null && m.Name != null && ci.Members.TryGetValue(Text(m.Name), out ClassMember? cm) && cm.Pending && cm.Node == m)
+                    methods.Add((m, cm));
+            if (methods.Count < 2) return;
+            foreach (var (_, cm) in methods) SetPendingResults(cm.Type, UnknownResults);
+            _methodPrepass++;
+            try
+            {
+                for (int pass = 0; pass <= methods.Count; pass++)
+                {
+                    bool changed = false;
+                    foreach (var (m, cm) in methods)
+                    {
+                        TypePack before = _t[cm.Type].Results;
+                        Speculate(() => CheckMethod(ci, m, cm));
+                        if (!SamePack(before, _t[cm.Type].Results)) changed = true;
+                    }
+                    if (!changed) break;
+                }
+            }
+            finally
+            {
+                _methodPrepass--;
+            }
+            _bind.Declarations.TryGetValue(decl.Name, out Symbol? classSymbol);
+            foreach (var (m, cm) in methods)
+            {
+                if (!IsUnknownResults(_t[cm.Type].Results)) continue;
+                SetPendingResults(cm.Type, _t.AnyPack);
+                Symbol? selfSymbol = null;
+                if ((m.Modifiers & Modifiers.Static) == 0) _bind.SelfParameters.TryGetValue(m.Function!, out selfSymbol);
+                foreach (var (other, om) in methods)
+                    if (!ReferenceEquals(other, m) && Mentions(m.Function!.Body, new Recursion(classSymbol, om.Name, selfSymbol, om.Type)))
+                    {
+                        Error(2020, m.Name!.Span, "Cannot infer the results of method '" + ci.Name + ":" + cm.Name + "': every return uses the result of '" +
+                            om.Name + "', which uses it. Write them: '" + cm.Name + "(...): T'.");
+                        break;
+                    }
             }
         }
 
@@ -587,9 +639,7 @@ namespace Lluna.Checking
                         foreach (Expr target in a.Targets)
                             if (target is FieldExpr f && f.Target is NameExpr n && Text(n.Name) == "self") current.Add(Text(f.Name));
                         break;
-                    case CompoundAssignStat ca:
-                        if (ca.Target is FieldExpr cf && cf.Target is NameExpr cn && Text(cn.Name) == "self") current.Add(Text(cf.Name));
-                        break;
+                    // 'self.x += 1' reads x first: it assigns nothing that was not assigned before
                     case CallStat c when c.Call is CallExpr call && call.Method == null && call.Callee is NameExpr fn && Text(fn.Name) == "error":
                         return null;
                     case ReturnStat r:

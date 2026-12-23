@@ -137,14 +137,11 @@ namespace Lluna.Emit
                 cast = ("__lluna_as" + (_casts.Count + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), tests, display);
                 _casts[key.ToString()] = cast;
                 foreach (IsTest t in tests)
-                {
-                    if (t.Kind == IsTestKind.Class && !_helperClasses.Contains(t.Text)) _helperClasses.Add(t.Text);
-                    else if (t.IsStructured) Helper(t);
-                }
+                    if (t.IsStructured) Helper(t);
             }
             Replace(c.Operand.Span.Start, c.Operand.Span.Start, cast.Name + "(");
             Expr(c.Operand);
-            Replace(c.Operand.Span.End, c.Span.End, ClassArguments + ")");
+            Replace(c.Operand.Span.End, c.Span.End, ClassList(tests, false) + ")");
             return true;
         }
 
@@ -156,7 +153,7 @@ namespace Lluna.Emit
             foreach (var cast in _casts.Values) sb.Append(i++ > 0 ? ", " : "").Append(cast.Name);
             sb.Append(' ');
             foreach (var cast in _casts.Values)
-                sb.Append(cast.Name).Append(" = function(v").Append(ClassParams()).Append(") if ").Append(IsCondition(cast.Tests, "v", inHelper: true))
+                sb.Append(cast.Name).Append(" = function(v").Append(ClassList(cast.Tests, true)).Append(") if ").Append(IsCondition(cast.Tests, "v", inHelper: true))
                   .Append(" then return v end ").Append(G("error")).Append('(').Append(Quote("cast to '" + cast.Display + "' failed (got "))
                   .Append(" .. ").Append(G("type")).Append("(v) .. \")\", 2) end ");
             return sb.ToString();

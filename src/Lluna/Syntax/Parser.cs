@@ -29,6 +29,7 @@ namespace Lluna.Syntax
         private int _blockDepth;
         private int _armDepth = -1; // the block depth of the innermost match arm's body
         private bool _inVarargFunction = true; // the main chunk is vararg
+        private bool _inDefault; // a parameter default: its '...' would be the enclosing function's, but it runs inside the function
         private bool _depthReported;
 
         private Parser(SourceText source, SourceKind kind, DiagnosticBag diagnostics, List<Token> tokens)
@@ -258,7 +259,7 @@ namespace Lluna.Syntax
         {
             int mark = _pos;
             int depth = _depth;
-            bool vararg = _inVarargFunction;
+            bool vararg = _inVarargFunction, inDefault = _inDefault;
             int blockDepth = _blockDepth;
             try
             {
@@ -268,6 +269,7 @@ namespace Lluna.Syntax
             {
                 _depth = depth;
                 _inVarargFunction = vararg;
+                _inDefault = inDefault;
                 _blockDepth = blockDepth;
                 Recover(mark);
                 return null;
@@ -525,10 +527,24 @@ namespace Lluna.Syntax
         }
 
         /// <summary>The blocks of a match arm end at the next <c>when</c> (unless it starts an assignment: <c>when = 1</c>).</summary>
-        private bool ArmEnds() =>
-            _blockDepth == _armDepth && IsWord("when") && !(PeekToken().Kind == TokenKind.Equal || PeekToken().Kind == TokenKind.Comma ||
-                                                            PeekToken().Kind == TokenKind.Dot || PeekToken().Kind == TokenKind.OpenBracket ||
-                                                            PeekToken().Kind == TokenKind.Colon);
+        /// <summary>
+        /// <c>when</c> starts the next arm (R13): at the arm's own statement level and followed, on the same line, by a token
+        /// that can start a case (so <c>when = 1</c>, <c>t.when</c> and <c>return when</c> keep the name).
+        /// </summary>
+        private bool ArmEnds() => _blockDepth == _armDepth && IsWord("when") && !PeekToken().StartsLine && StartsCase(PeekToken().Kind);
+
+        private static bool StartsCase(TokenKind k)
+        {
+            switch (k)
+            {
+                case TokenKind.Name: case TokenKind.Number: case TokenKind.String: case TokenKind.Nil: case TokenKind.True: case TokenKind.False:
+                case TokenKind.OpenParen: case TokenKind.OpenBrace: case TokenKind.Minus: case TokenKind.Not: case TokenKind.Hash: case TokenKind.Tilde:
+                case TokenKind.Function: case TokenKind.DotDotDot:
+                    return true;
+                default:
+                    return false;
+            }
+        }
 
         private Stat ParseIf()
         {
@@ -738,6 +754,8 @@ namespace Lluna.Syntax
             if (op != TokenKind.BadToken)
             {
                 Expr target = CheckAssignable(first);
+                if (_source.GetLinePosition(target.Span.Start).Line != _source.GetLinePosition(target.Span.End).Line)
+                    _diagnostics.Error(1036, target.Span, "The target of a compound assignment must be written on one line (it is read again there).");
                 Token opToken = Advance();
                 Expr value = ParseExpr();
                 return new CompoundAssignStat(From(start), new BinaryExpr(From(start), op, target, value), opToken.Span);
@@ -773,8 +791,9 @@ namespace Lluna.Syntax
                 Erase(colon, LastEnd);
             }
             int headerEnd = LastEnd;
-            bool outer = _inVarargFunction;
+            bool outer = _inVarargFunction, outerDefault = _inDefault;
             _inVarargFunction = parameters.Count > 0 && parameters[parameters.Count - 1].IsVararg;
+            _inDefault = false;
             Block body;
             try
             {
@@ -784,6 +803,7 @@ namespace Lluna.Syntax
             finally
             {
                 _inVarargFunction = outer;
+                _inDefault = outerDefault;
             }
             return new FunctionBody(From(start), typeParams, parameters, returns, body) { HeaderEnd = headerEnd };
         }
@@ -822,7 +842,11 @@ namespace Lluna.Syntax
                     if (Lluna && Kind == TokenKind.Equal && p.Name != null)
                     {
                         Advance();
-                        Expr value = ParseExpr(); // nothing runs it: only a function with a body sets a default
+                        bool outerDefault = _inDefault;
+                        _inDefault = true;
+                        Expr value;
+                        try { value = ParseExpr(); } // nothing runs it: only a function with a body sets a default
+                        finally { _inDefault = outerDefault; }
                         NoBodyDefault(p.Name, value.Span);
                     }
                 }
@@ -843,7 +867,10 @@ namespace Lluna.Syntax
                     {
                         int equal = Current.Span.Start;
                         Advance();
-                        defaultValue = ParseExpr();
+                        bool outerDefault = _inDefault;
+                        _inDefault = true;
+                        try { defaultValue = ParseExpr(); }
+                        finally { _inDefault = outerDefault; }
                         Erase(equal, LastEnd); // the lowering sets it after the header (plan §12.6 D2)
                         if (optional)
                             _diagnostics.Error(1034, TextSpan.FromBounds(equal, LastEnd), "Parameter '" + _source.ToString(name.Span) +
@@ -999,7 +1026,9 @@ namespace Lluna.Syntax
                     Advance();
                     return new LiteralExpr(From(start), LiteralKind.False);
                 case TokenKind.DotDotDot:
-                    if (!_inVarargFunction)
+                    if (_inDefault)
+                        _diagnostics.Error(1035, Current.Span, "A parameter default cannot use '...' (the default is set inside the function).");
+                    else if (!_inVarargFunction)
                         throw Error(1013, Current.Span, "Cannot use '...' outside a vararg function.");
                     Advance();
                     return new LiteralExpr(From(start), LiteralKind.Vararg);

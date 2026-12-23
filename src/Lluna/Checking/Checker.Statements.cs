@@ -526,11 +526,13 @@ namespace Lluna.Checking
             }
             else if (_t.KindOf(_t.Resolve(remaining)) == TypeKind.Never)
             {
-                _exhaustive.Add(s);
+                if (_speculating == 0) _exhaustive.Add(s);
                 _flow.Unreachable = true;
             }
-            else if (_strict && _t.MembersOf(subject).Count > 1 && !_t.IsAnyLike(subject))
+            else if (_strict && !_t.IsAnyLike(subject) &&
+                     (_t.MembersOf(subject).Count > 1 || _t.KindOf(_t.Resolve(subject)) == TypeKind.Boolean)) // a union, an enum or a boolean
             {
+                if (_speculating == 0) _exhaustive.Remove(s);
                 Error(4107, s.Subject.Span, "'match' does not cover " + Show(remaining) + ": add 'when' cases for it or an 'else'.");
             }
             _flow = Merge(end, _flow);

@@ -333,6 +333,146 @@ print(C.new():bump(), j())
 end
 print(f(6))
 ", System.Array.Empty<int>()).SetName("match_in_loops"),
+            // code review of PR 12
+            new TestCaseData(@"type A = { b: B?, n: integer }
+type B = { a: A?, s: string }
+local function f(y: any, z: any): boolean
+  local q = y as A
+  return z is B
+end
+local function g(z: any): boolean return z is A end
+print(f(1, { s = ""x"", a = { n = 1 } }), f(1, { s = ""x"", a = { n = ""no"" } }), g({ n = 2, b = { s = ""y"" } }))
+", System.Array.Empty<int>()).SetName("review_mutually_recursive_types"),
+            new TestCaseData(@"type X = { kind: ""a"", x: integer }
+type Y = { kind: ""a"", y: string }
+local function f(v: X | Y): string
+  if v is X then return ""x"" .. v.x end
+  return ""y""
+end
+type C = { kind: ""circle"", r: number }
+type S = { kind: ""square"", side: number }
+local function g(v: C | S): string
+  if v is { kind: ""circle"", r: number, extra: string } then return v.extra end
+  return ""?""
+end
+class K
+  kind: string = ""circle""
+end
+local function h(v: C | S | K): string
+  if v is C then return ""c"" .. v.r end
+  return ""?""
+end
+local function ok(v: C | S): number
+  if v is C then return v.r end
+  return v.side
+end
+print(f({ kind = ""a"", y = ""s"" }), g({ kind = ""circle"", r = 1 }), h(K.new()), ok({ kind = ""square"", side = 2 }))
+", System.Array.Empty<int>()).SetName("review_tags"),
+            new TestCaseData(@"type P = { get: fun(): integer }
+type Q = { get: fun(): string }
+local function f(v: P | Q): integer
+  if v is P then return v.get() end
+  return 0
+end
+local function g(v: (fun(): integer)[] | (fun(): string)[]): boolean return v is (fun(): integer)[] end
+local function h(v: integer[] | string[]): boolean return v is integer[] end
+local function k(v: { n: integer } | integer[]): boolean return v is { n: integer } end
+print(f, g, h, k)
+", new[] { 4017, 4017 }).SetName("review_lossy_tests"),
+            new TestCaseData(@"type Meters = distinct number
+type Seconds = distinct number
+class C
+  a()
+    local v = self:b()
+    if v is Meters then return 1 end
+    return 2
+  end
+  b()
+    if math.random() > 0.5 then return 1 as Meters end
+    return 2 as Seconds
+  end
+end
+print(C.new():a())
+", new[] { 4017 }).SetName("review_is_in_inferred_methods"),
+            new TestCaseData(@"local function f(a: any = ...) return a end
+local function g(b = function(...) return ... end) return b end
+print(f, g)
+", new[] { 1035 }).SetName("review_default_vararg"),
+            new TestCaseData(@"global<const> print, type
+local function g(v: any): boolean return v is integer[] end
+local function h(v: any): boolean return v is U end
+local function k(v: any): boolean return v is U[] end
+class U end
+local function ok(v: any): boolean return v is U[] end
+print(g({ 1 }), ok({ U.new() }))
+", new[] { 4026, 4026 }).SetName("review_class_before_declaration"),
+            new TestCaseData(@"class C
+  a() return self:b() end
+  b() return self:c() end
+  c() return 1 end
+  even(n: integer) if n == 0 then return true end return self:odd(n - 1) end
+  odd(n: integer) if n == 0 then return false end return self:even(n - 1) end
+  x() return self:y() end
+  y() return self:x() end
+end
+local c = C.new()
+local s: string = c:a()
+local t: string = c:even(2)
+print(s, t, c:x())
+", new[] { 2020, 2020, 2001, 2001 }).SetName("review_method_chains"),
+            new TestCaseData(@"class C
+  m(a: integer, b = a) return b end
+  k(s = self) return s end
+end
+local c = C.new()
+print(c:m(1, ""x""), c:k(5))
+", new[] { 2002, 2002 }).SetName("review_method_defaults"),
+            new TestCaseData(@"class C
+  hp: integer
+  new()
+    self.hp += 1
+  end
+end
+print(C.new())
+", new[] { 4005 }).SetName("review_compound_in_new"),
+            new TestCaseData(@"local t = { a = 1 }
+t -- note
+.a += 1
+print(t.a)
+", new[] { 1036 }).SetName("review_compound_lines"),
+            new TestCaseData(@"global<const> print
+local i = 0
+repeat
+  global n = 1
+  i += 1
+  if i < 2 then continue end
+until n == 1
+print(i)
+", new[] { 1031 }).SetName("review_until_global"),
+            new TestCaseData(@"local when = 3
+local function f(x: integer): integer
+  match x
+    when 1 then return when
+    when 2 then return 2
+  end
+  return 0
+end
+print(f(1))
+", System.Array.Empty<int>()).SetName("review_return_when"),
+            new TestCaseData(@"local function f(b: boolean): string
+  match b
+    when true then return ""t""
+  end
+  return ""?""
+end
+local function g(b: boolean): string
+  match b
+    when true then return ""t""
+    when false then return ""f""
+  end
+end
+print(f(true), g(false))
+", new[] { 4107 }).SetName("review_match_boolean"),
         };
 
         [TestCaseSource(nameof(Cases))]
@@ -396,6 +536,36 @@ if e is Building then print(""b"") end
         }
 
         [Test]
+        public void HostObjectsMayFailTableTests()
+        {
+            var compiler = new LlunaCompiler(new[] { SourceText.FromString("api.d.lluna", "declare class Unit\n  id: integer\nend\n") });
+            CompileResult r = compiler.Compile(SourceText.FromString("a.lluna", @"local function f(v: Unit | string): string
+  if v is { id: integer } then return """" end
+  local s: string = v
+  return s
+end
+print(f)
+"), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Select(d => d.Code), Is.EqualTo(new[] { 2001 })); // v may still be a Unit (userdata)
+        }
+
+        [Test]
+        public void HelpersGetOnlyTheirClasses()
+        {
+            CompileResult r = new LlunaCompiler().Compile(SourceText.FromString("t.lluna", @"local function g(v: any): boolean return v is integer[] end
+class U end
+class W end
+local function k(v: any): boolean return v is U[] or v is { w: W, u: U } end
+print(g, k)
+"), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+            string lua = System.Text.Encoding.UTF8.GetString(r.Output!);
+            Assert.That(lua, Does.Contain("return __lluna_is1(v) end"));
+            Assert.That(lua, Does.Contain("return __lluna_is2(v, U) or __lluna_is3(v, U, W) end"));
+            Assert.That(lua, Does.Contain("__lluna_is3 = function(v, __lluna_c1, __lluna_c2) return __lluna_type(v) == \"table\" and __lluna_is(v.u, __lluna_c1) and __lluna_is(v.w, __lluna_c2) end"));
+        }
+
+        [Test]
         public void HostClassesNeedATypeTest()
         {
             var compiler = new LlunaCompiler(new[] { SourceText.FromString("api.d.lluna", "declare class Unit\n  hp: integer\nend\ndeclare function spawn(): any\n") });
@@ -440,7 +610,7 @@ print(f, g, h, k)
             string lua = System.Text.Encoding.UTF8.GetString(r.Output!);
             Assert.That(lua, Does.Contain("return __lluna_as1(v, Unit) end"));
             Assert.That(lua, Does.Contain("return u         end"));
-            Assert.That(lua, Does.Contain("return __lluna_as2(v, Unit) end"));
+            Assert.That(lua, Does.Contain("return __lluna_as2(v) end"));
             Assert.That(lua, Does.Contain("return __lluna_as3(v, Unit) end"));
             Assert.That(lua.Split('\n').Length, Is.EqualTo(src.Split('\n').Length));
         }

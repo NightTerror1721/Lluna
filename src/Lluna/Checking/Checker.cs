@@ -243,6 +243,9 @@ namespace Lluna.Checking
 
         private string Text(NameNode n) => _src.ToString(n.Span);
 
+        /// <summary>Inside <see cref="Speculate"/>: what the lowering reads (run-time tests, exhaustive matches) is not recorded.</summary>
+        private int _speculating;
+
         /// <summary>Runs <paramref name="action"/> with diagnostics captured; returns how many errors it would report.</summary>
         private int Speculate(Action action)
         {
@@ -250,12 +253,14 @@ namespace Lluna.Checking
             Flow flow = _flow.Clone();
             var scratch = new DiagnosticBag();
             _diagnostics = scratch;
+            _speculating++;
             try
             {
                 action();
             }
             finally
             {
+                _speculating--;
                 _diagnostics = saved;
                 _flow = flow;
             }
