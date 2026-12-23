@@ -1254,6 +1254,27 @@ namespace Lluna.Syntax
                 TypeNode single = ParseType();
                 return new ReturnType(From(start), new[] { single }, null, false);
             }
+            ReturnType first = ParsePack();
+            if (Kind != TokenKind.Pipe) return first;
+            // '(A) | (B, C)': linked results (plan §12.3); '(A) | B' and '(A) | (B)' stay one union type
+            var alternatives = new List<ReturnType> { first };
+            while (Accept(TokenKind.Pipe))
+            {
+                int at = Current.Span.Start;
+                alternatives.Add(Kind == TokenKind.OpenParen ? ParsePack() : new ReturnType(From(at), new[] { ParseIntersectionType() }, null, false));
+            }
+            bool values = true;
+            foreach (ReturnType r in alternatives) if (r.Types.Count != 1 || r.HasVararg) values = false;
+            if (!values) return new ReturnType(From(start), alternatives);
+            var members = new List<TypeNode>();
+            foreach (ReturnType r in alternatives) members.Add(r.Types[0]);
+            return new ReturnType(From(start), new TypeNode[] { new UnionType(From(start), members) }, null, false);
+        }
+
+        /// <summary>One parenthesized result list; <c>(A)[]</c>, <c>(A)?</c> and <c>(A) &amp; B</c> are a single type.</summary>
+        private ReturnType ParsePack()
+        {
+            int start = Current.Span.Start;
             Token open = Advance();
             var types = new List<TypeNode>();
             TypeNode? varargType = null;
@@ -1275,11 +1296,16 @@ namespace Lluna.Syntax
             ExpectMatch(TokenKind.CloseParen, open);
             // '(A)' followed by type operators, e.g. '(A | B)[]', is a single type after all: continue it.
             if (types.Count == 1 && !hasVararg && (Kind == TokenKind.OpenBracket && !Current.StartsLine ||
-                                                   Kind == TokenKind.Question || Kind == TokenKind.Pipe ||
-                                                   Kind == TokenKind.Ampersand))
+                                                   Kind == TokenKind.Question || Kind == TokenKind.Ampersand))
             {
-                TypeNode single = ContinueType(start, new ParenType(From(start), types[0]));
-                return new ReturnType(From(start), new[] { single }, null, false);
+                TypeNode t = ParsePostfixTail(start, new ParenType(From(start), types[0]));
+                if (Kind == TokenKind.Ampersand)
+                {
+                    var parts = new List<TypeNode> { t };
+                    while (Accept(TokenKind.Ampersand)) parts.Add(ParsePostfixType());
+                    t = new IntersectionType(From(start), parts);
+                }
+                return new ReturnType(From(start), new[] { t }, null, false);
             }
             return new ReturnType(From(start), types, varargType, hasVararg);
         }

@@ -281,6 +281,19 @@ namespace Lluna.Types
         /// <summary>Results: value i of the source must fit slot i of the target; missing values are nil, tail values its type.</summary>
         public bool IsPackAssignable(TypePack s, TypePack t)
         {
+            if (t.Alternatives != null)
+            {
+                // linked results: each way the source can return fits one of the target's alternatives
+                if (s.Alternatives != null)
+                {
+                    foreach (TypePack a in s.Alternatives)
+                        if (!IsPackAssignable(a, t)) return false;
+                    return true;
+                }
+                foreach (TypePack b in t.Alternatives)
+                    if (IsPackAssignable(s, b)) return true;
+                return false;
+            }
             int n = System.Math.Max(s.Count, t.Count);
             for (int i = 0; i < n; i++)
             {

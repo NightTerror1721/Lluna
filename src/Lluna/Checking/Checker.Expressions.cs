@@ -61,6 +61,7 @@ namespace Lluna.Checking
                 types.Add(VoidUsed(lastCall));
                 return new TypePack(types.ToArray(), TypeId.None);
             }
+            if (exprs.Count == 1) return last; // keeps linked results whole
             types.AddRange(last.Types);
             return new TypePack(types.ToArray(), last.Tail);
         }
@@ -127,6 +128,7 @@ namespace Lluna.Checking
                 case NonNilExpr nn:
                 {
                     TypeId v = Expr(nn.Operand);
+                    if (_t.KindOf(_t.Resolve(v)) == TypeKind.TypeParam) return _t.ApplyOperator("NonNil", new[] { v }, out _, out _); // NonNil<T>
                     if (!_t.IsAnyLike(v) && _t.KindOf(_t.Resolve(v)) != TypeKind.Unknown && !_t.ContainsNil(v))
                         Warning(2203, nn.Span, "Non-nil assertion on a value that is never nil.");
                     return _t.RemoveNil(v);
@@ -275,10 +277,24 @@ namespace Lluna.Checking
             }
         }
 
+        /// <summary>Inside a generic: <c>t[k]</c> with <c>k: K</c> and <c>K: keyof T</c> is <c>T[K]</c> (plan §12.2).</summary>
+        private bool IsKeyOf(TypeId key, TypeId target)
+        {
+            TypeId k = _t.Resolve(key), t = _t.Resolve(target);
+            if (_t.KindOf(t) != TypeKind.TypeParam) return false;
+            if (_t.KindOf(k) == TypeKind.Deferred) return _t[k].Text == "keyof" && _t[k].Members.Length == 1 && _t.Resolve(_t[k].Members[0]) == t; // k: keyof T
+            if (_t.KindOf(k) != TypeKind.TypeParam) return false;
+            TypeId constraint = _t[k].Element;
+            if (constraint.IsNone) return false;
+            TypeInfo c = _t[_t.Resolve(constraint)];
+            return c.Kind == TypeKind.Deferred && c.Text == "keyof" && c.Members.Length == 1 && _t.Resolve(c.Members[0]) == t;
+        }
+
         /// <summary>Type of <c>value[key]</c> (read).</summary>
         private TypeId Index(TypeId target, Expr keyExpr, TextSpan span)
         {
             TypeId key = Expr(keyExpr);
+            if (IsKeyOf(key, target)) return _t.ApplyOperator("index", new[] { target, key }, out _, out _);
             var results = new List<TypeId>();
             IReadOnlyList<TypeId> members = _t.Operands(target);
             foreach (TypeId m in members)
@@ -376,6 +392,7 @@ namespace Lluna.Checking
                 {
                     TypeId container = Expr(x.Target);
                     TypeId key = Expr(x.Key);
+                    if (IsKeyOf(key, container)) return _t.ApplyOperator("index", new[] { container, key }, out _, out _);
                     TypeInfo k = _t.Info(key);
                     var slots = new List<TypeId>();
                     foreach (TypeId m in _t.Operands(container))

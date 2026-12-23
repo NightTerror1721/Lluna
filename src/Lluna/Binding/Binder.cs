@@ -691,6 +691,7 @@ namespace Lluna.Binding
         private void BindReturn(ReturnType? r)
         {
             if (r == null) return;
+            if (r.Alternatives != null) foreach (ReturnType a in r.Alternatives) BindReturn(a);
             foreach (TypeNode t in r.Types) BindType(t);
             BindType(r.VarargType);
         }

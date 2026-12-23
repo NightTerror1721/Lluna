@@ -220,6 +220,92 @@ namespace Lluna.Checking
                 if (i < s.Values.Count && IsTableConstruction(s.Values[i]) && _t.Info(inferred).Kind == TypeKind.Shape)
                     MarkExpando(sym);
             }
+            if (values.Alternatives != null && n >= 2 && s.Values.Count == 1 && _strict) LinkLocals(s, values.Alternatives);
+        }
+
+        // ------------------------------------------------------------------ linked results (plan §12.3)
+
+        /// <summary>Locals declared together from one call with linked results: narrowing one narrows the others.</summary>
+        private sealed class Link
+        {
+            public Link(Symbol[] symbols, TypePack[] alternatives)
+            {
+                Symbols = symbols;
+                Alternatives = alternatives;
+            }
+
+            public readonly Symbol[] Symbols;
+            public readonly TypePack[] Alternatives;
+        }
+
+        private readonly List<Link> _links = new List<Link>();
+
+        private void LinkLocals(VarDeclStat s, TypePack[] alternatives)
+        {
+            var symbols = new Symbol[s.Names.Count];
+            for (int i = 0; i < symbols.Length; i++)
+            {
+                // a reassigned or annotated local no longer holds the call's value: no link
+                if (s.Names[i].Type != null || !_bind.Declarations.TryGetValue(s.Names[i].Name, out Symbol? sym) || _reassigned.Contains(sym)) return;
+                symbols[i] = sym;
+            }
+            _links.Add(new Link(symbols, alternatives));
+        }
+
+        /// <summary>
+        /// After a condition narrowed <paramref name="output"/> from <paramref name="input"/>: the alternatives of each
+        /// link that still fit its narrowed locals narrow the other locals (<c>if not ok then</c> gives <c>why: Refusal</c>).
+        /// </summary>
+        private Flow FollowLinks(Flow output, Flow input)
+        {
+            if (_links.Count == 0 || output.Unreachable) return output;
+            foreach (Link link in _links)
+            {
+                bool changed = false;
+                foreach (Symbol s in link.Symbols)
+                    if (CurrentOf(s, output) != CurrentOf(s, input)) changed = true;
+                if (!changed) continue;
+                var kept = new List<TypePack>();
+                foreach (TypePack alt in link.Alternatives)
+                {
+                    bool fits = true;
+                    for (int i = 0; i < link.Symbols.Length && fits; i++)
+                        if (!Overlaps(At(alt, i), CurrentOf(link.Symbols[i], output))) fits = false;
+                    if (fits) kept.Add(alt);
+                }
+                if (kept.Count == 0 || kept.Count == link.Alternatives.Length) continue;
+                for (int i = 0; i < link.Symbols.Length; i++)
+                {
+                    TypeId current = CurrentOf(link.Symbols[i], output);
+                    var slots = new List<TypeId>();
+                    foreach (TypePack alt in kept) slots.Add(Meet(At(alt, i), current));
+                    TypeId narrowed = _t.Union(slots);
+                    if (narrowed != current) output.Set(link.Symbols[i], narrowed);
+                }
+            }
+            return output;
+        }
+
+        /// <summary>Whether some value has both types.</summary>
+        private bool Overlaps(TypeId a, TypeId b)
+        {
+            if (_t.IsAnyLike(a) || _t.IsAnyLike(b)) return true;
+            foreach (TypeId m in _t.MembersOf(_t.Resolve(a)))
+                if (_rel.IsAssignable(m, b)) return true;
+            foreach (TypeId m in _t.MembersOf(_t.Resolve(b)))
+                if (_rel.IsAssignable(m, a)) return true;
+            return false;
+        }
+
+        /// <summary>The narrower of two overlapping types (their common members).</summary>
+        private TypeId Meet(TypeId slot, TypeId current)
+        {
+            if (_rel.IsAssignable(slot, current)) return slot;
+            if (_rel.IsAssignable(current, slot)) return current;
+            var common = new List<TypeId>();
+            foreach (TypeId m in _t.MembersOf(_t.Resolve(slot)))
+                if (_rel.IsAssignable(m, current)) common.Add(m);
+            return common.Count == 0 ? current : _t.Union(common);
         }
 
         /// <summary><c>{...}</c> or <c>setmetatable({...}, mt)</c>: a new table whose fields the following code may add.</summary>
@@ -426,7 +512,17 @@ namespace Lluna.Checking
 
         private void Return(ReturnStat s)
         {
-            if (_fn.Declared is TypePack declared)
+            if (_fn.Declared is TypePack linked && linked.Alternatives != null)
+            {
+                // linked results: the values are one of the alternatives, as a whole
+                TypePack values = List(s.Values, linked.Types, linked.Tail, forward: true);
+                bool fits = values.Alternatives != null && _rel.IsPackAssignable(values, linked); // 'return move(x)'
+                foreach (TypePack alt in linked.Alternatives)
+                    if ((values.Count <= alt.Count || alt.HasTail) && _rel.IsPackAssignable(values, alt)) fits = true;
+                if (!fits)
+                    Error(2010, s.Span, "Function returns '" + _t.DisplayPack(values) + "' but is declared to return '" + _t.DisplayPack(linked) + "'.");
+            }
+            else if (_fn.Declared is TypePack declared)
             {
                 TypePack values = List(s.Values, declared.Types, declared.Tail, forward: true);
                 int count = values.Count;
@@ -499,7 +595,9 @@ namespace Lluna.Checking
         // ------------------------------------------------------------------ narrowing (plan §4.11)
 
         /// <summary>The state in which <paramref name="cond"/> evaluated to <paramref name="truth"/>.</summary>
-        private Flow Narrow(Expr cond, bool truth, Flow input)
+        private Flow Narrow(Expr cond, bool truth, Flow input) => FollowLinks(NarrowCore(cond, truth, input), input);
+
+        private Flow NarrowCore(Expr cond, bool truth, Flow input)
         {
             switch (cond)
             {

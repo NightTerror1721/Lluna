@@ -384,11 +384,61 @@ namespace Lluna.Types
                 ps[i] = new FuncParam(p.Name, pt, p.Optional);
             }
             TypeId vararg = Substitute(info.VarargParam, map, memo);
-            TypeId[] rs = SubstituteAll(info.Results.Types, map, memo, out bool rc);
-            TypeId tail = Substitute(info.Results.Tail, map, memo);
-            changed |= vararg != info.VarargParam || rc || tail != info.Results.Tail;
+            TypePack results = SubstitutePack(info.Results, map, memo, out bool rc);
+            changed |= vararg != info.VarargParam || rc;
             if (!changed && keepTypeParams == info.TypeParams) return TypeId.None;
-            return Func(ps, vararg, new TypePack(rs, tail), keepTypeParams);
+            return Func(ps, vararg, results, keepTypeParams);
+        }
+
+        private TypePack SubstitutePack(TypePack p, IReadOnlyDictionary<int, TypeId> map, Dictionary<int, TypeId> memo, out bool changed)
+        {
+            if (p.Alternatives != null)
+            {
+                var alts = new TypePack[p.Alternatives.Length];
+                changed = false;
+                for (int i = 0; i < alts.Length; i++)
+                {
+                    alts[i] = SubstitutePack(p.Alternatives[i], map, memo, out bool c);
+                    changed |= c;
+                }
+                return changed ? Linked(alts) : p;
+            }
+            TypeId[] rs = SubstituteAll(p.Types, map, memo, out bool rc);
+            TypeId tail = Substitute(p.Tail, map, memo);
+            changed = rc || tail != p.Tail;
+            return changed ? new TypePack(rs, tail) : p;
+        }
+
+        /// <summary>
+        /// Linked results (plan §12.3): one of <paramref name="alternatives"/> as a whole, e.g. <c>(true) | (false, Refusal)</c>.
+        /// The pack's own types merge them slot by slot (a missing value is nil).
+        /// </summary>
+        public TypePack Linked(TypePack[] alternatives)
+        {
+            if (alternatives.Length == 1) return alternatives[0];
+            int n = 0;
+            bool tail = false;
+            foreach (TypePack a in alternatives)
+            {
+                if (a.Count > n) n = a.Count;
+                if (a.HasTail) tail = true;
+            }
+            var types = new TypeId[n];
+            var at = new List<TypeId>();
+            for (int i = 0; i < n; i++)
+            {
+                at.Clear();
+                foreach (TypePack a in alternatives) at.Add(i < a.Count ? a.Types[i] : a.HasTail ? Optional(a.Tail) : Nil);
+                types[i] = Union(at);
+            }
+            TypeId tailType = TypeId.None;
+            if (tail)
+            {
+                at.Clear();
+                foreach (TypePack a in alternatives) at.Add(a.HasTail ? a.Tail : Nil);
+                tailType = Union(at);
+            }
+            return new TypePack(types, tailType, alternatives);
         }
 
         /// <summary>A generic function with its type parameters replaced (the result is not generic).</summary>

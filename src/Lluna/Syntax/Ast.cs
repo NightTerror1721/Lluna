@@ -864,6 +864,15 @@ namespace Lluna.Syntax
             HasVararg = hasVararg;
         }
 
+        /// <summary>Linked results <c>(true) | (false, Refusal)</c> (plan §12.3): <see cref="Types"/> is empty.</summary>
+        public ReturnType(TextSpan span, IReadOnlyList<ReturnType> alternatives) : base(span)
+        {
+            Types = System.Array.Empty<TypeNode>();
+            Alternatives = alternatives;
+        }
+
+        public IReadOnlyList<ReturnType>? Alternatives { get; }
+
         public IReadOnlyList<TypeNode> Types { get; }
         public TypeNode? VarargType { get; }
         public bool HasVararg { get; }

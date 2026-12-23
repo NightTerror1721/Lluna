@@ -143,13 +143,21 @@ namespace Lluna.Checking
             {
                 if (ContainsTypeof(m.Type) || ContainsTypeof(m.Key)) return true;
                 foreach (Param p in m.Parameters) if (ContainsTypeof(p.Type)) return true;
-                if (m.Returns != null)
-                {
-                    foreach (TypeNode r in m.Returns.Types) if (ContainsTypeof(r)) return true;
-                    if (ContainsTypeof(m.Returns.VarargType)) return true;
-                }
+                if (ContainsTypeof(m.Returns)) return true;
             }
             return false;
+        }
+
+        private static bool ContainsTypeof(ReturnType? r)
+        {
+            if (r == null) return false;
+            if (r.Alternatives != null)
+            {
+                foreach (ReturnType a in r.Alternatives) if (ContainsTypeof(a)) return true;
+                return false;
+            }
+            foreach (TypeNode t in r.Types) if (ContainsTypeof(t)) return true;
+            return ContainsTypeof(r.VarargType);
         }
 
         /// <summary>True when the type mentions <c>typeof</c> (it depends on value types known only in statement order).</summary>
@@ -171,12 +179,7 @@ namespace Lluna.Checking
                     return false;
                 case FunctionType f:
                     foreach (Param p in f.Parameters) if (ContainsTypeof(p.Type)) return true;
-                    if (f.Returns != null)
-                    {
-                        foreach (TypeNode r in f.Returns.Types) if (ContainsTypeof(r)) return true;
-                        if (ContainsTypeof(f.Returns.VarargType)) return true;
-                    }
-                    return false;
+                    return ContainsTypeof(f.Returns);
                 case OperatorType o: return ContainsTypeof(o.Operand);
                 case IndexedAccessType ia: return ContainsTypeof(ia.Target) || ContainsTypeof(ia.Key);
                 default: return false;
@@ -415,7 +418,10 @@ namespace Lluna.Checking
             }
             var args = new TypeId[arity];
             for (int i = 0; i < arity; i++) args[i] = Resolve(n.TypeArgs[i]);
-            result = Apply(name, args, n.TypeArgs[arity == 2 && name != "Readonly" ? 1 : 0].Span, n.TypeArgs[0].Span);
+            // plain constructions (also over type parameters): Record<K, V> = {[K]: V}, Set<T> = {[T]: true}
+            if (name == "Record") result = _t.Map(args[0], args[1]);
+            else if (name == "Set") result = _t.Map(args[0], _t.True);
+            else result = Apply(name, args, n.TypeArgs[arity == 2 && name != "Readonly" ? 1 : 0].Span, n.TypeArgs[0].Span);
             return true;
         }
 
@@ -632,6 +638,12 @@ namespace Lluna.Checking
         public TypePack Pack(ReturnType? r)
         {
             if (r == null) return TypePack.Empty;
+            if (r.Alternatives != null)
+            {
+                var alts = new TypePack[r.Alternatives.Count];
+                for (int i = 0; i < alts.Length; i++) alts[i] = Pack(r.Alternatives[i]);
+                return _t.Linked(alts);
+            }
             var types = new List<TypeId>(r.Types.Count);
             foreach (TypeNode t in r.Types)
             {

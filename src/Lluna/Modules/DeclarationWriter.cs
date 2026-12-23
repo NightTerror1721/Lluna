@@ -227,6 +227,17 @@ namespace Lluna.Modules
 
             private string Pack(TypePack pack)
             {
+                if (pack.Alternatives != null)
+                {
+                    var alts = new StringBuilder();
+                    foreach (TypePack alt in pack.Alternatives)
+                    {
+                        if (alts.Length > 0) alts.Append(" | ");
+                        string one = alt.Count == 0 && !alt.HasTail ? "()" : Pack(alt);
+                        alts.Append(alt.Count == 1 && !alt.HasTail ? "(" + one + ")" : one);
+                    }
+                    return alts.ToString();
+                }
                 if (pack.Count == 0 && !pack.HasTail) return "void";
                 if (pack.Count == 1 && !pack.HasTail) return Text(pack.Types[0]);
                 var sb = new StringBuilder("(");

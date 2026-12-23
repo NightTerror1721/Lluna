@@ -155,6 +155,74 @@ local n = Named.new()
 print(n:same(Node.new()))
 n.next = Node.new()
 ", new[] { 2021, 2021, 2002, 2001 }).SetName("self_errors"),
+            // §12.2 utility types
+            new TestCaseData(@"type Cfg = { name: string, size: integer, tag?: string }
+local r: Record<string, integer> = { a = 1 }
+local s: Set<string> = { a = true }
+local nn: NonNil<string?> = ""x""
+type P = ""a"" | ""b"" | 1 | nil
+local ex: Exclude<P, string | nil> = 1
+local ey: Extract<P, string> = ""a""
+local function f(a: integer, b?: string): boolean return true end
+local rt: ReturnType<typeof f> = true
+local pt: Parameters<typeof f> = { 1, nil }
+local v: Values<Cfg> = ""x""
+local function get<T, K: keyof T>(t: T, k: K): T[K] return t[k] end
+local function put<T, K: keyof T>(t: T, k: K, x: T[K]) t[k] = x end
+local function strip<T>(x: T): NonNil<T> return x! end
+local cfg: Cfg = { name = ""a"", size = 1 }
+local n: string = get(cfg, ""name"")
+local z: integer = get(cfg, ""size"")
+put(cfg, ""size"", 2)
+local w: string = strip(cfg.tag)
+print(r, s, nn, ex, ey, rt, pt, v, n, z, w)
+", System.Array.Empty<int>()).SetName("utility_ok"),
+            new TestCaseData(@"type P = ""a"" | ""b"" | 1
+local a: Exclude<P, string> = ""a""
+local function f(a: integer): boolean return true end
+local b: ReturnType<typeof f> = 1
+local c: Values<integer> = 1
+local d: ReturnType<integer> = 1
+local e: Record<string> = {}
+print(a, b, c, d, e)
+", new[] { 2001, 2001, 4205, 4205, 4203 }).SetName("utility_errors"),
+            // §12.3 linked results
+            new TestCaseData(@"type Refusal = { reason: string }
+local function move(x: integer): (true) | (false, Refusal)
+  if x > 0 then return true end
+  return false, { reason = ""far"" }
+end
+local function fwd(x: integer): (true) | (false, Refusal) return move(x) end
+local ok, why = fwd(1)
+if not ok then
+  local r: Refusal = why
+  print(r.reason)
+else
+  local t: true = ok
+  local n: nil = why
+end
+if why then local f: false = ok end
+if ok == false then print(why.reason) end
+local function find(n: integer): (true, integer) | (false, string)
+  if n > 0 then return true, n end
+  return false, ""none""
+end
+local found, v = find(2)
+if found then local i: integer = v else local s: string = v end
+local wide: fun(x: integer): (boolean, Refusal?) = move
+print(wide)
+", System.Array.Empty<int>()).SetName("linked_ok"),
+            new TestCaseData(@"type Refusal = { reason: string }
+local function move(x: integer): (true) | (false, Refusal)
+  if x > 0 then return true, { reason = ""x"" } end
+  return false
+end
+local ok, why = move(1)
+print(why.reason)
+local function plain(): (boolean, Refusal?) return true end
+local strict: fun(): (true) | (false, Refusal) = plain
+print(ok, strict)
+", new[] { 2010, 2010, 2201, 2001 }).SetName("linked_errors"),
         };
 
         [Test]
