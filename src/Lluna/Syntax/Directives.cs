@@ -37,12 +37,20 @@ namespace Lluna.Syntax
         public readonly struct Suppression
         {
             public Suppression(int code, int line, TextSpan span)
+                : this(Diagnostic.LlunaPrefix, code, line, span)
             {
+            }
+
+            public Suppression(string prefix, int code, int line, TextSpan span)
+            {
+                Prefix = prefix;
                 Code = code;
                 Line = line;
                 Span = span;
             }
 
+            /// <summary><c>LN</c>, or a host rule's prefix.</summary>
+            public string Prefix { get; }
             public int Code { get; }
             public int Line { get; }
             public TextSpan Span { get; }
@@ -65,10 +73,11 @@ namespace Lluna.Syntax
                 {
                     string rest = text.Substring("--@lluna-ignore".Length).Trim();
                     int line = src.GetLinePosition(c.Span.Start).Line + 1;
-                    if (rest.Length == 6 && rest.StartsWith("LN", System.StringComparison.Ordinal) &&
-                        int.TryParse(rest.Substring(2), System.Globalization.NumberStyles.None,
+                    int digits = rest.Length - 4;
+                    if (digits > 0 && Diagnostic.IsPrefix(rest.Substring(0, digits)) &&
+                        int.TryParse(rest.Substring(digits), System.Globalization.NumberStyles.None,
                             System.Globalization.CultureInfo.InvariantCulture, out int code))
-                        suppressions.Add(new Suppression(code, line, c.Span));
+                        suppressions.Add(new Suppression(rest.Substring(0, digits), code, line, c.Span));
                     else
                         diagnostics.Report(2, Severity.Warning, c.Span, "'--@lluna-ignore' needs a diagnostic code.");
                     continue;
@@ -114,7 +123,8 @@ namespace Lluna.Syntax
                 int line = source.GetLinePosition(d.Span.Start).Line;
                 int hit = -1;
                 for (int i = 0; i < Suppressions.Count; i++)
-                    if (Suppressions[i].Code == d.Code && Suppressions[i].Line == line && IsSuppressible(d.Code))
+                    if (Suppressions[i].Code == d.Code && Suppressions[i].Prefix == d.Prefix && Suppressions[i].Line == line &&
+                        (!d.IsLluna || IsSuppressible(d.Code)))
                     {
                         hit = i;
                         break;
@@ -124,11 +134,11 @@ namespace Lluna.Syntax
             }
             diagnostics.Clear();
             foreach (Diagnostic d in kept)
-                diagnostics.Report(d.Code, d.Severity, d.Span, d.Message);
+                diagnostics.Add(d);
             for (int i = 0; i < Suppressions.Count; i++)
                 if (!used[i])
                     diagnostics.Report(3, Severity.Warning, Suppressions[i].Span,
-                        "'--@lluna-ignore LN" + Suppressions[i].Code.ToString("D4", System.Globalization.CultureInfo.InvariantCulture) +
+                        "'--@lluna-ignore " + Suppressions[i].Prefix + Suppressions[i].Code.ToString("D4", System.Globalization.CultureInfo.InvariantCulture) +
                         "' suppresses nothing.");
         }
     }

@@ -1,0 +1,76 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using Lluna.Lint;
+
+namespace Lluna
+{
+    /// <summary>
+    /// How a <see cref="LlunaCompiler"/> compiles (plan §5.3, §5.9, §6.3, §6.4). Set it up once and give it to the
+    /// compiler, which reads it then: changes after that are not seen.
+    /// </summary>
+    public sealed class LlunaOptions
+    {
+        /// <summary>
+        /// Checked mode (development, plan §6.4): run-time checks of annotated parameter types at function entry,
+        /// <c>e!</c> fails on nil, <c>assertNever</c> raises an error. Never for release builds or replays.
+        /// </summary>
+        public bool CheckedMode { get; set; }
+
+        /// <summary>The generic lints LN5001–LN5003 (<c>pairs</c> over an array, a value compared with itself, unreachable code).</summary>
+        public bool GenericLints { get; set; }
+
+        /// <summary>
+        /// Standard names the host removes (a sandbox): <c>io</c>, <c>os</c>, <c>math.random</c>… Reading one is LN5004.
+        /// A whole library (<c>io</c>) covers its fields.
+        /// </summary>
+        public ICollection<string> RemovedGlobals { get; } = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>Metamethods the host forbids (<c>__gc</c>, <c>__mode</c>, <c>__close</c>): defining one is LN4008.</summary>
+        public ICollection<string> ForbiddenMetamethods { get; } = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>Host lint rules, run on every compiled <c>.lluna</c> and <c>.lua</c> file.</summary>
+        public IList<ILintRule> LintRules { get; } = new List<ILintRule>();
+
+        /// <summary>Host attributes (<c>@hook</c>, <c>@budget</c>).</summary>
+        public IList<IAttributeHandler> Attributes { get; } = new List<IAttributeHandler>();
+
+        /// <summary>
+        /// What the host's rules and attributes are, for <see cref="LlunaCompiler.Fingerprint"/> (rules are code, so the
+        /// compiler cannot tell two versions apart): change it whenever they change, e.g. the host's version.
+        /// </summary>
+        public string HostKey { get; set; } = "";
+
+        /// <summary>A copy that later changes to this one do not reach.</summary>
+        internal LlunaOptions Snapshot()
+        {
+            var o = new LlunaOptions { CheckedMode = CheckedMode, GenericLints = GenericLints, HostKey = HostKey };
+            foreach (string s in RemovedGlobals) o.RemovedGlobals.Add(s);
+            foreach (string s in ForbiddenMetamethods) o.ForbiddenMetamethods.Add(s);
+            foreach (ILintRule r in LintRules) o.LintRules.Add(r);
+            foreach (IAttributeHandler a in Attributes) o.Attributes.Add(a);
+            return o;
+        }
+
+        /// <summary>The options as text, for the compiler's fingerprint.</summary>
+        internal string Describe()
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append("checked=").Append(CheckedMode ? 1 : 0).Append(" lints=").Append(GenericLints ? 1 : 0);
+            sb.Append(" removed=").Append(Sorted(RemovedGlobals)).Append(" metamethods=").Append(Sorted(ForbiddenMetamethods));
+            sb.Append(" rules=").Append(LintRules.Count).Append(" attributes=");
+            var names = new List<string>();
+            foreach (IAttributeHandler a in Attributes) names.Add(a.Name);
+            sb.Append(Sorted(names)).Append(" host=").Append(HostKey);
+            return sb.ToString();
+        }
+
+        private static string Sorted(ICollection<string> items)
+        {
+            var list = new List<string>(items);
+            list.Sort(StringComparer.Ordinal);
+            return string.Join(",", list);
+        }
+    }
+}

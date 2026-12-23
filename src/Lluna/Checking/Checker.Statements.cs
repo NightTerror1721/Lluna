@@ -448,6 +448,14 @@ namespace Lluna.Checking
                         Error(2010, s.Span, "Function returns '" + _t.DisplayPack(values) + "' but is declared to return '" + _t.DisplayPack(declared) + "'.");
                 }
             }
+            else if (_fn.Outer == null && !_moduleType.IsNone)
+            {
+                // the host expects the chunk to return a given type (a script's hook table, plan §4.12)
+                TypePack values = List(s.Values, new[] { _moduleType }, TypeId.None);
+                if (s.Values.Count == 0 && !values.HasTail) ModuleTypeMissing(s.Span);
+                else CheckAssignable(At(values, 0), _moduleType, s.Values.Count > 0 ? s.Values[0].Span : s.Span);
+                _fn.Returns.Add(values);
+            }
             else
             {
                 _fn.Returns.Add(List(s.Values, null, TypeId.None));

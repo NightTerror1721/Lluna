@@ -13,7 +13,9 @@ namespace Lluna.Cli
     /// <c>lluna check [--kind lua|lluna|d] files…</c>: report diagnostics.
     /// <c>lluna build [--kind …] file [-o out.lua] [--declarations]</c>: write Lua 5.5 (default: same name with .lua), and
     /// with <c>--declarations</c> the module's <c>.d.lluna</c> next to it.
-    /// Both take <c>--path dir</c> (where <c>require</c> looks, repeatable) and <c>--decl file.d.lluna</c> (host declarations, repeatable).
+    /// Both take <c>--path dir</c> (where <c>require</c> looks, repeatable), <c>--decl file.d.lluna</c> (host declarations, repeatable),
+    /// <c>--checked</c> (checked mode), <c>--lint</c> (generic lints), <c>--remove a,b.c</c> (removed globals) and
+    /// <c>--forbid __gc,…</c> (forbidden metamethods) and <c>--expect Type</c> (a host type every file must return).
     /// Exit codes: 0 ok, 1 errors in the sources, 2 bad usage or I/O error.
     /// </summary>
     public static class Program
@@ -35,6 +37,8 @@ namespace Lluna.Cli
             var roots = new List<string>();
             var declarationFiles = new List<string>();
             bool declarations = false;
+            var options = new LlunaOptions();
+            string? moduleType = null;
             for (int i = 1; i < args.Length; i++)
             {
                 if (args[i] == "--kind" && i + 1 < args.Length)
@@ -59,6 +63,26 @@ namespace Lluna.Cli
                 {
                     declarations = true;
                 }
+                else if (args[i] == "--expect" && i + 1 < args.Length)
+                {
+                    moduleType = args[++i];
+                }
+                else if (args[i] == "--checked")
+                {
+                    options.CheckedMode = true;
+                }
+                else if (args[i] == "--lint")
+                {
+                    options.GenericLints = true;
+                }
+                else if (args[i] == "--remove" && i + 1 < args.Length)
+                {
+                    foreach (string name in args[++i].Split(',')) if (name.Length > 0) options.RemovedGlobals.Add(name);
+                }
+                else if (args[i] == "--forbid" && i + 1 < args.Length)
+                {
+                    foreach (string name in args[++i].Split(',')) if (name.Length > 0) options.ForbiddenMetamethods.Add(name);
+                }
                 else
                 {
                     files.Add(args[i]);
@@ -81,7 +105,7 @@ namespace Lluna.Cli
                     return 2;
                 }
             }
-            var compiler = new LlunaCompiler(hostDeclarations, roots.Count > 0 ? new DirectorySourceResolver(roots.ToArray()) : null);
+            var compiler = new LlunaCompiler(hostDeclarations, roots.Count > 0 ? new DirectorySourceResolver(roots.ToArray()) : null, options);
             if (compiler.DeclarationDiagnostics.HasErrors)
             {
                 // say which file: read each one alone
@@ -104,7 +128,16 @@ namespace Lluna.Cli
                     return 2;
                 }
                 var source = new SourceText(file, bytes);
-                CompileResult result = compiler.Compile(source, kind ?? LlunaCompiler.KindOf(file));
+                CompileResult result;
+                try
+                {
+                    result = compiler.Compile(source, kind ?? LlunaCompiler.KindOf(file), moduleType);
+                }
+                catch (ArgumentException e)
+                {
+                    Console.Error.WriteLine("--expect: " + e.Message);
+                    return 2;
+                }
                 foreach (Diagnostic d in result.Diagnostics.Items)
                     Console.Error.WriteLine(d.Format(source));
                 errors |= result.Diagnostics.HasErrors;
@@ -158,7 +191,9 @@ namespace Lluna.Cli
         private static int Usage()
         {
             Console.Error.WriteLine("usage: lluna --version | lluna check [options] files... | lluna build [options] file [-o out.lua] [--declarations]\n" +
-                                    "options: --kind lua|lluna|d, --path dir (require roots), --decl file.d.lluna (host declarations)");
+                                    "options: --kind lua|lluna|d, --path dir (require roots), --decl file.d.lluna (host declarations),\n" +
+                                    "         --checked (run-time checks), --lint (LN5001-LN5003), --remove io,os.exit (removed globals),\n" +
+                                    "         --forbid __gc,__mode (forbidden metamethods), --expect Type (what each file must return)");
             return 2;
         }
     }

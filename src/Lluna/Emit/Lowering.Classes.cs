@@ -219,6 +219,7 @@ namespace Lluna.Emit
                     bool hasParams = m.Parameters.Count > 0;
                     Replace(m.Span.Start, m.OpenParen + 1, "function " + n + ".__init(self" + (hasParams ? ", " : ""));
                     Replace(m.CloseParen, m.CloseParen, ctx.BaseName == null ? ctx.Defaults + ";" : ";");
+                    ParamChecks(m.Function!, n + ".new");
                     Body(m, ctor: true);
                     Replace(m.Span.End, m.Span.End, " " + NewFunction(ctx));
                     return;
@@ -230,6 +231,7 @@ namespace Lluna.Emit
                         return;
                     }
                     Replace(m.Span.Start, m.Name!.Span.Start, "function " + n + (isStatic ? "." : ":"));
+                    ParamChecks(m.Function, n + (isStatic ? "." : ":") + Text(m.Name));
                     Body(m, ctor: false);
                     return;
                 case MemberKind.Getter:
@@ -238,6 +240,7 @@ namespace Lluna.Emit
                     return;
                 case MemberKind.Setter:
                     Replace(m.Span.Start, m.OpenParen + 1, n + ".__set." + Text(m.Name!) + " = function(self, ");
+                    ParamChecks(m.Function!, n + "." + Text(m.Name!));
                     Body(m, ctor: false);
                     return;
             }

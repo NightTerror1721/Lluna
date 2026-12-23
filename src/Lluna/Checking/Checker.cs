@@ -14,9 +14,14 @@ namespace Lluna.Checking
     /// <summary>Types the checker found (for tests and tools).</summary>
     public sealed class CheckResult
     {
+        private static readonly Dictionary<Expr, TypeId> NoExpressions = new Dictionary<Expr, TypeId>();
+
         internal CheckResult(TypeTable table, Dictionary<Symbol, TypeId> symbols, Dictionary<IsExpr, IsTest[]> isTests, ModuleInfo module,
-            IReadOnlyDictionary<string, EnumLayout> hostEnums, IReadOnlyDictionary<ClassDecl, string> baseExpressions)
+            IReadOnlyDictionary<string, EnumLayout> hostEnums, IReadOnlyDictionary<ClassDecl, string> baseExpressions,
+            IReadOnlyDictionary<FunctionBody, TypeId> functionTypes, IReadOnlyDictionary<Expr, TypeId>? expressionTypes)
         {
+            FunctionTypes = functionTypes;
+            ExpressionTypes = expressionTypes ?? NoExpressions;
             BaseExpressions = baseExpressions;
             Module = module;
             HostEnums = hostEnums;
@@ -41,6 +46,12 @@ namespace Lluna.Checking
 
         /// <summary>Declared or inferred type of every local, parameter and declared global.</summary>
         public IReadOnlyDictionary<Symbol, TypeId> Symbols { get; }
+
+        /// <summary>The type of every checked function (statements, literals, class members).</summary>
+        public IReadOnlyDictionary<FunctionBody, TypeId> FunctionTypes { get; }
+
+        /// <summary>The type of each expression where it is (narrowed); empty unless lint rules asked for it.</summary>
+        public IReadOnlyDictionary<Expr, TypeId> ExpressionTypes { get; }
     }
 
     /// <summary>
@@ -75,6 +86,9 @@ namespace Lluna.Checking
         private readonly Dictionary<CallExpr, ModuleInfo?> _required = new Dictionary<CallExpr, ModuleInfo?>();
         private readonly Dictionary<string, Symbol> _namespaceSymbols = new Dictionary<string, Symbol>(StringComparer.Ordinal);
         private readonly Dictionary<ClassDecl, string> _baseExprs = new Dictionary<ClassDecl, string>();
+        private readonly Dictionary<FunctionBody, TypeId> _functionTypes = new Dictionary<FunctionBody, TypeId>();
+        private Dictionary<Expr, TypeId>? _exprTypes; // only for lint rules
+        private TypeId _moduleType = TypeId.None; // what the host expects the chunk to return
 
         private DiagnosticBag _diagnostics
         {
@@ -138,11 +152,13 @@ namespace Lluna.Checking
         }
 
         internal static CheckResult Check(SyntaxTree tree, BindResult bind, GlobalEnvironment env, Strictness strictness,
-            bool strictIndex, DiagnosticBag diagnostics, ModuleGraph? modules)
+            bool strictIndex, DiagnosticBag diagnostics, ModuleGraph? modules, bool recordExpressions = false, TypeId? moduleType = null)
         {
             var c = new Checker(tree, bind, env, strictness, strictIndex, diagnostics, modules);
+            if (recordExpressions) c._exprTypes = new Dictionary<Expr, TypeId>();
+            c._moduleType = moduleType ?? TypeId.None;
             c.Run();
-            return new CheckResult(c._t, c._types, c._isTests, c.ModuleOf(), env.Enums, c._baseExprs);
+            return new CheckResult(c._t, c._types, c._isTests, c.ModuleOf(), env.Enums, c._baseExprs, c._functionTypes, c._exprTypes);
         }
 
         private void Run()
@@ -151,7 +167,12 @@ namespace Lluna.Checking
             DeclareTypes(_tree.Root.Body);
             CollectAssigned(_tree.Root.Body, _reassigned);
             Block(_tree.Root.Body);
+            if (!_moduleType.IsNone && !_flow.Unreachable)
+                ModuleTypeMissing(new TextSpan(_src.Bytes.Length, 0));
         }
+
+        private void ModuleTypeMissing(TextSpan span) =>
+            Error(2017, span, "The file must return a value of type '" + Show(_moduleType) + "' (its host expects one).");
 
         // ------------------------------------------------------------------ reporting
 

@@ -778,7 +778,9 @@ namespace Lluna.Checking
             _breaks = outerBreaks;
             _flow = outerFlow;
             _resolver.PopTypeParams();
-            return _t.Func(ps.ToArray(), vararg, results, typeParams);
+            TypeId fn = _t.Func(ps.ToArray(), vararg, results, typeParams);
+            _functionTypes[body] = fn;
+            return fn;
         }
 
         private bool RequiresValue(TypePack p)

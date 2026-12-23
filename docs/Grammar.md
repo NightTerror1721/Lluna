@@ -30,6 +30,7 @@ stat         ::= ';'
                | typedecl                                                                  (L)
                | [attributes] [exportmod] classdecl                                        (L)
                | [attributes] [exportmod] enumdecl                                         (L)
+               | attributes ('function' funcname | ('local' | 'global') 'function' Name) funcbody   (L: @hook…)
                | declaration                                                               (L, .d.lluna and host names)
 attnamelist  ::= [attrib] Name [attrib] [':' type] {',' Name [attrib] [':' type]}          (L: ': type' after the attribute)
 attrib       ::= '<' Name '>'
@@ -178,7 +179,7 @@ Global declarations with a type use the Lua 5.5 statement: `global pop: Pop` (at
 | --- | --- | --- |
 | `!` | postfix | new token (Lua has none) |
 | `?` | after a name or type | new token |
-| `@` | before a declaration | new token |
+| `@` | before a declaration or a function statement | new token |
 | `--!word` | first comment lines | file directive (`strict`, `nonstrict`, `nocheck`, `strictIndex`, `target 5.5`) |
 | `--@lluna-ignore LNxxxx` | line comment | suppresses one diagnostic on the next line |
 No new reserved words: every Lluna keyword is contextual.

@@ -55,4 +55,24 @@ namespace Lluna.Modules
         internal static ModuleInfo Untyped(string path, TypeTable t) =>
             new ModuleInfo(path, t.Any, new Dictionary<string, TypeId>(StringComparer.Ordinal));
     }
+
+    /// <summary>A file a compilation read through its <see cref="ISourceResolver"/> (for cache keys, plan §5.7).</summary>
+    public readonly struct ModuleDependency
+    {
+        public ModuleDependency(string path, SourceKind kind, ulong hash)
+        {
+            Path = path;
+            Kind = kind;
+            Hash = hash;
+        }
+
+        public string Path { get; }
+
+        public SourceKind Kind { get; }
+
+        /// <summary><see cref="LlunaCompiler.Hash"/> of the file's bytes when it was read.</summary>
+        public ulong Hash { get; }
+
+        public override string ToString() => Path + " " + Hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+    }
 }

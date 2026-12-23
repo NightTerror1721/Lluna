@@ -121,6 +121,7 @@ namespace Lluna.Emit
             string helper = !_needsIsHelper ? "" :
                 "local function __lluna_is(v, c) local m, i = " + G("getmetatable") + "(v), 0 while m and i < 64 do if m == c then return true end " +
                 "local p = " + G("getmetatable") + "(m) m = p and " + G("rawget") + "(p, \"__index\") i = i + 1 end return false end ";
+            helper += CheckedHelpers();
             if (_runtime.Count == 0 && helper.Length == 0) return;
             var sb = new StringBuilder();
             foreach (var pair in _runtime) sb.Append("local ").Append(pair.Key).Append(" = ").Append(pair.Value).Append(' ');

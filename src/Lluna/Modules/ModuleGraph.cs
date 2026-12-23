@@ -55,6 +55,12 @@ namespace Lluna.Modules
             return IgnoreCase ? full.ToUpperInvariant() : full;
         }
 
+        private readonly HashSet<string> _seen = new HashSet<string>(StringComparer.Ordinal);
+        private readonly List<ModuleDependency> _dependencies = new List<ModuleDependency>();
+
+        /// <summary>Every file required, directly or not, in the order first required.</summary>
+        public IReadOnlyList<ModuleDependency> Dependencies => _dependencies;
+
         /// <summary>Classes of every checked module (a class may extend one from another module).</summary>
         internal readonly Checker.ClassRegistry Classes = new Checker.ClassRegistry();
 
@@ -75,6 +81,7 @@ namespace Lluna.Modules
                 return Failed(request);
             }
             string key = Key(source.Path);
+            if (_seen.Add(key)) _dependencies.Add(new ModuleDependency(source.Path, kind, LlunaCompiler.Hash(source.Bytes)));
             if (_stack.Count == 1) _rootSpan = span;
             int at = _stack.IndexOf(key);
             if (at >= 0)

@@ -55,9 +55,10 @@ namespace Lluna.Emit
         /// <summary>The edits for <paramref name="tree"/>, in no particular order and never overlapping.</summary>
         public static List<Edit> Lower(SyntaxTree tree, BindResult bind, DiagnosticBag diagnostics,
             IReadOnlyDictionary<IsExpr, IsTest[]>? isTests = null, IReadOnlyDictionary<string, EnumLayout>? hostEnums = null,
-            IReadOnlyDictionary<ClassDecl, string>? baseExpressions = null)
+            IReadOnlyDictionary<ClassDecl, string>? baseExpressions = null, CheckResult? checkedMode = null)
         {
-            var l = new Lowering(tree, bind, diagnostics) { _isTests = isTests, _hostEnums = hostEnums, _baseExpressions = baseExpressions };
+            var l = new Lowering(tree, bind, diagnostics)
+                { _isTests = isTests, _hostEnums = hostEnums, _baseExpressions = baseExpressions, _checked = checkedMode };
             l.Run();
             return l._edits;
         }
@@ -157,9 +158,11 @@ namespace Lluna.Emit
                     Block(s.Body);
                     break;
                 case FunctionStat s:
+                    ParamChecks(s.Body, FunctionName(s));
                     Nested(s.Body.Body);
                     break;
                 case NamedFunctionStat s:
+                    ParamChecks(s.Body, Text(s.Name));
                     Nested(s.Body.Body);
                     break;
                 case VarDeclStat s:
@@ -204,7 +207,7 @@ namespace Lluna.Emit
                 case CallExpr c:
                     if (IsAssertNever(c))
                     {
-                        Replace(c.Span, "nil"); // never returns: a compile-time check only
+                        if (!NeverCheck(c)) Replace(c.Span, "nil"); // never returns: a compile-time check only
                         return;
                     }
                     if (EnumMethod(c) || SuperCall(c, statement: false)) return;
@@ -212,6 +215,7 @@ namespace Lluna.Emit
                     Exprs(c.Arguments);
                     return;
                 case FunctionExpr f:
+                    ParamChecks(f.Body, "anonymous function");
                     Nested(f.Body.Body);
                     return;
                 case TableExpr t:
@@ -238,9 +242,21 @@ namespace Lluna.Emit
                     IsTest(i);
                     return;
                 case NonNilExpr nn:
-                    Expr(nn.Operand);
+                    if (!NonNilCheck(nn)) Expr(nn.Operand);
                     return;
             }
+        }
+
+        private string FunctionName(FunctionStat s)
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < s.Path.Count; i++)
+            {
+                if (i > 0) sb.Append('.');
+                sb.Append(Text(s.Path[i]));
+            }
+            if (s.Method != null) sb.Append(':').Append(Text(s.Method));
+            return sb.ToString();
         }
 
         private void Nested(Block body)
@@ -256,7 +272,7 @@ namespace Lluna.Emit
         {
             if (s.Call is CallExpr c && IsAssertNever(c))
             {
-                Replace(s.Span, ""); // a compile-time check only (checked mode will make it an error() call)
+                if (!NeverCheck(c)) Replace(s.Span, ""); // a compile-time check only (an error in checked mode)
                 return true;
             }
             if (s.Call is CallExpr m && m.Method != null && m.Callee is NameExpr en && EnumOf(en) != null)

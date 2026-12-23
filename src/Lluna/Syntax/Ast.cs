@@ -200,6 +200,9 @@ namespace Lluna.Syntax
             Body = body;
         }
 
+        /// <summary><c>@name(args)</c> written before the statement (Lluna files).</summary>
+        public IReadOnlyList<AttributeNode> Attributes { get; internal set; } = System.Array.Empty<AttributeNode>();
+
         public IReadOnlyList<NameNode> Path { get; }
         public NameNode? Method { get; }
         public FunctionBody Body { get; }
@@ -214,6 +217,9 @@ namespace Lluna.Syntax
             Name = name;
             Body = body;
         }
+
+        /// <summary><c>@name(args)</c> written before the statement (Lluna files).</summary>
+        public IReadOnlyList<AttributeNode> Attributes { get; internal set; } = System.Array.Empty<AttributeNode>();
 
         public bool IsGlobal { get; }
         public NameNode Name { get; }
@@ -571,6 +577,9 @@ namespace Lluna.Syntax
         public ReturnType? Returns { get; }
         public Block Body { get; }
         public bool IsVararg => Parameters.Count > 0 && Parameters[Parameters.Count - 1].IsVararg;
+
+        /// <summary>Position just after the <c>)</c> and the result annotation: where the body's code starts.</summary>
+        public int HeaderEnd { get; internal set; } = -1;
     }
 
     // ---------------------------------------------------------------- expressions

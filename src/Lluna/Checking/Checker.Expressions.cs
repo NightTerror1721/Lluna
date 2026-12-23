@@ -22,7 +22,9 @@ namespace Lluna.Checking
                 TypePack p = Pack(e, expected);
                 return At(p, 0);
             }
-            return Single(e, expected);
+            TypeId t = Single(e, expected);
+            if (_exprTypes != null) _exprTypes[e] = t;
+            return t;
         }
 
         private TypePack Pack(Expr e, TypeId expected)
@@ -30,7 +32,11 @@ namespace Lluna.Checking
             switch (e)
             {
                 case CallExpr c:
-                    return Call(c, expected);
+                {
+                    TypePack p = Call(c, expected);
+                    if (_exprTypes != null) _exprTypes[e] = At(p, 0);
+                    return p;
+                }
                 case LiteralExpr l when l.Kind == LiteralKind.Vararg:
                     return new TypePack(System.Array.Empty<TypeId>(), _fn.Vararg);
                 default:
