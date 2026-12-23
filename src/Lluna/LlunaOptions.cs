@@ -38,6 +38,12 @@ namespace Lluna
         public IList<IAttributeHandler> Attributes { get; } = new List<IAttributeHandler>();
 
         /// <summary>
+        /// Keep the type of every expression in <see cref="Checking.CheckResult.ExpressionTypes"/> (editors: hover, completion).
+        /// It does not change the output.
+        /// </summary>
+        public bool RecordTypes { get; set; }
+
+        /// <summary>
         /// What the host's rules and attributes are, for <see cref="LlunaCompiler.Fingerprint"/> (rules are code, so the
         /// compiler cannot tell two versions apart): change it whenever they change, e.g. the host's version.
         /// </summary>
@@ -46,7 +52,7 @@ namespace Lluna
         /// <summary>A copy that later changes to this one do not reach.</summary>
         internal LlunaOptions Snapshot()
         {
-            var o = new LlunaOptions { CheckedMode = CheckedMode, GenericLints = GenericLints, HostKey = HostKey };
+            var o = new LlunaOptions { CheckedMode = CheckedMode, GenericLints = GenericLints, HostKey = HostKey, RecordTypes = RecordTypes };
             foreach (string s in RemovedGlobals) o.RemovedGlobals.Add(s);
             foreach (string s in ForbiddenMetamethods) o.ForbiddenMetamethods.Add(s);
             foreach (ILintRule r in LintRules) o.LintRules.Add(r);

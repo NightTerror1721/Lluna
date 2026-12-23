@@ -1,0 +1,481 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using Lluna.Diagnostics;
+using Lluna.Modules;
+using Lluna.Syntax;
+using Lluna.Text;
+using Lluna.Tooling;
+
+namespace Lluna.Cli.Lsp
+{
+    /// <summary>
+    /// <c>lluna lsp</c>: a Language Server Protocol server over stdin/stdout (plan §6.5). Full-text sync; diagnostics,
+    /// hover, definition, references, rename and completion for <c>.lluna</c>, <c>.d.lluna</c> and <c>.lua</c> files.
+    /// <c>initializationOptions</c>: <c>declarations</c> (host <c>.d.lluna</c> paths), <c>paths</c> (require roots;
+    /// default the workspace folder), <c>lints</c> (generic lints).
+    /// </summary>
+    public sealed class LspServer
+    {
+        private readonly Stream _in;
+        private readonly Stream _out;
+        private readonly Dictionary<string, Document> _documents = new Dictionary<string, Document>(StringComparer.Ordinal);
+        private LlunaCompiler _compiler = new LlunaCompiler(Array.Empty<SourceText>(), null, new LlunaOptions { RecordTypes = true });
+        private bool _shutdown;
+
+        private sealed class Document
+        {
+            public Document(string uri, string path) { Uri = uri; Path = path; }
+
+            public readonly string Uri;
+            public readonly string Path;
+            public string Text = "";
+            public byte[] Bytes = Array.Empty<byte>();
+            public CompileResult? Result;
+            public CompileResult? LastGood; // last result without syntax errors (completion while typing)
+        }
+
+        public LspServer(Stream input, Stream output)
+        {
+            _in = input;
+            _out = output;
+        }
+
+        /// <summary>Serves until <c>exit</c>; 0 when <c>shutdown</c> came first (the protocol's rule), else 1.</summary>
+        public int Run()
+        {
+            while (true)
+            {
+                byte[]? message = ReadMessage();
+                if (message == null) return 1; // the client went away
+                using JsonDocument json = JsonDocument.Parse(message);
+                JsonElement root = json.RootElement;
+                string method = root.TryGetProperty("method", out JsonElement m) ? m.GetString() ?? "" : "";
+                bool isRequest = root.TryGetProperty("id", out JsonElement id);
+                JsonElement p = root.TryGetProperty("params", out JsonElement pe) ? pe : default;
+                if (method == "exit") return _shutdown ? 0 : 1;
+                if (!isRequest)
+                {
+                    Notification(method, p);
+                    continue;
+                }
+                try
+                {
+                    Request(method, p, id);
+                }
+                catch (Exception e) when (e is InvalidOperationException || e is KeyNotFoundException || e is FormatException ||
+                                          e is ArgumentException || e is IOException || e is UnauthorizedAccessException)
+                {
+                    Error(id, -32603, e.Message);
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------ dispatch
+
+        private void Notification(string method, JsonElement p)
+        {
+            switch (method)
+            {
+                case "textDocument/didOpen":
+                {
+                    JsonElement doc = p.GetProperty("textDocument");
+                    string uri = doc.GetProperty("uri").GetString()!;
+                    var d = new Document(uri, PathOf(uri));
+                    _documents[uri] = d;
+                    Update(d, doc.GetProperty("text").GetString() ?? "");
+                    break;
+                }
+                case "textDocument/didChange":
+                {
+                    string uri = p.GetProperty("textDocument").GetProperty("uri").GetString()!;
+                    if (!_documents.TryGetValue(uri, out Document? d)) break;
+                    string? text = null;
+                    foreach (JsonElement change in p.GetProperty("contentChanges").EnumerateArray())
+                        text = change.GetProperty("text").GetString(); // full sync: the last change is the whole text
+                    if (text != null) Update(d, text);
+                    break;
+                }
+                case "textDocument/didClose":
+                {
+                    string uri = p.GetProperty("textDocument").GetProperty("uri").GetString()!;
+                    _documents.Remove(uri);
+                    Publish(uri, null, Array.Empty<byte>(), "");
+                    break;
+                }
+            }
+        }
+
+        private void Request(string method, JsonElement p, JsonElement id)
+        {
+            switch (method)
+            {
+                case "initialize":
+                    Initialize(p);
+                    Respond(id, w =>
+                    {
+                        w.WriteStartObject();
+                        w.WriteStartObject("capabilities");
+                        w.WriteNumber("textDocumentSync", 1);
+                        w.WriteBoolean("hoverProvider", true);
+                        w.WriteBoolean("definitionProvider", true);
+                        w.WriteBoolean("referencesProvider", true);
+                        w.WriteBoolean("renameProvider", true);
+                        w.WriteStartObject("completionProvider");
+                        w.WriteStartArray("triggerCharacters");
+                        w.WriteStringValue(".");
+                        w.WriteStringValue(":");
+                        w.WriteEndArray();
+                        w.WriteEndObject();
+                        w.WriteEndObject();
+                        w.WriteStartObject("serverInfo");
+                        w.WriteString("name", "lluna");
+                        w.WriteString("version", LlunaInfo.Version);
+                        w.WriteEndObject();
+                        w.WriteEndObject();
+                    });
+                    return;
+                case "shutdown":
+                    _shutdown = true;
+                    Respond(id, w => w.WriteNullValue());
+                    return;
+                case "textDocument/hover":
+                {
+                    if (!At(p, out Document? d, out int offset) || d!.Result == null) { Respond(id, w => w.WriteNullValue()); return; }
+                    string? text = LanguageService.Hover(d.Result, offset);
+                    Respond(id, w =>
+                    {
+                        if (text == null) { w.WriteNullValue(); return; }
+                        w.WriteStartObject();
+                        w.WriteStartObject("contents");
+                        w.WriteString("kind", "markdown");
+                        w.WriteString("value", "```lluna\n" + text + "\n```");
+                        w.WriteEndObject();
+                        w.WriteEndObject();
+                    });
+                    return;
+                }
+                case "textDocument/definition":
+                {
+                    TextSpan? span = At(p, out Document? d, out int offset) && d!.Result != null ? LanguageService.Definition(d.Result, offset) : null;
+                    Respond(id, w =>
+                    {
+                        if (span == null) w.WriteNullValue();
+                        else Location(w, d!, span.Value);
+                    });
+                    return;
+                }
+                case "textDocument/references":
+                {
+                    bool withDeclaration = !p.TryGetProperty("context", out JsonElement ctx) ||
+                                           !ctx.TryGetProperty("includeDeclaration", out JsonElement inc) || inc.GetBoolean();
+                    IReadOnlyList<TextSpan> spans = At(p, out Document? d, out int offset) && d!.Result != null
+                        ? LanguageService.References(d.Result, offset)
+                        : Array.Empty<TextSpan>();
+                    Respond(id, w =>
+                    {
+                        w.WriteStartArray();
+                        for (int i = withDeclaration ? 0 : 1; i < spans.Count; i++) Location(w, d!, spans[i]);
+                        w.WriteEndArray();
+                    });
+                    return;
+                }
+                case "textDocument/rename":
+                {
+                    string newName = p.GetProperty("newName").GetString() ?? "";
+                    if (!Literals.IsName(newName))
+                    {
+                        Error(id, -32602, "'" + newName + "' is not a Lua name.");
+                        return;
+                    }
+                    IReadOnlyList<TextSpan> spans = At(p, out Document? d, out int offset) && d!.Result != null
+                        ? LanguageService.References(d.Result, offset)
+                        : Array.Empty<TextSpan>();
+                    if (spans.Count == 0)
+                    {
+                        Error(id, -32602, "Only locals, parameters and globals declared in this file can be renamed.");
+                        return;
+                    }
+                    Respond(id, w =>
+                    {
+                        w.WriteStartObject();
+                        w.WriteStartObject("changes");
+                        w.WriteStartArray(d!.Uri);
+                        foreach (TextSpan s in spans)
+                        {
+                            w.WriteStartObject();
+                            Range(w, d, s);
+                            w.WriteString("newText", newName);
+                            w.WriteEndObject();
+                        }
+                        w.WriteEndArray();
+                        w.WriteEndObject();
+                        w.WriteEndObject();
+                    });
+                    return;
+                }
+                case "textDocument/completion":
+                {
+                    IReadOnlyList<CompletionItem> items = At(p, out Document? d, out int offset)
+                        ? LanguageService.Complete(_compiler, d!.LastGood, d.Text, offset)
+                        : Array.Empty<CompletionItem>();
+                    Respond(id, w =>
+                    {
+                        w.WriteStartArray();
+                        foreach (CompletionItem item in items)
+                        {
+                            w.WriteStartObject();
+                            w.WriteString("label", item.Label);
+                            w.WriteNumber("kind", item.Kind switch
+                            {
+                                CompletionKind.Function => 3,
+                                CompletionKind.Field => 5,
+                                CompletionKind.Method => 2,
+                                CompletionKind.Keyword => 14,
+                                _ => 6,
+                            });
+                            if (item.Detail.Length > 0) w.WriteString("detail", item.Detail);
+                            w.WriteEndObject();
+                        }
+                        w.WriteEndArray();
+                    });
+                    return;
+                }
+                default:
+                    Error(id, -32601, "Method not found: " + method);
+                    return;
+            }
+        }
+
+        // ------------------------------------------------------------------ compiling
+
+        private void Initialize(JsonElement p)
+        {
+            var declarations = new List<SourceText>();
+            var roots = new List<string>();
+            var options = new LlunaOptions { RecordTypes = true };
+            if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("initializationOptions", out JsonElement o) && o.ValueKind == JsonValueKind.Object)
+            {
+                if (o.TryGetProperty("declarations", out JsonElement ds) && ds.ValueKind == JsonValueKind.Array)
+                    foreach (JsonElement d in ds.EnumerateArray())
+                    {
+                        string path = d.GetString() ?? "";
+                        try { declarations.Add(new SourceText(path, File.ReadAllBytes(path))); }
+                        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException)
+                        {
+                            LogMessage(1, "lluna: cannot read declarations '" + path + "': " + e.Message);
+                        }
+                    }
+                if (o.TryGetProperty("paths", out JsonElement ps) && ps.ValueKind == JsonValueKind.Array)
+                    foreach (JsonElement r in ps.EnumerateArray()) roots.Add(r.GetString() ?? ".");
+                if (o.TryGetProperty("lints", out JsonElement l) && (l.ValueKind == JsonValueKind.True || l.ValueKind == JsonValueKind.False))
+                    options.GenericLints = l.GetBoolean();
+            }
+            if (roots.Count == 0 && p.ValueKind == JsonValueKind.Object && p.TryGetProperty("rootUri", out JsonElement ru) && ru.ValueKind == JsonValueKind.String)
+                roots.Add(PathOf(ru.GetString()!));
+            _compiler = new LlunaCompiler(declarations, roots.Count > 0 ? new DirectorySourceResolver(roots.ToArray()) : null, options);
+            foreach (Diagnostic d in _compiler.DeclarationDiagnostics.Items)
+                LogMessage(2, "lluna: " + d);
+        }
+
+        private void Update(Document d, string text)
+        {
+            d.Text = text;
+            d.Bytes = Encoding.UTF8.GetBytes(text);
+            var source = new SourceText(d.Path, d.Bytes);
+            d.Result = _compiler.Compile(source, LlunaCompiler.KindOf(d.Path));
+            if (d.Result.Binding != null) d.LastGood = d.Result;
+            Publish(d.Uri, d.Result, d.Bytes, d.Text);
+        }
+
+        private void Publish(string uri, CompileResult? result, byte[] bytes, string text)
+        {
+            Notify("textDocument/publishDiagnostics", w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("uri", uri);
+                w.WriteStartArray("diagnostics");
+                if (result != null)
+                    foreach (Diagnostic diag in result.Diagnostics.Items)
+                    {
+                        w.WriteStartObject();
+                        Range(w, bytes, text, diag.Span);
+                        w.WriteNumber("severity", diag.Severity == Severity.Error ? 1 : diag.Severity == Severity.Warning ? 2 : 3);
+                        w.WriteString("code", diag.Id);
+                        w.WriteString("source", "lluna");
+                        w.WriteString("message", diag.Message);
+                        w.WriteEndObject();
+                    }
+                w.WriteEndArray();
+                w.WriteEndObject();
+            });
+        }
+
+        // ------------------------------------------------------------------ positions
+
+        private bool At(JsonElement p, out Document? d, out int offset)
+        {
+            offset = 0;
+            string uri = p.GetProperty("textDocument").GetProperty("uri").GetString()!;
+            if (!_documents.TryGetValue(uri, out d)) return false;
+            JsonElement pos = p.GetProperty("position");
+            offset = Positions.Offset(d.Text, pos.GetProperty("line").GetInt32(), pos.GetProperty("character").GetInt32());
+            return true;
+        }
+
+        private static void Location(Utf8JsonWriter w, Document d, TextSpan span)
+        {
+            w.WriteStartObject();
+            w.WriteString("uri", d.Uri);
+            Range(w, d, span);
+            w.WriteEndObject();
+        }
+
+        private static void Range(Utf8JsonWriter w, Document d, TextSpan span) => Range(w, d.Bytes, d.Text, span);
+
+        private static void Range(Utf8JsonWriter w, byte[] bytes, string text, TextSpan span)
+        {
+            w.WriteStartObject("range");
+            Position(w, "start", bytes, text, span.Start);
+            Position(w, "end", bytes, text, span.End);
+            w.WriteEndObject();
+        }
+
+        private static void Position(Utf8JsonWriter w, string name, byte[] bytes, string text, int offset)
+        {
+            (int line, int character) = Positions.LineCharacter(bytes, text, offset);
+            w.WriteStartObject(name);
+            w.WriteNumber("line", line);
+            w.WriteNumber("character", character);
+            w.WriteEndObject();
+        }
+
+        private static string PathOf(string uri)
+        {
+            if (Uri.TryCreate(uri, UriKind.Absolute, out Uri? u) && u.IsFile) return u.LocalPath;
+            return uri;
+        }
+
+        // ------------------------------------------------------------------ JSON-RPC
+
+        private byte[]? ReadMessage()
+        {
+            int length = -1;
+            var line = new StringBuilder();
+            while (true)
+            {
+                int b = _in.ReadByte();
+                if (b < 0) return null;
+                if (b == '\r') continue;
+                if (b != '\n')
+                {
+                    line.Append((char)b);
+                    continue;
+                }
+                if (line.Length == 0) break; // end of headers
+                string header = line.ToString();
+                line.Clear();
+                const string name = "Content-Length:";
+                if (header.StartsWith(name, StringComparison.OrdinalIgnoreCase) &&
+                    int.TryParse(header.Substring(name.Length).Trim(), System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out int n))
+                    length = n;
+            }
+            if (length < 0) return Array.Empty<byte>();
+            var body = new byte[length];
+            int read = 0;
+            while (read < length)
+            {
+                int k = _in.Read(body, read, length - read);
+                if (k <= 0) return null;
+                read += k;
+            }
+            return body;
+        }
+
+        private void Respond(JsonElement id, Action<Utf8JsonWriter> result) => Send(w =>
+        {
+            w.WriteString("jsonrpc", "2.0");
+            w.WritePropertyName("id");
+            id.WriteTo(w);
+            w.WritePropertyName("result");
+            result(w);
+        });
+
+        private void Error(JsonElement id, int code, string message) => Send(w =>
+        {
+            w.WriteString("jsonrpc", "2.0");
+            w.WritePropertyName("id");
+            id.WriteTo(w);
+            w.WriteStartObject("error");
+            w.WriteNumber("code", code);
+            w.WriteString("message", message);
+            w.WriteEndObject();
+        });
+
+        private void Notify(string method, Action<Utf8JsonWriter> parameters) => Send(w =>
+        {
+            w.WriteString("jsonrpc", "2.0");
+            w.WriteString("method", method);
+            w.WritePropertyName("params");
+            parameters(w);
+        });
+
+        private void LogMessage(int type, string message) => Notify("window/logMessage", w =>
+        {
+            w.WriteStartObject();
+            w.WriteNumber("type", type);
+            w.WriteString("message", message);
+            w.WriteEndObject();
+        });
+
+        private void Send(Action<Utf8JsonWriter> body)
+        {
+            var buffer = new MemoryStream();
+            using (var w = new Utf8JsonWriter(buffer))
+            {
+                w.WriteStartObject();
+                body(w);
+                w.WriteEndObject();
+            }
+            byte[] header = Encoding.ASCII.GetBytes("Content-Length: " + buffer.Length + "\r\n\r\n");
+            _out.Write(header, 0, header.Length);
+            buffer.Position = 0;
+            buffer.CopyTo(_out);
+            _out.Flush();
+        }
+    }
+
+    /// <summary>LSP positions (0-based line, UTF-16 character) and byte offsets of UTF-8 text.</summary>
+    public static class Positions
+    {
+        public static int Offset(string text, int line, int character)
+        {
+            int i = 0;
+            for (int l = 0; l < line && i < text.Length; i++)
+                if (text[i] == '\n') l++;
+            int end = i;
+            while (end < text.Length && text[end] != '\n') end++;
+            int at = Math.Min(i + Math.Max(character, 0), end);
+            return Encoding.UTF8.GetByteCount(text.AsSpan(0, at));
+        }
+
+        public static (int Line, int Character) LineCharacter(byte[] bytes, string text, int offset)
+        {
+            offset = Math.Max(0, Math.Min(offset, bytes.Length));
+            int chars = Encoding.UTF8.GetCharCount(bytes, 0, offset);
+            int line = 0, lineStart = 0;
+            for (int i = 0; i < chars && i < text.Length; i++)
+                if (text[i] == '\n')
+                {
+                    line++;
+                    lineStart = i + 1;
+                }
+            return (line, chars - lineStart);
+        }
+    }
+}
