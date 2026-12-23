@@ -27,8 +27,13 @@ namespace Lluna.Tests.Emit
             string lua = Interpreter()!;
             CompileResult r = new LlunaCompiler(Array.Empty<SourceText>(), null, options).Compile(new SourceText(name, source), SourceKind.Lluna);
             Assert.That(r.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+            return Exec(lua, r.Output!);
+        }
+
+        private static string Exec(string lua, byte[] output)
+        {
             string file = Path.Combine(Path.GetTempPath(), "lluna-" + Guid.NewGuid().ToString("N") + ".lua");
-            File.WriteAllBytes(file, r.Output!);
+            File.WriteAllBytes(file, output);
             try
             {
                 var start = new ProcessStartInfo(lua, "\"" + file + "\"")
@@ -378,6 +383,27 @@ y"" .. [[
 z]] }b`
 print(s, `{h() ?? ""none""}`)
 "), Is.EqualTo("4\t4\n1\tAB1\n5\t3\nm\t1\n3\n2\nax\nyzb\tnone\n"));
+        }
+
+        [Test]
+        public void TypeErrorsCanKeepTheirOutput()
+        {
+            string lua = Interpreter()!;
+            const string src = @"local n: integer = ""three""
+local function twice(x: integer): integer return x * 2 end
+print(n, twice(""4""), #n)
+class Box
+  v: integer = 1
+end
+local b = Box.new()
+b.w = 2
+print(b.v, b.w)
+";
+            var options = new LlunaOptions { EmitWithTypeErrors = true };
+            CompileResult r = new LlunaCompiler(Array.Empty<SourceText>(), null, options).Compile(SourceText.FromString("t.lluna", src), SourceKind.Lluna);
+            Assert.That(r.Diagnostics.HasErrors && r.Diagnostics.ErrorCount >= 3, Is.True, string.Join("\n", r.Diagnostics.Items.Select(d => d.ToString())));
+            Assert.That(r.Output, Is.Not.Null);
+            Assert.That(Exec(lua, r.Output!), Is.EqualTo("three\t8\t5\n1\t2\n"));
         }
 
         [TestCase("classes.lluna")]

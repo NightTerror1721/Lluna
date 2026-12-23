@@ -151,8 +151,56 @@ namespace Lluna
             byte[]? output = Emitter.Emit(tree, binding, check, diagnostics, _environment.Enums, _options.CheckedMode);
             directives.ApplySuppressions(source, diagnostics);
             diagnostics.SortByPosition();
-            return new CompileResult(tree, directives, binding, check, diagnostics.HasErrors ? null : output, diagnostics, dependencies,
+            if (diagnostics.HasErrors && !(_options.EmitWithTypeErrors && Erasable(tree, diagnostics) && Runs(source, output)))
+                output = null;
+            return new CompileResult(tree, directives, binding, check, output, diagnostics, dependencies,
                 CacheKey(Fingerprint, source, kind, dependencies, moduleType));
+        }
+
+        /// <summary>
+        /// Whether every error is one that <c>--@lluna-ignore</c> could suppress (so the output means what the file says,
+        /// whatever its types), but for the constructs that are then written incompletely (LN4016 a field default, LN4017
+        /// an <c>is</c> test) and errors in a class's <c>extends</c> (the base is code: <c>extends Nope</c>). Syntax and
+        /// binding errors, the host's sandbox rules and unwritable constructs never are.
+        /// </summary>
+        private static bool Erasable(SyntaxTree tree, DiagnosticBag diagnostics)
+        {
+            List<TextSpan>? bases = null;
+            foreach (Diagnostic d in diagnostics.Items)
+            {
+                if (d.Severity != Severity.Error || !d.IsLluna) continue;
+                if (!Directives.IsSuppressible(d.Code) || d.Code == 4016 || d.Code == 4017) return false;
+                if (bases == null)
+                {
+                    var walker = new BaseFinder();
+                    walker.Walk(tree.Root);
+                    bases = walker.Bases;
+                }
+                foreach (TextSpan b in bases)
+                    if (d.Span.Start < b.End && b.Start < d.Span.End) return false;
+            }
+            return true;
+        }
+
+        private sealed class BaseFinder : SyntaxWalker
+        {
+            public readonly List<TextSpan> Bases = new List<TextSpan>();
+
+            protected override bool Enter(Syntax.Node node)
+            {
+                if (node is ClassDecl c && c.Extends != null) Bases.Add(c.Extends.Span);
+                return true;
+            }
+        }
+
+        /// <summary>Whether <paramref name="output"/> parses and binds as plain Lua 5.5 (<see cref="LlunaOptions.EmitWithTypeErrors"/>).</summary>
+        private static bool Runs(SourceText source, byte[]? output)
+        {
+            if (output == null) return false;
+            var bag = new DiagnosticBag();
+            SyntaxTree lua = Parser.Parse(new SourceText(source.Path, output), SourceKind.Lua, bag);
+            if (!bag.HasErrors) Binder.Bind(lua, bag);
+            return !bag.HasErrors;
         }
 
         // ------------------------------------------------------------------ caching (plan §5.7)

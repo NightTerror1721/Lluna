@@ -295,6 +295,29 @@ print(f)
             Assert.That(r.Diagnostics.Items.Select(d => d.Code), code == 0 ? (NUnit.Framework.Constraints.IResolveConstraint)Is.Empty : Does.Contain(code));
         }
 
+        [TestCase("local n: integer = \"x\"\nprint(n)", true)]
+        [TestCase("local t: { a: integer } = { a = 1 }\nprint(t.b)", true)]
+        [TestCase("class B extends Nope\nend\nprint(B)", false)] // the base is code
+        [TestCase("class B implements Nope\nend\nenum Color\n  Red\nend\nprint(B, Color.Blue)", true)]
+        [TestCase("local n: integer = \"x\"\nprint(n", false)] // syntax error
+        [TestCase("local n: integer = \"x\"\ngoto nowhere", false)] // a Lua compile error
+        [TestCase("local n: integer = \"x\"\nlocal k <const> = 1\nk = 2", false)]
+        [TestCase("local function f(): boolean? return nil end\nlocal v = f() ?? print()\nprint(v)", false)] // LN4108
+        [TestCase("class Box<T>\n  v: T? = nil\nend\nlocal v: any = 1\nlocal n: integer = \"x\"\nprint(v is Box<integer>, n)", false)] // LN4017
+        [TestCase("local t = setmetatable({}, { __gc = function() end })\nlocal n: integer = \"x\"\nprint(t, n)", false, "__gc")] // LN4008
+        public void TypeErrorsKeepTheOutputOnlyWhenTheyAreErased(string source, bool kept, string? forbidden = null)
+        {
+            var options = new LlunaOptions { EmitWithTypeErrors = true };
+            if (forbidden != null) options.ForbiddenMetamethods.Add(forbidden);
+            CompileResult r = new LlunaCompiler(System.Array.Empty<SourceText>(), null, options).Compile(SourceText.FromString("t.lluna", source), SourceKind.Lluna);
+            string all = string.Join("\n", r.Diagnostics.Items.Select(d => d.ToString()));
+            Assert.That(r.Diagnostics.HasErrors, Is.True, all);
+            Assert.That(r.Output != null, Is.EqualTo(kept), all);
+            CompileResult plain = new LlunaCompiler().Compile(SourceText.FromString("t.lluna", source), SourceKind.Lluna);
+            Assert.That(plain.Output, Is.Null);
+            Assert.That(plain.CacheKey, Is.Not.EqualTo(r.CacheKey));
+        }
+
         [Test]
         public void ReservedFieldNamesStayOnTheLineOfTheDot()
         {

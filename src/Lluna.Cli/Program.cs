@@ -15,7 +15,8 @@ namespace Lluna.Cli
     /// with <c>--declarations</c> the module's <c>.d.lluna</c> next to it.
     /// Both take <c>--path dir</c> (where <c>require</c> looks, repeatable), <c>--decl file.d.lluna</c> (host declarations, repeatable),
     /// <c>--checked</c> (checked mode), <c>--lint</c> (generic lints), <c>--remove a,b.c</c> (removed globals) and
-    /// <c>--forbid __gc,…</c> (forbidden metamethods) and <c>--expect Type</c> (a host type every file must return).
+    /// <c>--forbid __gc,…</c> (forbidden metamethods), <c>--expect Type</c> (a host type every file must return) and
+    /// <c>--emit-with-type-errors</c> (build writes the Lua when every error is one that types erase).
     /// <c>lluna lsp</c>: the language server for editors (stdin/stdout).
     /// Exit codes: 0 ok, 1 errors in the sources, 2 bad usage or I/O error.
     /// </summary>
@@ -73,6 +74,10 @@ namespace Lluna.Cli
                 else if (args[i] == "--checked")
                 {
                     options.CheckedMode = true;
+                }
+                else if (args[i] == "--emit-with-type-errors")
+                {
+                    options.EmitWithTypeErrors = true;
                 }
                 else if (args[i] == "--lint")
                 {
@@ -204,7 +209,8 @@ namespace Lluna.Cli
             Console.Error.WriteLine("usage: lluna --version | lluna lsp | lluna check [options] files... | lluna build [options] file [-o out.lua] [--declarations]\n" +
                                     "options: --kind lua|lluna|d, --path dir (require roots), --decl file.d.lluna (host declarations),\n" +
                                     "         --checked (run-time checks), --lint (LN5001-LN5003), --written-results (LN5005), --remove io,os.exit (removed globals),\n" +
-                                    "         --forbid __gc,__mode (forbidden metamethods), --expect Type (what each file must return)");
+                                    "         --forbid __gc,__mode (forbidden metamethods), --expect Type (what each file must return),\n" +
+                                    "         --emit-with-type-errors (build: write the Lua when every error is one that types erase)");
             return 2;
         }
     }

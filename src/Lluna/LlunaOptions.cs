@@ -18,6 +18,15 @@ namespace Lluna
         /// </summary>
         public bool CheckedMode { get; set; }
 
+        /// <summary>
+        /// Give <see cref="CompileResult.Output"/> also when the file has errors, as long as each of them
+        /// could be suppressed with <c>--@lluna-ignore</c> (type errors, unknown fields, host rules…; not syntax or binding
+        /// errors, LN4008, LN5004, LN4108, LN4109, nor LN4016/LN4017, whose constructs are then written incompletely) and
+        /// the output parses and binds as Lua 5.5: types are erased, so it runs as written. For hosts that must play a file
+        /// whatever its types say (a published level) and show the errors elsewhere. Off by default.
+        /// </summary>
+        public bool EmitWithTypeErrors { get; set; }
+
         /// <summary>The generic lints LN5001–LN5003 (<c>pairs</c> over an array, a value compared with itself, unreachable code).</summary>
         public bool GenericLints { get; set; }
 
@@ -58,7 +67,7 @@ namespace Lluna
         /// <summary>A copy that later changes to this one do not reach.</summary>
         internal LlunaOptions Snapshot()
         {
-            var o = new LlunaOptions { CheckedMode = CheckedMode, GenericLints = GenericLints, WrittenResults = WrittenResults, HostKey = HostKey, RecordTypes = RecordTypes };
+            var o = new LlunaOptions { CheckedMode = CheckedMode, GenericLints = GenericLints, WrittenResults = WrittenResults, HostKey = HostKey, RecordTypes = RecordTypes, EmitWithTypeErrors = EmitWithTypeErrors };
             foreach (string s in RemovedGlobals) o.RemovedGlobals.Add(s);
             foreach (string s in ForbiddenMetamethods) o.ForbiddenMetamethods.Add(s);
             foreach (ILintRule r in LintRules) o.LintRules.Add(r);
@@ -71,6 +80,7 @@ namespace Lluna
         {
             var sb = new System.Text.StringBuilder();
             sb.Append("checked=").Append(CheckedMode ? 1 : 0).Append(" lints=").Append(GenericLints ? 1 : 0).Append(" results=").Append(WrittenResults ? 1 : 0);
+            if (EmitWithTypeErrors) sb.Append(" emit=1");
             sb.Append(" removed=").Append(Sorted(RemovedGlobals)).Append(" metamethods=").Append(Sorted(ForbiddenMetamethods));
             sb.Append(" rules=").Append(LintRules.Count).Append(" attributes=");
             var names = new List<string>();
