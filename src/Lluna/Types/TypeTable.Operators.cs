@@ -13,8 +13,20 @@ namespace Lluna.Types
     public sealed partial class TypeTable
     {
         /// <summary>Whether <paramref name="name"/> is a built-in generic utility type (its arity, else -1).</summary>
-        public static int UtilityArity(string name) =>
-            name == "Pick" || name == "Omit" ? 2 : name == "Partial" || name == "Required" || name == "Readonly" ? 1 : -1;
+        public static int UtilityArity(string name)
+        {
+            switch (name)
+            {
+                case "Pick": case "Omit": case "Record": case "Exclude": case "Extract":
+                    return 2;
+                case "Partial": case "Required": case "Readonly": case "Set": case "NonNil": case "ReturnType": case "Parameters": case "Values":
+                    return 1;
+                default:
+                    return -1;
+            }
+        }
+
+        private Relations? _strictRelations; // Exclude/Extract: assignability with nil as a type of its own
 
         /// <summary>
         /// Applies operator <paramref name="op"/> (a utility name, <c>keyof</c> or <c>index</c>) to its operands.
@@ -34,6 +46,55 @@ namespace Lluna.Types
             {
                 case "Readonly":
                     return Readonly(args[0]);
+                case "NonNil":
+                    return RemoveNil(args[0]);
+                case "Exclude":
+                case "Extract":
+                {
+                    _strictRelations ??= new Relations(this);
+                    var kept = new List<TypeId>();
+                    foreach (TypeId m in MembersOf(Resolve(args[0])))
+                        if (_strictRelations.IsAssignable(m, args[1]) == (op == "Extract")) kept.Add(m);
+                    return kept.Count == 0 ? Never : Union(kept);
+                }
+                case "ReturnType":
+                case "Parameters":
+                {
+                    TypeInfo f = Info(args[0]);
+                    if (f.Kind != TypeKind.Func)
+                    {
+                        if (IsAnyLike(args[0]) || f.Kind == TypeKind.Function) return op == "ReturnType" ? Any : Array(Any);
+                        code = 4205;
+                        message = "'" + op + "' needs a function type, got '" + Display(args[0]) + "'.";
+                        return Error;
+                    }
+                    if (op == "ReturnType") return f.Results.Count > 0 ? f.Results.Types[0] : f.Results.HasTail ? Optional(f.Results.Tail) : Nil;
+                    // 'fun(...: T)' gives T[]; fixed parameters and a vararg give the fixed ones (a tuple has no rest element)
+                    if (f.Params.Length == 0 && !f.VarargParam.IsNone) return Array(f.VarargParam);
+                    var ps = new TypeId[f.Params.Length];
+                    for (int i = 0; i < ps.Length; i++) ps[i] = f.Params[i].Optional ? Optional(f.Params[i].Type) : f.Params[i].Type;
+                    return Tuple(ps, false);
+                }
+                case "Values":
+                {
+                    TypeInfo info = Info(MergedShape(args[0]));
+                    switch (info.Kind)
+                    {
+                        case TypeKind.Shape:
+                        {
+                            var values = new List<TypeId>();
+                            foreach (ShapeField f in info.Fields) values.Add(f.Optional ? Optional(f.Type) : f.Type);
+                            if (!info.Value.IsNone) values.Add(info.Value);
+                            return values.Count == 0 ? Never : Union(values);
+                        }
+                        case TypeKind.Array: case TypeKind.Map: return info.Element;
+                        case TypeKind.Tuple: return info.Members.Length == 0 ? Never : Union(info.Members);
+                    }
+                    if (IsAnyLike(args[0])) return Any;
+                    code = 4205;
+                    message = "'Values' needs a table type, got '" + Display(args[0]) + "'.";
+                    return Error;
+                }
                 case "keyof":
                 {
                     TypeInfo info = Info(args[0]);

@@ -1,0 +1,20 @@
+--!strict
+-- L8 errors: void misuse, recursion that cannot be inferred, self outside members, linked returns, @deprecated
+local function log(msg: string): void
+  print(msg)
+end
+local x = log("a")
+local v: void = nil
+local function loop(n: integer)
+  return loop(n + 1)
+end
+local function bad(): self
+  return nil
+end
+local function try(n: integer): (true) | (false, string)
+  if n > 0 then return false, 1 end
+  return true
+end
+@deprecated("use newer")
+local function older(): integer return 1 end
+print(x, v, loop(1), try(1), older())

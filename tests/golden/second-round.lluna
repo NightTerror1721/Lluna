@@ -1,0 +1,66 @@
+--!strict
+-- L8: void, inferred recursion, self, utility types, linked results, units (checked clean; output runs in Lua 5.5)
+type Ticks = distinct integer
+type Refusal = "busy" | "far"
+
+local function log(msg: string): void
+  print("log: " .. msg)
+end
+
+local function fact(n: integer)
+  if n <= 1 then return 1 end
+  return n * fact(n - 1)
+end
+
+class Pool<T>
+  items: T[] = {}
+  add(x: T): self
+    self.items[#self.items + 1] = x
+    return self
+  end
+  count(): integer
+    return #self.items
+  end
+end
+
+class Squad extends Pool<string>
+  name: string = "squad"
+end
+
+local function try(n: integer): (true) | (false, Refusal)
+  if n > 2 then return false, "far" end
+  return true
+end
+
+type Scores = Record<string, integer>
+type Ids = Set<integer>
+local function pick<T, K: keyof T>(t: T, k: K): T[K]
+  return t[k]
+end
+
+local scores: Scores = { a = 1, b = 2 }
+local seen: Ids = { [3] = true }
+local maybe: integer? = 4
+local sure: NonNil<typeof maybe> = maybe or 0
+local first: ReturnType<typeof fact> = fact(5)
+
+log("start")
+local sq: Squad = Squad.new()
+sq:add("a"):add("b")
+local ps: Pool<integer> = Pool.new()
+print(sq:count(), ps:add(1):add(2):count(), sq.name)
+print(first, sure, scores.a, seen[3], pick({ x = 7 }, "x"))
+
+local ok, why = try(3)
+if not ok then
+  local r: Refusal = why
+  print("refused: " .. r)
+end
+
+local a: Ticks = 30 as Ticks
+local b: Ticks = math.max(a, 10 as Ticks)
+local total: Ticks = 0 as Ticks
+for t = a, b + (5 as Ticks), 5 as Ticks do
+  total = total + t
+end
+print(-a, b, total)

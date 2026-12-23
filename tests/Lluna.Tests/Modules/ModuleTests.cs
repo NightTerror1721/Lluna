@@ -246,12 +246,12 @@ print(UnitKind:name(UnitKind.Brave), ok, u)
             Assert.That(lib.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
             string? d = LlunaCompiler.WriteDeclarations(lib);
             Assert.That(d, Is.Not.Null);
-            Assert.That(d, Does.Contain("declare class Squad\n  grow(n: integer): ()\n  size: integer\nend\n"));
+            Assert.That(d, Does.Contain("declare class Squad\n  grow(n: integer): void\n  size: integer\nend\n"));
             Assert.That(d, Does.Contain("declare type Id = distinct integer\n"));
             Assert.That(d, Does.Contain("declare enum Stance: integer\n  Hold = 1, Guard = 2\nend\n"));
             Assert.That(d, Does.Contain("declare function make(): Squad\n"));
             Assert.That(d, Does.Contain("declare function id(n: integer): Id\n"));
-            Assert.That(d, Does.Contain("declare global Squad: { readonly grow: fun(self: Squad, n: integer): (), readonly new: fun(): Squad }\n"));
+            Assert.That(d, Does.Contain("declare global Squad: { readonly grow: fun(self: Squad, n: integer): void, readonly new: fun(): Squad }\n"));
             Assert.That(d, Does.Not.Contain("declare global Stance"));
             var files = new Dictionary<string, string>(Files);
             files.Remove("lib/squads.lluna");
@@ -312,6 +312,26 @@ local n: number = q + q
             Assert.That(lua, Does.Contain("print(k.A, 2)"));
             r = c.Compile(SourceText.FromString("n.lluna", "--!nocheck\nprint(Kind.B)\n"), SourceKind.Lluna);
             Assert.That(System.Text.Encoding.UTF8.GetString(r.Output!), Does.Contain("print(2)"));
+        }
+
+        [Test]
+        public void DeclarationWriterRoundTripsSelf()
+        {
+            CompileResult lib = new LlunaCompiler().Compile(SourceText.FromString("exp.lluna", @"export class Exp
+  n: integer = 0
+  add(o: self): self
+    self.n = self.n + o.n
+    return self
+  end
+end
+return { Exp = Exp }
+"), SourceKind.Lluna);
+            Assert.That(lib.Diagnostics.Items.Select(d => d.ToString()), Is.Empty);
+            string d = LlunaCompiler.WriteDeclarations(lib)!;
+            Assert.That(d, Does.Contain("  add(o: self): self\n"));
+            Assert.That(d, Does.Contain("readonly add: fun(self: Exp, o: Exp): Exp"));
+            var compiler = new LlunaCompiler(new[] { SourceText.FromString("exp.d.lluna", d) });
+            Assert.That(compiler.DeclarationDiagnostics.Items.Select(x => x.ToString()), Is.Empty);
         }
 
         [Test]

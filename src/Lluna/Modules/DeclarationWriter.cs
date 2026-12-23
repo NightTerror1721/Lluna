@@ -174,7 +174,12 @@ namespace Lluna.Modules
                         foreach (ShapeField g in v.Fields)
                         {
                             if (pair.Value.Hidden.Contains(g.Name) || (g.Name == "new" && pair.Value.IsAbstract) || !Literals.IsName(g.Name)) continue;
-                            sb.Append(n++ > 0 ? ", " : "").Append(g.Readonly ? "readonly " : "").Append(g.Name).Append(g.Optional ? "?: " : ": ").Append(Text(g.Type));
+                            // a method's 'self' type is its receiver outside the class: 'fun(self: Exp, o: Exp): Exp'
+                            TypeId type = g.Type;
+                            TypeInfo gi = _t[type];
+                            if (gi.Kind == TypeKind.Func && gi.Params.Length > 0 && gi.Params[0].Name == "self" && _t.MentionsSelf(type))
+                                type = _t.SubstituteSelf(type, gi.Params[0].Type);
+                            sb.Append(n++ > 0 ? ", " : "").Append(g.Readonly ? "readonly " : "").Append(g.Name).Append(g.Optional ? "?: " : ": ").Append(Text(type));
                         }
                     _sb.Append("declare global ").Append(f.Name).Append(": ").Append(n > 0 ? sb.Append(" }").ToString() : "{}").Append('\n');
                     return;
@@ -227,7 +232,18 @@ namespace Lluna.Modules
 
             private string Pack(TypePack pack)
             {
-                if (pack.Count == 0 && !pack.HasTail) return "()";
+                if (pack.Alternatives != null)
+                {
+                    var alts = new StringBuilder();
+                    foreach (TypePack alt in pack.Alternatives)
+                    {
+                        if (alts.Length > 0) alts.Append(" | ");
+                        string one = alt.Count == 0 && !alt.HasTail ? "()" : Pack(alt);
+                        alts.Append(alt.Count == 1 && !alt.HasTail ? "(" + one + ")" : one);
+                    }
+                    return alts.ToString();
+                }
+                if (pack.Count == 0 && !pack.HasTail) return "void";
                 if (pack.Count == 1 && !pack.HasTail) return Text(pack.Types[0]);
                 var sb = new StringBuilder("(");
                 for (int i = 0; i < pack.Count; i++) sb.Append(i > 0 ? ", " : "").Append(Text(pack.Types[i]));

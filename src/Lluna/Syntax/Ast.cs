@@ -414,6 +414,9 @@ namespace Lluna.Syntax
         public Expr? DefaultValue { get; }
         public Block? Body { get; }
 
+        /// <summary><c>@name(args)</c> written before the member (<c>@deprecated("use x")</c>).</summary>
+        public IReadOnlyList<AttributeNode> Attributes { get; internal set; } = System.Array.Empty<AttributeNode>();
+
         /// <summary>A class method, constructor, getter or setter with a body, as a function (parameters without <c>self</c>).</summary>
         public FunctionBody? Function { get; internal set; }
 
@@ -863,6 +866,15 @@ namespace Lluna.Syntax
             VarargType = varargType;
             HasVararg = hasVararg;
         }
+
+        /// <summary>Linked results <c>(true) | (false, Refusal)</c> (plan §12.3): <see cref="Types"/> is empty.</summary>
+        public ReturnType(TextSpan span, IReadOnlyList<ReturnType> alternatives) : base(span)
+        {
+            Types = System.Array.Empty<TypeNode>();
+            Alternatives = alternatives;
+        }
+
+        public IReadOnlyList<ReturnType>? Alternatives { get; }
 
         public IReadOnlyList<TypeNode> Types { get; }
         public TypeNode? VarargType { get; }

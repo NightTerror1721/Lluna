@@ -54,6 +54,10 @@ namespace Lluna.Types
         /// <summary>Both ways (used for invariant positions: mutable array elements, map keys and values).</summary>
         public bool IsEquivalent(TypeId a, TypeId b) => IsAssignable(a, b) && IsAssignable(b, a);
 
+        /// <summary>The base of a distinct type; for a class, its instance shape with <c>self</c> as the class.</summary>
+        private TypeId DistinctBase(TypeId s, TypeInfo si) =>
+            si.Int == TypeTable.ClassMarker && _t.SelfUsed ? _t.SubstituteSelf(si.Element, s) : si.Element;
+
         private bool Compute(TypeId s, TypeId t)
         {
             TypeInfo si = _t[s], ti = _t[t];
@@ -62,11 +66,31 @@ namespace Lluna.Types
             if (sk == TypeKind.Never || tk == TypeKind.Unknown) return true;
             if (sk == TypeKind.Nil && NilAssignable) return true;
             if (sk == TypeKind.Unknown) return false;
+            if (_t.SelfUsed)
+            {
+                // 'self' (plan §12.1): in a class's members it is the instance; in a structural type it is the value
+                // compared, so both sides share a stand-in when both mention it
+                if (sk == TypeKind.Distinct && si.Int == TypeTable.ClassMarker && tk != TypeKind.Distinct && _t.MentionsSelf(t))
+                    return IsAssignable(s, _t.SubstituteSelf(t, s));
+                bool ss = sk == TypeKind.Shape && _t.MentionsSelf(s), ts = tk == TypeKind.Shape && _t.MentionsSelf(t);
+                if (ss || ts)
+                {
+                    TypeId standIn = ss && ts ? _t.SelfStandIn : ss ? t : s;
+                    return IsAssignable(ss ? _t.SubstituteSelf(s, standIn) : s, ts ? _t.SubstituteSelf(t, standIn) : t);
+                }
+            }
             if (sk == TypeKind.Union)
             {
                 foreach (TypeId m in si.Members)
                     if (!IsAssignable(m, t)) return false;
                 return true;
+            }
+            // NonNil<T> is T without nil: it fits where T fits and where T's constraint without nil fits
+            if (sk == TypeKind.Deferred && si.Text == "NonNil" && si.Members.Length == 1)
+            {
+                if (IsAssignable(si.Members[0], t)) return true;
+                TypeId behaviour = _t.Behaviour(s);
+                return behaviour != _t.Resolve(s) && IsAssignable(behaviour, t);
             }
             if (tk == TypeKind.Union)
             {
@@ -77,7 +101,7 @@ namespace Lluna.Types
                 if (sk == TypeKind.Number) return IsAssignable(_t.Integer, t) && IsAssignable(_t.Float, t);
                 // K: string | integer fits string | integer through its constraint (no single member takes it)
                 if (sk == TypeKind.TypeParam) return !si.Element.IsNone && IsAssignable(si.Element, t);
-                if (sk == TypeKind.Distinct) return !si.Bool && IsAssignable(si.Element, t);
+                if (sk == TypeKind.Distinct) return !si.Bool && IsAssignable(DistinctBase(s, si), t);
                 return false;
             }
             if (tk == TypeKind.Intersection)
@@ -90,12 +114,12 @@ namespace Lluna.Types
             if (tk == TypeKind.Distinct && ti.Int == TypeTable.ClassMarker)
             {
                 if (sk == TypeKind.TypeParam) return !si.Element.IsNone && IsAssignable(si.Element, t); // T: Unit fits Unit
-                return sk == TypeKind.Distinct && si.Int == TypeTable.ClassMarker && _t.DerivesFrom(s, t);
+                return sk == TypeKind.Distinct && si.Int == TypeTable.ClassMarker && (_t.DerivesFrom(s, t) || _t.DerivesFromThroughAny(s, t));
             }
             // nominal and generic types: a type parameter fits where its constraint fits; only T itself fits T
             if (tk == TypeKind.TypeParam || tk == TypeKind.Distinct || tk == TypeKind.Deferred || sk == TypeKind.Deferred) return false;
             if (sk == TypeKind.TypeParam) return IsAssignable(si.Element.IsNone ? _t.Unknown : si.Element, t);
-            if (sk == TypeKind.Distinct) return !si.Bool && IsAssignable(si.Element, t);
+            if (sk == TypeKind.Distinct) return !si.Bool && IsAssignable(DistinctBase(s, si), t);
             if (sk == TypeKind.Intersection)
             {
                 foreach (TypeId m in si.Members)
@@ -267,6 +291,7 @@ namespace Lluna.Types
                 TypeId tp = i < t.Params.Length ? t.Params[i].Type : t.VarargParam;
                 if (sp.IsNone || tp.IsNone) continue; // the source ignores extra arguments / the target never passes it
                 if (i < t.Params.Length && t.Params[i].Optional) tp = _t.Optional(tp);
+                if (i < s.Params.Length && s.Params[i].Optional) sp = _t.Optional(sp);
                 if (!Param(tp, sp)) return false;
             }
             // extra arguments the target's callers may pass: a source without varargs simply ignores them
@@ -280,6 +305,19 @@ namespace Lluna.Types
         /// <summary>Results: value i of the source must fit slot i of the target; missing values are nil, tail values its type.</summary>
         public bool IsPackAssignable(TypePack s, TypePack t)
         {
+            if (t.Alternatives != null)
+            {
+                // linked results: each way the source can return fits one of the target's alternatives
+                if (s.Alternatives != null)
+                {
+                    foreach (TypePack a in s.Alternatives)
+                        if (!IsPackAssignable(a, t)) return false;
+                    return true;
+                }
+                foreach (TypePack b in t.Alternatives)
+                    if (IsPackAssignable(s, b)) return true;
+                return false;
+            }
             int n = System.Math.Max(s.Count, t.Count);
             for (int i = 0; i < n; i++)
             {

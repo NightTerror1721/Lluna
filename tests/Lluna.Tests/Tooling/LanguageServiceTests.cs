@@ -35,6 +35,53 @@ print(twice(u.hp))
             c.Compile(SourceText.FromString("t.lluna", text), SourceKind.Lluna);
 
         [Test]
+        public void DocumentationShowsDocCommentsAndDeprecation()
+        {
+            var api = SourceText.FromString("d.d.lluna", @"--- Number of markers.
+--- One per line.
+declare function count(): integer
+declare global Map: { size: integer }
+--- The marker with this id.
+@deprecated(""use Map.find"")
+declare function Map.marker(n: integer): integer
+--- Something alive.
+declare class Unit
+  --- Hit points.
+  hp: integer
+  --- Walks to x.
+  go(x: integer): void
+end
+declare function brave(): Unit
+");
+            var compiler = new LlunaCompiler(new[] { api }, null, new LlunaOptions { RecordTypes = true });
+            Assert.That(compiler.DeclarationDiagnostics.Count, Is.EqualTo(0));
+            const string text = @"--- Doubles x.
+local function twice(x: integer): integer return x * 2 end
+---- not a doc
+local plain = 1
+--- A squad.
+class Squad
+  --- Joins it.
+  join() end
+end
+local s = Squad.new()
+local u = brave()
+print(count(), Map.marker(1), twice(plain), u.hp)
+u:go(1)
+s:join()
+";
+            CompileResult r = Compile(compiler, text);
+            Assert.That(LanguageService.Documentation(r, At(text, "count()", 1)), Is.EqualTo("Number of markers.\nOne per line."));
+            Assert.That(LanguageService.Documentation(r, At(text, "marker(1)", 1)), Is.EqualTo("The marker with this id.\n\n@deprecated: use Map.find"));
+            Assert.That(LanguageService.Documentation(r, At(text, "twice(plain)", 1)), Is.EqualTo("Doubles x."));
+            Assert.That(LanguageService.Documentation(r, At(text, "plain)", 1)), Is.Null);
+            Assert.That(LanguageService.Documentation(r, At(text, "hp)", 1)), Is.EqualTo("Hit points."));
+            Assert.That(LanguageService.Documentation(r, At(text, "go(1)", 1)), Is.EqualTo("Walks to x."));
+            Assert.That(LanguageService.Documentation(r, At(text, "join()\n", 1)), Is.EqualTo("Joins it."));
+            Assert.That(LanguageService.Documentation(r, At(text, "Squad.new", 1)), Is.EqualTo("A squad."));
+        }
+
+        [Test]
         public void HoverShowsTypesNarrowedWhereTheyAre()
         {
             CompileResult r = Compile(Compiler(), Source);

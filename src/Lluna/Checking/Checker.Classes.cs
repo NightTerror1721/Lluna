@@ -154,7 +154,20 @@ namespace Lluna.Checking
                 var values = new List<ShapeField>();
                 if (ci.Decl.Extends != null) ResolveBase(ci, fields, values);
                 var self = new FuncParam("self", ci.Instance, false);
-                foreach (MemberNode m in ci.Decl.Members) DeclareMember(ci, m, self, fields, values);
+                TypeId outerSelf = _resolver.SelfMeaning;
+                try
+                {
+                    if (_exprTypes != null && _src.DocCommentBefore(ci.Decl.Span.Start) is string classDoc) _docsHere["T:" + ci.Name] = classDoc;
+                    foreach (MemberNode m in ci.Decl.Members)
+                    {
+                        if (m.Name != null) MarkHere("M:" + ci.Name + "#" + Text(m.Name), GlobalEnvironment.DeprecationOf(_src, m.Attributes));
+                        if (m.Name != null && _exprTypes != null && _src.DocCommentBefore(m.Span.Start) is string doc) _docsHere["M:" + ci.Name + "#" + Text(m.Name)] = doc;
+                        // 'self' in an instance member is the receiver's type, resolved at each access (plan §12.1)
+                        _resolver.SelfMeaning = IsInstanceMember(m) ? _t.SelfType : TypeId.None;
+                        DeclareMember(ci, m, self, fields, values);
+                    }
+                }
+                finally { _resolver.SelfMeaning = outerSelf; }
                 // 'new': written, inherited from the base (default constructor), or none
                 TypeId ctor;
                 if (ci.Constructor != null) ctor = ci.Constructor.Type;
@@ -205,6 +218,8 @@ namespace Lluna.Checking
                 foreach (ShapeField f in value.Fields)
                     if (f.Name != "new") values.Add(f);
         }
+
+        private static bool IsInstanceMember(MemberNode m) => (m.Modifiers & Modifiers.Static) == 0 && m.Kind != MemberKind.Constructor;
 
         private static void Put(List<ShapeField> fields, ShapeField f)
         {
@@ -374,15 +389,18 @@ namespace Lluna.Checking
             ClassInfo? outer = _class;
             _class = ci;
             _resolver.PushTypeParams(decl.TypeParams, ci.TypeParams, resolve: false);
+            TypeId outerSelf = _resolver.SelfMeaning;
             try
             {
                 foreach (MemberNode m in decl.Members)
                 {
+                    _resolver.SelfMeaning = IsInstanceMember(m) ? ci.Instance : TypeId.None; // in its own bodies 'self' is the class
                     if (m.Kind == MemberKind.Field && m.DefaultValue != null)
                     {
                         ci.Members.TryGetValue(Text(m.Name!), out ClassMember? f);
-                        TypeId t = Expr(m.DefaultValue, f?.Type ?? TypeId.None);
-                        if (f != null) CheckAssignable(t, f.Type, m.DefaultValue.Span);
+                        TypeId fieldType = f != null ? _t.SubstituteSelf(f.Type, ci.Instance) : TypeId.None;
+                        TypeId t = Expr(m.DefaultValue, fieldType);
+                        if (f != null) CheckAssignable(t, fieldType, m.DefaultValue.Span);
                         if ((m.Modifiers & Modifiers.Static) == 0) CheckDefaultNotHidden(ci, m);
                     }
                     if (m.Function == null) continue;
@@ -398,12 +416,14 @@ namespace Lluna.Checking
                     try { Function(m.Function, TypeId.None, self, m.Span); }
                     finally { _inStatic = outerStatic; }
                 }
+                _resolver.SelfMeaning = outerSelf;
                 if (ci.Constructor == null) CheckFieldsAssigned(ci, null);
                 CheckInheritance(ci);
                 CheckImplements(ci);
             }
             finally
             {
+                _resolver.SelfMeaning = outerSelf;
                 _resolver.PopTypeParams();
                 _class = outer;
             }
@@ -806,16 +826,129 @@ namespace Lluna.Checking
             return _t.Shape(fields, value.Key, value.Value);
         }
 
-        /// <summary><c>super:m(a)</c> calls the base's method with this instance; <c>X.new()</c> refuses abstract classes (LN4002).</summary>
         /// <summary><c>x.name</c> read, <paramref name="container"/> being the type of x (narrowed fields first).</summary>
         private TypeId FieldValue(FieldExpr f, TypeId container)
         {
+            Deprecation(f.Target, container, Text(f.Name), f.Name.Span);
             if (_flow.Count > 0 && Target(f.Target) is Symbol owner &&
                 _paths.TryGetValue((owner, Text(f.Name)), out Symbol? path) && _flow.TryGet(path, out TypeId narrowed))
                 return narrowed;
-            return Member(container, Text(f.Name), f.Name.Span);
+            TypeId? selfAs = f.Target is NameExpr sn && _class != null && IsSuperName(sn.Name) ? _class.Instance : (TypeId?)null;
+            return Member(container, Text(f.Name), f.Name.Span, selfAs: selfAs);
         }
 
+        // ------------------------------------------------------------------ @deprecated (plan §12.5)
+
+        private readonly Dictionary<string, string> _deprecatedHere = new Dictionary<string, string>(StringComparer.Ordinal); // this file's, keys as GlobalEnvironment.Deprecated
+        private readonly HashSet<string> _notDeprecatedHere = new HashSet<string>(StringComparer.Ordinal); // this file's names that hide the environment's
+        private readonly Dictionary<string, string> _docsHere = new Dictionary<string, string>(StringComparer.Ordinal); // this file's classes (tooling only)
+        private readonly Dictionary<Symbol, string> _deprecatedSymbols = new Dictionary<Symbol, string>(); // local and global functions
+        private readonly Dictionary<(Symbol, string), string> _deprecatedFields = new Dictionary<(Symbol, string), string>(); // 'function M.f'
+
+        private bool AnyDeprecated => _env.Deprecated.Count > 0 || _deprecatedHere.Count > 0 || _deprecatedSymbols.Count > 0 || _deprecatedFields.Count > 0;
+
+        private string? DeprecationNote(string key) =>
+            _deprecatedHere.TryGetValue(key, out string? here) ? here
+            : !_notDeprecatedHere.Contains(key) && _env.Deprecated.TryGetValue(key, out string? note) ? note : null;
+
+        /// <summary>LN3017: a use of something marked <c>@deprecated("use x")</c>.</summary>
+        private void ReportDeprecated(string shown, string note, TextSpan span) =>
+            Warning(3017, span, "'" + shown + "' is deprecated" + (note.Length > 0 ? ": " + note.TrimEnd('.') : "") + ".");
+
+        /// <summary>A name: a deprecated global (declared or of this file) or local function.</summary>
+        private void Deprecation(NameNode name, Symbol s)
+        {
+            if (!AnyDeprecated) return;
+            if (_deprecatedSymbols.TryGetValue(s, out string? mine)) ReportDeprecated(s.Name, mine, name.Span);
+            else if (s.Kind == SymbolKind.FreeGlobal && (DeprecationNote("G:" + s.Name) ?? DeprecationNote("T:" + s.Name)) is string note)
+                ReportDeprecated(s.Name, note, name.Span); // a declared function or global, or a declared class's or enum's value
+        }
+
+        /// <summary><c>target.name</c> (a read, a write or a method call): a deprecated declared function, module field or class member.</summary>
+        private void Deprecation(Expr target, TypeId container, string name, TextSpan span)
+        {
+            if (!AnyDeprecated) return;
+            if (GlobalPath(target) is string path && DeprecationNote("G:" + path + "." + name) is string g)
+            {
+                ReportDeprecated(path + "." + name, g, span);
+                return;
+            }
+            if (target is NameExpr n && _bind.References.TryGetValue(n.Name, out Reference r) && _deprecatedFields.TryGetValue((r.Symbol, name), out string? field))
+            {
+                ReportDeprecated(Text(n.Name) + "." + name, field, span);
+                return;
+            }
+            // an interface (or another named type): its name is kept on the value's type ('c: Chain?')
+            TypeInfo raw = _t[container];
+            IReadOnlyList<TypeId> named = raw.Kind == TypeKind.Union ? raw.Members : new[] { container };
+            foreach (TypeId m in named)
+                if (_t[m].Kind == TypeKind.Alias && _t[m].Text is string alias && DeprecationNote("M:" + alias + "#" + name) is string member)
+                {
+                    ReportDeprecated(alias + "." + name, member, span);
+                    return;
+                }
+            foreach (TypeId m in _t.MembersOf(_t.Resolve(container)))
+            {
+                TypeId at = _classByValue.TryGetValue(_t.Resolve(m).Index, out ClassInfo? ci) ? ci.Instance : m;
+                for (int guard = 0; guard < 64; guard++)
+                {
+                    at = _t.ClassDeclaration(at);
+                    if (at.IsNone) break;
+                    string owner = _t[at].Text ?? "";
+                    if (DeprecationNote("M:" + owner + "#" + name) is string note)
+                    {
+                        ReportDeprecated(owner + "." + name, note, span);
+                        return;
+                    }
+                    at = _t.ClassBase(at);
+                }
+            }
+        }
+
+        /// <summary>The dotted path of <c>a.b.c</c> whose root is a free global; null otherwise.</summary>
+        private string? GlobalPath(Expr e)
+        {
+            if (e is NameExpr n) return IsFreeGlobal(n.Name) ? Text(n.Name) : null;
+            if (e is FieldExpr f && GlobalPath(f.Target) is string p) return p + "." + Text(f.Name);
+            return null;
+        }
+
+        /// <summary>
+        /// A type, interface, class or enum of this file marked <c>@deprecated</c> (its type names and, for classes and
+        /// enums, its value warn), and its members marked so (interfaces here; classes in <see cref="ResolveClass"/>).
+        /// </summary>
+        private void DeprecateDeclaration(DeclStat d, string name)
+        {
+            string? note = GlobalEnvironment.DeprecationOf(_src, d.Attributes);
+            MarkHere("T:" + name, note);
+            if (note != null && (d is ClassDecl || d is EnumDecl) && _bind.Declarations.TryGetValue(d.Name, out Symbol? sym))
+                _deprecatedSymbols[sym] = note;
+            if (d is InterfaceDecl i)
+                foreach (MemberNode m in i.Members)
+                    if (m.Name != null) MarkHere("M:" + name + "#" + Text(m.Name), GlobalEnvironment.DeprecationOf(_src, m.Attributes));
+        }
+
+        /// <summary>Records a declaration of this file: deprecated, or not (then it hides a deprecated one of the environment).</summary>
+        private void MarkHere(string key, string? note)
+        {
+            if (note != null) _deprecatedHere[key] = note;
+            else if (_env.Deprecated.ContainsKey(key)) _notDeprecatedHere.Add(key);
+        }
+
+        /// <summary>A function statement marked <c>@deprecated</c>: its later uses warn.</summary>
+        private void DeprecateFunction(IReadOnlyList<AttributeNode> attributes, Stat s)
+        {
+            if (attributes.Count == 0 || !(GlobalEnvironment.DeprecationOf(_src, attributes) is string note)) return;
+            if (s is NamedFunctionStat nf && _bind.Declarations.TryGetValue(nf.Name, out Symbol? sym)) _deprecatedSymbols[sym] = note;
+            else if (s is FunctionStat f && f.Method == null && f.Path.Count == 1) _deprecatedHere["G:" + Text(f.Path[0])] = note;
+            else if (s is FunctionStat fm && _bind.References.TryGetValue(fm.Path[0], out Reference root))
+            {
+                if (fm.Path.Count == 2 || fm.Method != null && fm.Path.Count == 1)
+                    _deprecatedFields[(root.Symbol, Text(fm.Method ?? fm.Path[1]))] = note;
+            }
+        }
+
+        /// <summary><c>super:m(a)</c> calls the base's method with this instance; <c>X.new()</c> refuses abstract classes (LN4002).</summary>
         private bool ClassCall(CallExpr c, TypeId expected, out TypePack result)
         {
             result = default;
@@ -848,7 +981,7 @@ namespace Lluna.Checking
             }
             if (c.Method != null && c.Callee is NameExpr sn && IsSuperName(sn.Name) && _class?.Base != null)
             {
-                TypeId fn = Member(_class.BaseInstance, Text(c.Method), c.Method.Span);
+                TypeId fn = Member(_class.BaseInstance, Text(c.Method), c.Method.Span, selfAs: _class.Instance);
                 result = Invoke(fn, c, _class.Instance, expected);
                 return true;
             }
@@ -873,7 +1006,7 @@ namespace Lluna.Checking
         /// <summary>Operators on class instances through their metamethods (<c>__add</c>, <c>__lt</c>...); null when none applies.</summary>
         private TypeId? ClassOperator(BinaryExpr b, TypeId l, TypeId r)
         {
-            if (_classByNode.Count == 0 || (int)b.Op >= MetamethodOfBinary.Length || MetamethodOfBinary[(int)b.Op] == null) return null;
+            if ((int)b.Op >= MetamethodOfBinary.Length || MetamethodOfBinary[(int)b.Op] == null) return null;
             string name = MetamethodOfBinary[(int)b.Op];
             bool swap = b.Op == TokenKind.Greater || b.Op == TokenKind.GreaterEqual; // a > b is b < a
             TypeId first = swap ? r : l, second = swap ? l : r;
@@ -891,7 +1024,6 @@ namespace Lluna.Checking
 
         private TypeId? ClassUnary(UnaryExpr u, TypeId t)
         {
-            if (_classByNode.Count == 0) return null;
             string? name = u.Op == TokenKind.Minus ? "__unm" : u.Op == TokenKind.Hash ? "__len" : u.Op == TokenKind.Tilde ? "__bnot" : null;
             if (name == null) return null;
             if (!_t.IsClass(t)) return null;
@@ -908,7 +1040,7 @@ namespace Lluna.Checking
             if (shape.Kind != TypeKind.Shape) return TypeId.None;
             int at = Relations.FindField(shape.Fields, name);
             if (at < 0 || _t.Info(shape.Fields[at].Type).Kind != TypeKind.Func) return TypeId.None;
-            return shape.Fields[at].Type;
+            return SelfIn(shape.Fields[at].Type, t);
         }
     }
 }

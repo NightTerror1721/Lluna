@@ -1254,6 +1254,27 @@ namespace Lluna.Syntax
                 TypeNode single = ParseType();
                 return new ReturnType(From(start), new[] { single }, null, false);
             }
+            ReturnType first = ParsePack();
+            if (Kind != TokenKind.Pipe) return first;
+            // '(A) | (B, C)': linked results (plan §12.3); '(A) | B' and '(A) | (B)' stay one union type
+            var alternatives = new List<ReturnType> { first };
+            while (Accept(TokenKind.Pipe))
+            {
+                int at = Current.Span.Start;
+                alternatives.Add(Kind == TokenKind.OpenParen ? ParsePack() : new ReturnType(From(at), new[] { ParseIntersectionType() }, null, false));
+            }
+            bool values = true;
+            foreach (ReturnType r in alternatives) if (r.Types.Count != 1 || r.HasVararg) values = false;
+            if (!values) return new ReturnType(From(start), alternatives);
+            var members = new List<TypeNode>();
+            foreach (ReturnType r in alternatives) members.Add(r.Types[0]);
+            return new ReturnType(From(start), new TypeNode[] { new UnionType(From(start), members) }, null, false);
+        }
+
+        /// <summary>One parenthesized result list; <c>(A)[]</c>, <c>(A)?</c> and <c>(A) &amp; B</c> are a single type.</summary>
+        private ReturnType ParsePack()
+        {
+            int start = Current.Span.Start;
             Token open = Advance();
             var types = new List<TypeNode>();
             TypeNode? varargType = null;
@@ -1275,11 +1296,16 @@ namespace Lluna.Syntax
             ExpectMatch(TokenKind.CloseParen, open);
             // '(A)' followed by type operators, e.g. '(A | B)[]', is a single type after all: continue it.
             if (types.Count == 1 && !hasVararg && (Kind == TokenKind.OpenBracket && !Current.StartsLine ||
-                                                   Kind == TokenKind.Question || Kind == TokenKind.Pipe ||
-                                                   Kind == TokenKind.Ampersand))
+                                                   Kind == TokenKind.Question || Kind == TokenKind.Ampersand))
             {
-                TypeNode single = ContinueType(start, new ParenType(From(start), types[0]));
-                return new ReturnType(From(start), new[] { single }, null, false);
+                TypeNode t = ParsePostfixTail(start, new ParenType(From(start), types[0]));
+                if (Kind == TokenKind.Ampersand)
+                {
+                    var parts = new List<TypeNode> { t };
+                    while (Accept(TokenKind.Ampersand)) parts.Add(ParsePostfixType());
+                    t = new IntersectionType(From(start), parts);
+                }
+                return new ReturnType(From(start), new[] { t }, null, false);
             }
             return new ReturnType(From(start), types, varargType, hasVararg);
         }
@@ -1366,21 +1392,7 @@ namespace Lluna.Syntax
         private Stat ParseAttributedDeclaration()
         {
             int start = Current.Span.Start;
-            var attributes = new List<AttributeNode>();
-            while (Kind == TokenKind.At)
-            {
-                int attrStart = Current.Span.Start;
-                Advance();
-                NameNode name = ExpectName();
-                IReadOnlyList<Expr> args = Array.Empty<Expr>();
-                if (Kind == TokenKind.OpenParen && !Current.StartsLine)
-                {
-                    Token open = Advance();
-                    args = Kind == TokenKind.CloseParen ? new List<Expr>() : ParseExprList();
-                    ExpectMatch(TokenKind.CloseParen, open);
-                }
-                attributes.Add(new AttributeNode(From(attrStart), name, args));
-            }
+            List<AttributeNode> attributes = ParseAttributeList();
             if (Kind == TokenKind.Local && IsDeclarationWord(1))
             {
                 Advance();
@@ -1400,6 +1412,36 @@ namespace Lluna.Syntax
             if (decl == null)
                 throw Error(1010, Current.Span, "Expected a declaration after an attribute, found " + Describe(Current) + ".");
             return decl;
+        }
+
+        /// <summary>Attributes before a member of a class, interface or declared class (erased; plan §12.5 '@deprecated').</summary>
+        private IReadOnlyList<AttributeNode> ParseMemberAttributes()
+        {
+            if (Kind != TokenKind.At) return Array.Empty<AttributeNode>();
+            int start = Current.Span.Start;
+            List<AttributeNode> attributes = ParseAttributeList();
+            Erase(start, LastEnd);
+            return attributes;
+        }
+
+        private List<AttributeNode> ParseAttributeList()
+        {
+            var attributes = new List<AttributeNode>();
+            while (Kind == TokenKind.At)
+            {
+                int attrStart = Current.Span.Start;
+                Advance();
+                NameNode name = ExpectName();
+                IReadOnlyList<Expr> args = Array.Empty<Expr>();
+                if (Kind == TokenKind.OpenParen && !Current.StartsLine)
+                {
+                    Token open = Advance();
+                    args = Kind == TokenKind.CloseParen ? new List<Expr>() : ParseExprList();
+                    ExpectMatch(TokenKind.CloseParen, open);
+                }
+                attributes.Add(new AttributeNode(From(attrStart), name, args));
+            }
+            return attributes;
         }
 
         /// <summary>R1: a contextual word followed by the right token starts a declaration; otherwise null.</summary>
@@ -1522,7 +1564,10 @@ namespace Lluna.Syntax
             {
                 if (Kind == TokenKind.EndOfFile)
                     break;
-                members.Add(ParseClassMember());
+                IReadOnlyList<AttributeNode> memberAttributes = ParseMemberAttributes();
+                MemberNode member = ParseClassMember();
+                member.Attributes = memberAttributes;
+                members.Add(member);
             }
             ExpectMatch(TokenKind.End, word);
             var decl = new ClassDecl(From(start), attributes, export, name, isAbstract, false, tps, extends, implements, members) { HeaderEnd = headerEnd };
@@ -1656,8 +1701,14 @@ namespace Lluna.Syntax
         private List<MemberNode> ParseSignatureMembers(Token open)
         {
             var members = new List<MemberNode>();
-            while (Kind != TokenKind.End && Kind != TokenKind.EndOfFile)
+            IReadOnlyList<AttributeNode> attributes = Array.Empty<AttributeNode>();
+            int attributed = -1; // the member the attributes belong to
+            while (true)
             {
+                if (attributed >= 0 && attributed < members.Count) members[attributed].Attributes = attributes;
+                if (Kind == TokenKind.End || Kind == TokenKind.EndOfFile) break;
+                attributes = ParseMemberAttributes();
+                attributed = members.Count;
                 int start = Current.Span.Start;
                 if (Kind == TokenKind.OpenBracket)
                 {

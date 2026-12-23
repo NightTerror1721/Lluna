@@ -143,13 +143,21 @@ namespace Lluna.Checking
             {
                 if (ContainsTypeof(m.Type) || ContainsTypeof(m.Key)) return true;
                 foreach (Param p in m.Parameters) if (ContainsTypeof(p.Type)) return true;
-                if (m.Returns != null)
-                {
-                    foreach (TypeNode r in m.Returns.Types) if (ContainsTypeof(r)) return true;
-                    if (ContainsTypeof(m.Returns.VarargType)) return true;
-                }
+                if (ContainsTypeof(m.Returns)) return true;
             }
             return false;
+        }
+
+        private static bool ContainsTypeof(ReturnType? r)
+        {
+            if (r == null) return false;
+            if (r.Alternatives != null)
+            {
+                foreach (ReturnType a in r.Alternatives) if (ContainsTypeof(a)) return true;
+                return false;
+            }
+            foreach (TypeNode t in r.Types) if (ContainsTypeof(t)) return true;
+            return ContainsTypeof(r.VarargType);
         }
 
         /// <summary>True when the type mentions <c>typeof</c> (it depends on value types known only in statement order).</summary>
@@ -171,12 +179,7 @@ namespace Lluna.Checking
                     return false;
                 case FunctionType f:
                     foreach (Param p in f.Parameters) if (ContainsTypeof(p.Type)) return true;
-                    if (f.Returns != null)
-                    {
-                        foreach (TypeNode r in f.Returns.Types) if (ContainsTypeof(r)) return true;
-                        if (ContainsTypeof(f.Returns.VarargType)) return true;
-                    }
-                    return false;
+                    return ContainsTypeof(f.Returns);
                 case OperatorType o: return ContainsTypeof(o.Operand);
                 case IndexedAccessType ia: return ContainsTypeof(ia.Target) || ContainsTypeof(ia.Key);
                 default: return false;
@@ -204,6 +207,8 @@ namespace Lluna.Checking
             SourceText saved = Source;
             int savedGuard = _guard;
             string? savedName = _declaring;
+            TypeId savedSelf = SelfMeaning;
+            SelfMeaning = TypeId.None; // an alias body has no receiver ('self' is LN2021 there; interfaces set their own)
             var savedParams = new List<Dictionary<string, TypeId>>(_typeParams);
             _typeParams.Clear();
             Source = p.Source;
@@ -218,6 +223,7 @@ namespace Lluna.Checking
             Source = saved;
             _guard = savedGuard;
             _declaring = savedName;
+            SelfMeaning = savedSelf;
             if (_pending.Remove(alias.Index)) _t.SetAliasTarget(alias, target);
             return alias;
         }
@@ -282,10 +288,47 @@ namespace Lluna.Checking
             }
         }
 
+        /// <summary>
+        /// What the type <c>self</c> means here (plan §12.1): <see cref="TypeTable.SelfType"/> in the instance members of
+        /// a class, interface or declared class, the class itself in its method bodies; None elsewhere (LN2021).
+        /// </summary>
+        public TypeId SelfMeaning { get; set; } = TypeId.None;
+
+        /// <summary>The <c>@deprecated</c> note of a type name (LN3017 at each use); null when it is not deprecated.</summary>
+        public Func<string, string?>? DeprecatedType { get; set; }
+
+        private bool IsReserved(NamedType n, string word)
+        {
+            if (n.Path.Count != 1 || n.TypeArgs.Count > 0) return false;
+            string name = Source.ToString(n.Path[0].Span);
+            if (name != word || Names.ContainsKey(name)) return false;
+            foreach (Dictionary<string, TypeId> scope in _typeParams)
+                if (scope.ContainsKey(name)) return false;
+            return true;
+        }
+
+        /// <summary><c>void</c> (plan §12.1): "no results", unless the file names a type <c>void</c>.</summary>
+        private bool IsVoid(TypeNode t) => t is NamedType n && IsReserved(n, "void");
+
         private TypeId Named(NamedType n)
         {
             string name = Source.ToString(n.Path[0].Span);
             if (n.Path.Count > 1) return Qualified(n, name);
+            if (IsVoid(n))
+            {
+                Diagnostics.Error(2018, n.Span, "'void' is only a result type (after ':' of a function); for a value that may be missing, write T?.");
+                return _t.Error;
+            }
+            if (IsReserved(n, "self"))
+            {
+                if (SelfMeaning.IsNone)
+                {
+                    Diagnostics.Error(2021, n.Span, "The type 'self' is only valid in the instance members of a class, interface or declared class.");
+                    return _t.Error;
+                }
+                if (SelfMeaning == _t.SelfType) _t.SelfUsed = true;
+                return SelfMeaning;
+            }
             for (int i = _typeParams.Count - 1; i >= 0; i--)
                 if (_typeParams[i].TryGetValue(name, out TypeId param))
                 {
@@ -304,6 +347,8 @@ namespace Lluna.Checking
                 return _t.Error;
             }
             NameUses?.Add(n.Path[0]);
+            if (DeprecatedType?.Invoke(name) is string note)
+                Diagnostics.Report(3017, Severity.Warning, n.Path[0].Span, "'" + name + "' is deprecated" + (note.Length > 0 ? ": " + note.TrimEnd('.') : "") + ".");
             if (_pending.Count > 0) ResolveAlias(named);
             return Apply(n, name, named);
         }
@@ -373,7 +418,10 @@ namespace Lluna.Checking
             }
             var args = new TypeId[arity];
             for (int i = 0; i < arity; i++) args[i] = Resolve(n.TypeArgs[i]);
-            result = Apply(name, args, n.TypeArgs[arity == 2 && name != "Readonly" ? 1 : 0].Span, n.TypeArgs[0].Span);
+            // plain constructions (also over type parameters): Record<K, V> = {[K]: V}, Set<T> = {[T]: true}
+            if (name == "Record") result = _t.Map(args[0], args[1]);
+            else if (name == "Set") result = _t.Map(args[0], _t.True);
+            else result = Apply(name, args, n.TypeArgs[arity == 2 && name != "Readonly" ? 1 : 0].Span, n.TypeArgs[0].Span);
             return true;
         }
 
@@ -465,6 +513,14 @@ namespace Lluna.Checking
         /// its call signatures.
         /// </summary>
         private TypeId Interface(InterfaceDecl i)
+        {
+            TypeId outerSelf = SelfMeaning;
+            SelfMeaning = _t.SelfType;
+            try { return InterfaceShape(i); }
+            finally { SelfMeaning = outerSelf; }
+        }
+
+        private TypeId InterfaceShape(InterfaceDecl i)
         {
             var fields = new List<ShapeField>();
             var own = new HashSet<string>(StringComparer.Ordinal);
@@ -582,10 +638,17 @@ namespace Lluna.Checking
         public TypePack Pack(ReturnType? r)
         {
             if (r == null) return TypePack.Empty;
+            if (r.Alternatives != null)
+            {
+                var alts = new TypePack[r.Alternatives.Count];
+                for (int i = 0; i < alts.Length; i++) alts[i] = Pack(r.Alternatives[i]);
+                return _t.Linked(alts);
+            }
             var types = new List<TypeId>(r.Types.Count);
             foreach (TypeNode t in r.Types)
             {
                 if (t is ParenType p && p.Inner == null && r.Types.Count == 1 && !r.HasVararg) return TypePack.Empty; // ': ()'
+                if (r.Types.Count == 1 && !r.HasVararg && IsVoid(t)) return TypePack.Empty; // ': void', the same
                 types.Add(Resolve(t));
             }
             TypeId tail = r.HasVararg ? (r.VarargType == null ? _t.Any : Resolve(r.VarargType)) : TypeId.None;

@@ -20,6 +20,7 @@ namespace Lluna.Checking
             if (e is CallExpr || (e is LiteralExpr l && l.Kind == LiteralKind.Vararg))
             {
                 TypePack p = Pack(e, expected);
+                if (e is CallExpr call && IsVoid(p)) return VoidUsed(call);
                 return At(p, 0);
             }
             TypeId t = Single(e, expected);
@@ -44,16 +45,43 @@ namespace Lluna.Checking
             }
         }
 
-        /// <summary>Values of an expression list (all but the last truncated to one value), with expected types per slot.</summary>
-        private TypePack List(IReadOnlyList<Expr> exprs, IReadOnlyList<TypeId>? expected, TypeId expectedTail)
+        /// <summary>
+        /// Values of an expression list (all but the last truncated to one value), with expected types per slot. A call
+        /// to a <c>void</c> function last in the list is an error (LN2019) unless <paramref name="forward"/> (a <c>return</c>).
+        /// </summary>
+        private TypePack List(IReadOnlyList<Expr> exprs, IReadOnlyList<TypeId>? expected, TypeId expectedTail, bool forward = false)
         {
             if (exprs.Count == 0) return TypePack.Empty;
             var types = new List<TypeId>(exprs.Count);
             for (int i = 0; i < exprs.Count - 1; i++)
                 types.Add(Expr(exprs[i], ExpectedAt(expected, expectedTail, i)));
             TypePack last = Pack(exprs[exprs.Count - 1], ExpectedAt(expected, expectedTail, exprs.Count - 1));
+            if (!forward && exprs[exprs.Count - 1] is CallExpr lastCall && IsVoid(last))
+            {
+                types.Add(VoidUsed(lastCall));
+                return new TypePack(types.ToArray(), TypeId.None);
+            }
+            if (exprs.Count == 1) return last; // keeps linked results whole
             types.AddRange(last.Types);
             return new TypePack(types.ToArray(), last.Tail);
+        }
+
+        private static bool IsVoid(TypePack p) => p.Count == 0 && !p.HasTail;
+
+        /// <summary>The values of a multi-value expression whose values are used (an argument, a constructor item): a <c>void</c> call is LN2019.</summary>
+        private TypePack ValuesOf(Expr e, TypeId expected)
+        {
+            TypePack p = Pack(e, expected);
+            return e is CallExpr call && IsVoid(p) ? new TypePack(new[] { VoidUsed(call) }, TypeId.None) : p;
+        }
+
+        /// <summary>LN2019: the value of a call to a function that returns nothing (plan §12.1).</summary>
+        private TypeId VoidUsed(CallExpr call)
+        {
+            string callee = _src.ToString(call.Callee.Span) + (call.Method != null ? ":" + Text(call.Method) : "");
+            if (callee.Length > 40) callee = callee.Substring(0, 37) + "...";
+            Error(2019, call.Span, "'" + callee + "' returns nothing (void): its value cannot be used.");
+            return _t.Error;
         }
 
         private static TypeId ExpectedAt(IReadOnlyList<TypeId>? expected, TypeId tail, int i) =>
@@ -76,7 +104,7 @@ namespace Lluna.Checking
                 case FieldExpr f:
                     return FieldValue(f, Expr(f.Target));
                 case IndexExpr x:
-                    return Index(Expr(x.Target), x.Key, x.Span);
+                    return Index(Expr(x.Target), x.Key, x.Span, x.Target);
                 case FunctionExpr f:
                     return Function(f.Body, expected, TypeId.None, f.Span);
                 case TableExpr t:
@@ -100,6 +128,7 @@ namespace Lluna.Checking
                 case NonNilExpr nn:
                 {
                     TypeId v = Expr(nn.Operand);
+                    if (_t.KindOf(_t.Resolve(v)) == TypeKind.TypeParam) return _t.ApplyOperator("NonNil", new[] { v }, out _, out _); // NonNil<T>
                     if (!_t.IsAnyLike(v) && _t.KindOf(_t.Resolve(v)) != TypeKind.Unknown && !_t.ContainsNil(v))
                         Warning(2203, nn.Span, "Non-nil assertion on a value that is never nil.");
                     return _t.RemoveNil(v);
@@ -130,6 +159,7 @@ namespace Lluna.Checking
             if (SuperType(name) is TypeId super) return super;
             if (!_bind.References.TryGetValue(name, out Reference r)) return _t.Error; // the binder reported it
             Symbol s = r.Symbol;
+            Deprecation(name, s);
             if (s.Kind == SymbolKind.FreeGlobal)
             {
                 if (_flow.TryGet(s, out TypeId narrowed)) return narrowed;
@@ -147,17 +177,21 @@ namespace Lluna.Checking
             return true;
         }
 
-        /// <summary>Type of <c>value.name</c> (read).</summary>
-        private TypeId Member(TypeId target, string name, TextSpan nameSpan, TextSpan targetSpan = default)
+        /// <summary>
+        /// Type of <c>value.name</c> (read); <paramref name="selfAs"/> is what <c>self</c> in the member means when it is
+        /// not the value (<c>super:m()</c> and <c>super.m</c>: the current class).
+        /// </summary>
+        private TypeId Member(TypeId target, string name, TextSpan nameSpan, TextSpan targetSpan = default, TypeId? selfAs = null)
         {
             if (targetSpan.Length == 0) targetSpan = nameSpan;
             if (_classByNode.Count > 0) CheckAccess(target, name, nameSpan, read: true);
             var results = new List<TypeId>();
             bool missing = false;
             IReadOnlyList<TypeId> operands = _t.Operands(target);
+            TypeId receiver = selfAs ?? Receiver(target, operands);
             foreach (TypeId m in operands)
             {
-                TypeId r = MemberOf(m, name, nameSpan, out bool found);
+                TypeId r = MemberOf(m, name, nameSpan, out bool found, receiver);
                 if (!found)
                 {
                     if (_t.KindOf(m) == TypeKind.Nil)
@@ -181,7 +215,27 @@ namespace Lluna.Checking
             return results.Count == 0 ? _t.Error : _t.Union(results);
         }
 
-        private TypeId MemberOf(TypeId m, string name, TextSpan span, out bool found)
+        /// <summary>
+        /// A member's type read through <paramref name="receiver"/>: <c>self</c> in it is the receiver (plan §12.1), the
+        /// class's instance type when read on the class value (<c>Pool.add</c>).
+        /// </summary>
+        private TypeId SelfIn(TypeId member, TypeId receiver)
+        {
+            if (!_t.SelfUsed || !_t.MentionsSelf(member)) return member;
+            if (_classByValue.TryGetValue(_t.Resolve(receiver).Index, out ClassInfo? ci)) receiver = ci.Instance;
+            return _t.SubstituteSelf(member, receiver);
+        }
+
+        /// <summary>The receiver of a member read whose operands are the behaviour of a class instance or type parameter (itself).</summary>
+        private TypeId Receiver(TypeId target, IReadOnlyList<TypeId> operands)
+        {
+            if (!_t.SelfUsed || operands.Count != 1) return TypeId.None;
+            TypeId r = _t.Resolve(target);
+            TypeKind k = _t.KindOf(r);
+            return k == TypeKind.Distinct || k == TypeKind.TypeParam ? r : TypeId.None;
+        }
+
+        private TypeId MemberOf(TypeId m, string name, TextSpan span, out bool found, TypeId? receiver = null)
         {
             found = true;
             TypeInfo info = _t.Info(m);
@@ -195,7 +249,7 @@ namespace Lluna.Checking
                 case TypeKind.Shape:
                 {
                     int i = Relations.FindField(info.Fields, name);
-                    if (i >= 0) return info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type;
+                    if (i >= 0) return SelfIn(info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type, receiver is TypeId rv && !rv.IsNone ? rv : m);
                     if (!info.Key.IsNone && _rel.IsAssignable(_t.StringLiteral(name), info.Key)) return _t.Optional(info.Value);
                     found = false;
                     return _t.Error;
@@ -227,10 +281,26 @@ namespace Lluna.Checking
             }
         }
 
+        /// <summary>Inside a generic: <c>t[k]</c> with <c>k: K</c> and <c>K: keyof T</c> is <c>T[K]</c> (plan §12.2).</summary>
+        private bool IsKeyOf(TypeId key, TypeId target)
+        {
+            TypeId k = _t.Resolve(key), t = _t.Resolve(target);
+            if (_t.KindOf(t) != TypeKind.TypeParam) return false;
+            if (_t.KindOf(k) == TypeKind.Deferred) return _t[k].Text == "keyof" && _t[k].Members.Length == 1 && _t.Resolve(_t[k].Members[0]) == t; // k: keyof T
+            if (_t.KindOf(k) != TypeKind.TypeParam) return false;
+            TypeId constraint = _t[k].Element;
+            if (constraint.IsNone) return false;
+            TypeInfo c = _t[_t.Resolve(constraint)];
+            return c.Kind == TypeKind.Deferred && c.Text == "keyof" && c.Members.Length == 1 && _t.Resolve(c.Members[0]) == t;
+        }
+
         /// <summary>Type of <c>value[key]</c> (read).</summary>
-        private TypeId Index(TypeId target, Expr keyExpr, TextSpan span)
+        private TypeId Index(TypeId target, Expr keyExpr, TextSpan span, Expr? targetExpr = null)
         {
             TypeId key = Expr(keyExpr);
+            if (targetExpr != null && AnyDeprecated && _t[key].Kind == TypeKind.StringLiteral)
+                Deprecation(targetExpr, target, _t[key].Text!, keyExpr.Span); // c["p"] as c.p
+            if (IsKeyOf(key, target)) return _t.ApplyOperator("index", new[] { target, key }, out _, out _);
             var results = new List<TypeId>();
             IReadOnlyList<TypeId> members = _t.Operands(target);
             foreach (TypeId m in members)
@@ -275,7 +345,7 @@ namespace Lluna.Checking
                     case TypeKind.Shape:
                         if (k.Kind == TypeKind.StringLiteral)
                         {
-                            TypeId r = MemberOf(m, k.Text!, keyExpr.Span, out bool found);
+                            TypeId r = MemberOf(m, k.Text!, keyExpr.Span, out bool found, Receiver(target, members));
                             if (found)
                             {
                                 results.Add(r);
@@ -322,12 +392,14 @@ namespace Lluna.Checking
                 case FieldExpr f:
                 {
                     TypeId container = Expr(f.Target);
+                    Deprecation(f.Target, container, Text(f.Name), f.Name.Span);
                     return MemberSlot(container, Text(f.Name), f.Name.Span, f.Target);
                 }
                 case IndexExpr x:
                 {
                     TypeId container = Expr(x.Target);
                     TypeId key = Expr(x.Key);
+                    if (IsKeyOf(key, container)) return _t.ApplyOperator("index", new[] { container, key }, out _, out _);
                     TypeInfo k = _t.Info(key);
                     var slots = new List<TypeId>();
                     foreach (TypeId m in _t.Operands(container))
@@ -385,7 +457,9 @@ namespace Lluna.Checking
                 CheckAccess(container, name, span, read: false);
                 constructing = WritesReadonlyInConstructor(container, name, targetExpr);
             }
-            foreach (TypeId m in _t.Operands(container))
+            IReadOnlyList<TypeId> containers = _t.Operands(container);
+            TypeId receiver = Receiver(container, containers);
+            foreach (TypeId m in containers)
             {
                 TypeInfo info = _t.Info(m);
                 switch (info.Kind)
@@ -399,7 +473,7 @@ namespace Lluna.Checking
                         if (i >= 0)
                         {
                             if (info.Fields[i].Readonly && !constructing) Error(2006, span, "Property '" + name + "' is read-only.");
-                            slots.Add(info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type);
+                            slots.Add(SelfIn(info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type, receiver.IsNone ? m : receiver));
                             continue;
                         }
                         if (!info.Key.IsNone && _rel.IsAssignable(_t.StringLiteral(name), info.Key)) { slots.Add(_t.Optional(info.Value)); continue; }
@@ -515,6 +589,7 @@ namespace Lluna.Checking
                 case TokenKind.Plus: case TokenKind.Minus: case TokenKind.Star: case TokenKind.Percent: case TokenKind.SlashSlash:
                     if (anyLike) return _t.Any;
                     if (!IsNumeric(l) || !IsNumeric(r)) return OperatorError(b, l, r);
+                    if (UnitResult(b.Op, l, r) is TypeId unit) return unit;
                     TypeKind lk = NumericKind(l), rk = NumericKind(r);
                     if (lk == TypeKind.Integer && rk == TypeKind.Integer) return _t.Integer;
                     if (lk == TypeKind.Float || rk == TypeKind.Float) return _t.Float;
@@ -541,6 +616,29 @@ namespace Lluna.Checking
                 default:
                     return _t.Error;
             }
+        }
+
+        /// <summary>
+        /// Distinct numbers are units of measure: <c>D + D</c>, <c>D - D</c>, <c>D % D</c>, <c>D * n</c>, <c>n * D</c>,
+        /// <c>D // n</c> and <c>D % n</c> give <c>D</c>; <c>D // D</c> gives the base. Null: no unit survives.
+        /// </summary>
+        private TypeId? UnitResult(TokenKind op, TypeId l, TypeId r)
+        {
+            bool lu = IsMeasure(l), ru = IsMeasure(r);
+            if (!lu && !ru) return null;
+            if (lu && ru) return _t.Resolve(l) == _t.Resolve(r) && op != TokenKind.Star && op != TokenKind.SlashSlash ? l : (TypeId?)null;
+            if (lu) return (op == TokenKind.Star || op == TokenKind.SlashSlash || op == TokenKind.Percent) && KeepsUnit(l, r) ? l : (TypeId?)null;
+            return op == TokenKind.Star && KeepsUnit(r, l) ? r : (TypeId?)null;
+        }
+
+        /// <summary>Whether a plain number keeps <paramref name="unit"/>: an integer unit only with integers (a float makes a float).</summary>
+        private bool KeepsUnit(TypeId unit, TypeId other) =>
+            !_rel.IsAssignable(_t.Behaviour(unit), _t.Integer) || _rel.IsAssignable(other, _t.Integer);
+
+        private bool IsMeasure(TypeId t)
+        {
+            TypeInfo info = _t[_t.Resolve(t)];
+            return info.Kind == TypeKind.Distinct && info.Int != TypeTable.ClassMarker && !info.Bool && IsNumeric(t);
         }
 
         /// <summary>
@@ -604,6 +702,7 @@ namespace Lluna.Checking
                         Error(4103, u.Span, "Operator '-' on enum '" + en + "' requires '@flags'.");
                         return _t.Error;
                     }
+                    if (IsMeasure(t)) return _t.Resolve(t); // -Ticks is Ticks
                     TypeInfo info = _t.Info(t);
                     if (info.Kind == TypeKind.IntLiteral) return _t.IntLiteral(unchecked(-info.Int));
                     if (info.Kind == TypeKind.FloatLiteral) return _t.FloatLiteral(-info.Float);
@@ -740,7 +839,7 @@ namespace Lluna.Checking
                 }
                 if (i == t.Fields.Count - 1 && IsMulti(f.Value))
                 {
-                    TypePack p = Pack(f.Value, info.Element);
+                    TypePack p = ValuesOf(f.Value, info.Element);
                     foreach (TypeId v in p.Types) CheckAssignable(v, info.Element, f.Value.Span);
                     if (p.HasTail) CheckAssignable(p.Tail, info.Element, f.Value.Span);
                     continue;
@@ -873,7 +972,7 @@ namespace Lluna.Checking
                 {
                     if (i == t.Fields.Count - 1 && IsMulti(f.Value))
                     {
-                        TypePack p = Pack(f.Value, TypeId.None);
+                        TypePack p = ValuesOf(f.Value, TypeId.None);
                         foreach (TypeId v in p.Types) positional.Add(Widen(v));
                         if (p.HasTail) positional.Add(Widen(p.Tail));
                     }

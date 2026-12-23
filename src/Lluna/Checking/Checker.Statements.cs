@@ -127,10 +127,12 @@ namespace Lluna.Checking
                     GenericFor(s);
                     break;
                 case FunctionStat s:
+                    DeprecateFunction(s.Attributes, s);
                     FunctionStatement(s);
                     break;
                 case NamedFunctionStat s:
                 {
+                    DeprecateFunction(s.Attributes, s);
                     _bind.Declarations.TryGetValue(s.Name, out Symbol? sym);
                     TypeId fn = Function(s.Body, TypeId.None, TypeId.None, s.Span, sym);
                     if (sym != null)
@@ -220,6 +222,147 @@ namespace Lluna.Checking
                 if (i < s.Values.Count && IsTableConstruction(s.Values[i]) && _t.Info(inferred).Kind == TypeKind.Shape)
                     MarkExpando(sym);
             }
+            if (values.Alternatives != null && n >= 2 && s.Values.Count == 1 && _strict) LinkLocals(s, values);
+        }
+
+        // ------------------------------------------------------------------ linked results (plan §12.3)
+
+        /// <summary>Whether every value of <paramref name="values"/> from <paramref name="from"/> on is nil (<c>return true, nil</c> for <c>(true)</c>).</summary>
+        private bool NilsAfter(TypePack values, int from)
+        {
+            if (values.HasTail && !_rel.IsAssignable(values.Tail, _t.Nil)) return false;
+            for (int i = from; i < values.Count; i++)
+                if (_t.KindOf(_t.Resolve(values.Types[i])) != TypeKind.Nil) return false;
+            return true;
+        }
+
+        /// <summary>
+        /// <c>return ok, why</c> with the locals of one link, in order: the link's alternatives that still fit their
+        /// narrowed types, each narrowed (so a function can pass on a result it got); null otherwise.
+        /// </summary>
+        private TypePack? LinkedValues(IReadOnlyList<Expr> values)
+        {
+            if (_links.Count == 0 || values.Count < 2) return null;
+            foreach (Link link in _links)
+            {
+                if (link.Symbols.Length != values.Count) continue;
+                bool same = true;
+                for (int i = 0; i < values.Count && same; i++)
+                    if (!(Unparen(values[i]) is NameExpr n) || !_bind.References.TryGetValue(n.Name, out Reference r) || r.Symbol != link.Symbols[i]) same = false;
+                if (!same) continue;
+                var kept = new List<TypePack>();
+                foreach (TypePack alt in link.Alternatives)
+                {
+                    var types = new TypeId[link.Symbols.Length];
+                    bool fits = true;
+                    for (int i = 0; i < types.Length && fits; i++)
+                    {
+                        TypeId current = CurrentOf(link.Symbols[i], _flow);
+                        if (!Overlaps(At(alt, i), current)) fits = false;
+                        else types[i] = Meet(At(alt, i), current);
+                    }
+                    if (!fits) continue;
+                    // trailing nils that the alternative lacks are dropped: '(true)' stays '(true)'
+                    int n = types.Length;
+                    while (n > alt.Count && _t.KindOf(_t.Resolve(types[n - 1])) == TypeKind.Nil) n--;
+                    var slots = new TypeId[n];
+                    System.Array.Copy(types, slots, n);
+                    kept.Add(new TypePack(slots, TypeId.None));
+                }
+                if (kept.Count == 0) return null;
+                return kept.Count == 1 ? kept[0] : _t.Linked(kept.ToArray());
+            }
+            return null;
+        }
+
+        /// <summary>Locals declared together from one call with linked results: narrowing one narrows the others.</summary>
+        private sealed class Link
+        {
+            public Link(Symbol[] symbols, TypePack[] alternatives)
+            {
+                Symbols = symbols;
+                Alternatives = alternatives;
+            }
+
+            public readonly Symbol[] Symbols;
+            public readonly TypePack[] Alternatives;
+        }
+
+        private readonly List<Link> _links = new List<Link>();
+
+        private void LinkLocals(VarDeclStat s, TypePack values)
+        {
+            TypePack[] alternatives = values.Alternatives!;
+            var symbols = new Symbol[s.Names.Count];
+            for (int i = 0; i < symbols.Length; i++)
+            {
+                // a reassigned or annotated local no longer holds the call's value: no link
+                if (s.Names[i].Type != null || !_bind.Declarations.TryGetValue(s.Names[i].Name, out Symbol? sym) || _reassigned.Contains(sym)) return;
+                symbols[i] = sym;
+            }
+            _links.Add(new Link(symbols, alternatives));
+            // the locals start as the call's own slots, not widened ('"a" | "b"', not 'string'): tests can rule alternatives out
+            for (int i = 0; i < symbols.Length; i++)
+            {
+                TypeId slot = At(values, i);
+                if (slot != _types[symbols[i]]) _flow.Set(symbols[i], slot);
+            }
+        }
+
+        /// <summary>
+        /// After a condition narrowed <paramref name="output"/> from <paramref name="input"/>: the alternatives of each
+        /// link that still fit its narrowed locals narrow the other locals (<c>if not ok then</c> gives <c>why: Refusal</c>).
+        /// </summary>
+        private Flow FollowLinks(Flow output, Flow input)
+        {
+            if (_links.Count == 0 || output.Unreachable) return output;
+            foreach (Link link in _links)
+            {
+                bool changed = false;
+                foreach (Symbol s in link.Symbols)
+                    if (CurrentOf(s, output) != CurrentOf(s, input)) changed = true;
+                if (!changed) continue;
+                var kept = new List<TypePack>();
+                foreach (TypePack alt in link.Alternatives)
+                {
+                    bool fits = true;
+                    for (int i = 0; i < link.Symbols.Length && fits; i++)
+                        if (!Overlaps(At(alt, i), CurrentOf(link.Symbols[i], output))) fits = false;
+                    if (fits) kept.Add(alt);
+                }
+                if (kept.Count == 0 || kept.Count == link.Alternatives.Length) continue;
+                for (int i = 0; i < link.Symbols.Length; i++)
+                {
+                    TypeId current = CurrentOf(link.Symbols[i], output);
+                    var slots = new List<TypeId>();
+                    foreach (TypePack alt in kept) slots.Add(Meet(At(alt, i), current));
+                    TypeId narrowed = _t.Union(slots);
+                    if (narrowed != current) output.Set(link.Symbols[i], narrowed);
+                }
+            }
+            return output;
+        }
+
+        /// <summary>Whether some value has both types.</summary>
+        private bool Overlaps(TypeId a, TypeId b)
+        {
+            if (_t.IsAnyLike(a) || _t.IsAnyLike(b)) return true;
+            foreach (TypeId m in _t.MembersOf(_t.Resolve(a)))
+                if (_rel.IsAssignable(m, b)) return true;
+            foreach (TypeId m in _t.MembersOf(_t.Resolve(b)))
+                if (_rel.IsAssignable(m, a)) return true;
+            return false;
+        }
+
+        /// <summary>The narrower of two overlapping types (their common members).</summary>
+        private TypeId Meet(TypeId slot, TypeId current)
+        {
+            if (_rel.IsAssignable(slot, current)) return slot;
+            if (_rel.IsAssignable(current, slot)) return current;
+            var common = new List<TypeId>();
+            foreach (TypeId m in _t.MembersOf(_t.Resolve(slot)))
+                if (_rel.IsAssignable(m, current)) common.Add(m);
+            return common.Count == 0 ? current : _t.Union(common);
         }
 
         /// <summary><c>{...}</c> or <c>setmetatable({...}, mt)</c>: a new table whose fields the following code may add.</summary>
@@ -316,6 +459,11 @@ namespace Lluna.Checking
             else if (NumericKind(start) == TypeKind.Float || NumericKind(step) == TypeKind.Float) var = _t.Float;
             else var = _t.Number;
             if ((_t.IsAnyLike(start) || _t.IsAnyLike(step)) && var == _t.Integer) var = _t.Number; // unknown at compile time
+            // 'for t = start, limit do' over a measure ('Ticks'): the variable keeps the unit (plan §12.5)
+            if (IsMeasure(start) && (IsMeasure(limit) ? _t.Resolve(limit) == _t.Resolve(start) : !_t.IsAnyLike(limit)) &&
+                (s.Step == null || _t.Resolve(step) == _t.Resolve(start) ||
+                 (_t.Info(step).Kind == TypeKind.IntLiteral || _t.Info(step).Kind == TypeKind.FloatLiteral) && KeepsUnit(start, step)))
+                var = _t.Resolve(start);
             if (s.Variable.Type != null)
             {
                 TypeId annotated = _resolver.Resolve(s.Variable.Type);
@@ -416,20 +564,36 @@ namespace Lluna.Checking
             expected = MemberSlot(container, Text(field), field.Span, containerExpr);
             if (s.Method != null) self = container;
             // a new field of a module table ('function M.f(x)') gives no context: strict still wants typed parameters
-            TypeId context = IsPendingExpando(containerExpr, Text(field)) ? TypeId.None : expected;
-            TypeId fnType = Function(s.Body, context, self, s.Span);
+            bool pending = IsPendingExpando(containerExpr, Text(field));
+            TypeId context = pending ? TypeId.None : expected;
+            Symbol? owner = pending && _bind.References.TryGetValue(s.Path[0], out Reference root) ? root.Symbol : null;
+            TypeId fnType = Function(s.Body, context, self, s.Span, null, owner, owner != null ? Text(field) : null);
             CheckAssignable(fnType, expected, field.Span);
             RefineField(containerExpr, Text(field), fnType);
         }
 
         private void Return(ReturnStat s)
         {
-            if (_fn.Declared is TypePack declared)
+            if (_fn.Declared is TypePack linked && linked.Alternatives != null)
             {
-                TypePack values = List(s.Values, declared.Types, declared.Tail);
+                // linked results: the values are one of the alternatives, as a whole
+                TypePack values = List(s.Values, linked.Types, linked.Tail, forward: true);
+                if (values.Alternatives == null && LinkedValues(s.Values) is TypePack held) values = held; // 'return ok, why'
+                bool fits = values.Alternatives != null && _rel.IsPackAssignable(values, linked); // 'return move(x)'
+                foreach (TypePack alt in linked.Alternatives)
+                    if ((values.Count <= alt.Count || alt.HasTail || NilsAfter(values, alt.Count)) && _rel.IsPackAssignable(values, alt)) fits = true;
+                if (!fits)
+                    Error(2010, s.Span, "Function returns '" + _t.DisplayPack(values) + "' but is declared to return '" + _t.DisplayPack(linked) + "'.");
+            }
+            else if (_fn.Declared is TypePack declared)
+            {
+                TypePack values = List(s.Values, declared.Types, declared.Tail, forward: true);
                 int count = values.Count;
                 if (!declared.HasTail && count > declared.Count && !values.HasTail)
                     Error(2012, s.Span, "Wrong number of results: expected " + declared.Count + ", got " + count + ".");
+                else if (declared.Count > 0 && s.Values.Count == 1 && Unparen(s.Values[0]) is CallExpr call && IsVoid(values) &&
+                         !_rel.IsPackAssignable(values, declared))
+                    VoidUsed(call); // 'return log(x)' where results are expected
                 else if (!_rel.IsPackAssignable(values, declared))
                 {
                     bool reported = false;
@@ -451,7 +615,7 @@ namespace Lluna.Checking
             else if (_fn.Outer == null && !_moduleType.IsNone)
             {
                 // the host expects the chunk to return a given type (a script's hook table, plan §4.12)
-                TypePack values = List(s.Values, new[] { _moduleType }, TypeId.None);
+                TypePack values = List(s.Values, new[] { _moduleType }, TypeId.None, forward: true);
                 if (s.Values.Count == 0 && !values.HasTail) ModuleTypeMissing(s.Span);
                 else
                 {
@@ -464,7 +628,8 @@ namespace Lluna.Checking
             }
             else
             {
-                _fn.Returns.Add(List(s.Values, null, TypeId.None));
+                _fn.Returns.Add(List(s.Values, null, TypeId.None, forward: true));
+                if (_fn.Recursion is Recursion rec && Mentions(s.Values, rec)) _fn.Tainted.Add(_fn.Returns.Count - 1);
             }
             _flow.Unreachable = true;
         }
@@ -496,7 +661,9 @@ namespace Lluna.Checking
         // ------------------------------------------------------------------ narrowing (plan §4.11)
 
         /// <summary>The state in which <paramref name="cond"/> evaluated to <paramref name="truth"/>.</summary>
-        private Flow Narrow(Expr cond, bool truth, Flow input)
+        private Flow Narrow(Expr cond, bool truth, Flow input) => FollowLinks(NarrowCore(cond, truth, input), input);
+
+        private Flow NarrowCore(Expr cond, bool truth, Flow input)
         {
             switch (cond)
             {

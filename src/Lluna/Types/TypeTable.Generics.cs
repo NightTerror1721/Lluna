@@ -164,6 +164,74 @@ namespace Lluna.Types
             _incomplete.Clear();
         }
 
+        /// <summary>
+        /// <c>self</c> in the members of a class, interface or declared class (plan §12.1): a type parameter that a member
+        /// access replaces by the receiver's type (<see cref="SubstituteSelf"/>), so that a subclass gets itself.
+        /// </summary>
+        public TypeId SelfType { get; }
+
+        private TypeId _selfStandIn;
+
+        /// <summary>What <c>self</c> becomes on both sides when two structural types that mention it are compared.</summary>
+        internal TypeId SelfStandIn => _selfStandIn.IsNone ? (_selfStandIn = NewTypeParam("self")) : _selfStandIn;
+
+        /// <summary>Whether some member mentions <see cref="SelfType"/> (else nothing needs substituting).</summary>
+        public bool SelfUsed { get; set; }
+
+        /// <summary><paramref name="t"/> with <c>self</c> replaced by <paramref name="receiver"/>.</summary>
+        public TypeId SubstituteSelf(TypeId t, TypeId receiver)
+        {
+            if (!SelfUsed || t.IsNone || receiver.IsNone || !MentionsSelf(t)) return t;
+            return Substitute(t, new Dictionary<int, TypeId> { [SelfType.Index] = receiver });
+        }
+
+        /// <summary>Whether <paramref name="t"/> contains <c>self</c> outside classes and named aliases (which keep their own).</summary>
+        public bool MentionsSelf(TypeId t) => SelfUsed && MentionsSelf(t, 0);
+
+        private bool MentionsSelf(TypeId t, int depth)
+        {
+            if (t.IsNone || depth > 24) return false;
+            if (t == SelfType) return true;
+            TypeInfo info = Get(t.Index);
+            switch (info.Kind)
+            {
+                case TypeKind.Union: case TypeKind.Intersection: case TypeKind.Tuple:
+                    foreach (TypeId m in info.Members) if (MentionsSelf(m, depth + 1)) return true;
+                    return false;
+                case TypeKind.Array:
+                    return MentionsSelf(info.Element, depth + 1);
+                case TypeKind.Map:
+                    return MentionsSelf(info.Key, depth + 1) || MentionsSelf(info.Element, depth + 1);
+                case TypeKind.Shape:
+                    foreach (ShapeField f in info.Fields) if (MentionsSelf(f.Type, depth + 1)) return true;
+                    return MentionsSelf(info.Key, depth + 1) || MentionsSelf(info.Value, depth + 1);
+                case TypeKind.Func:
+                    foreach (FuncParam p in info.Params) if (MentionsSelf(p.Type, depth + 1)) return true;
+                    foreach (TypeId r in info.Results.Types) if (MentionsSelf(r, depth + 1)) return true;
+                    if (info.Results.Alternatives != null)
+                        foreach (TypePack alt in info.Results.Alternatives)
+                        {
+                            foreach (TypeId r in alt.Types) if (MentionsSelf(r, depth + 1)) return true;
+                            if (MentionsSelf(alt.Tail, depth + 1)) return true;
+                        }
+                    return MentionsSelf(info.VarargParam, depth + 1) || MentionsSelf(info.Results.Tail, depth + 1);
+                case TypeKind.Distinct when info.Int == ClassMarker:
+                    // the arguments of a generic class ('Pool<self>'), not the class's own members
+                    if (!info.Value.IsNone) foreach (TypeId m in info.Members) if (MentionsSelf(m, depth + 1)) return true;
+                    return false;
+                case TypeKind.Distinct:
+                    return MentionsSelf(info.Element, depth + 1); // type Id<T> = distinct T
+                case TypeKind.Deferred:
+                    foreach (TypeId m in info.Members) if (MentionsSelf(m, depth + 1)) return true;
+                    return false;
+                case TypeKind.Alias:
+                    if (!info.Key.IsNone) foreach (TypeId m in info.Members) if (MentionsSelf(m, depth + 1)) return true;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+
         /// <summary>Replaces type parameters by the types in <paramref name="map"/> (keyed by parameter index).</summary>
         public TypeId Substitute(TypeId t, IReadOnlyDictionary<int, TypeId> map)
         {
@@ -339,11 +407,61 @@ namespace Lluna.Types
                 ps[i] = new FuncParam(p.Name, pt, p.Optional);
             }
             TypeId vararg = Substitute(info.VarargParam, map, memo);
-            TypeId[] rs = SubstituteAll(info.Results.Types, map, memo, out bool rc);
-            TypeId tail = Substitute(info.Results.Tail, map, memo);
-            changed |= vararg != info.VarargParam || rc || tail != info.Results.Tail;
+            TypePack results = SubstitutePack(info.Results, map, memo, out bool rc);
+            changed |= vararg != info.VarargParam || rc;
             if (!changed && keepTypeParams == info.TypeParams) return TypeId.None;
-            return Func(ps, vararg, new TypePack(rs, tail), keepTypeParams);
+            return Func(ps, vararg, results, keepTypeParams);
+        }
+
+        private TypePack SubstitutePack(TypePack p, IReadOnlyDictionary<int, TypeId> map, Dictionary<int, TypeId> memo, out bool changed)
+        {
+            if (p.Alternatives != null)
+            {
+                var alts = new TypePack[p.Alternatives.Length];
+                changed = false;
+                for (int i = 0; i < alts.Length; i++)
+                {
+                    alts[i] = SubstitutePack(p.Alternatives[i], map, memo, out bool c);
+                    changed |= c;
+                }
+                return changed ? Linked(alts) : p;
+            }
+            TypeId[] rs = SubstituteAll(p.Types, map, memo, out bool rc);
+            TypeId tail = Substitute(p.Tail, map, memo);
+            changed = rc || tail != p.Tail;
+            return changed ? new TypePack(rs, tail) : p;
+        }
+
+        /// <summary>
+        /// Linked results (plan §12.3): one of <paramref name="alternatives"/> as a whole, e.g. <c>(true) | (false, Refusal)</c>.
+        /// The pack's own types merge them slot by slot (a missing value is nil).
+        /// </summary>
+        public TypePack Linked(TypePack[] alternatives)
+        {
+            if (alternatives.Length == 1) return alternatives[0];
+            int n = 0;
+            bool tail = false;
+            foreach (TypePack a in alternatives)
+            {
+                if (a.Count > n) n = a.Count;
+                if (a.HasTail) tail = true;
+            }
+            var types = new TypeId[n];
+            var at = new List<TypeId>();
+            for (int i = 0; i < n; i++)
+            {
+                at.Clear();
+                foreach (TypePack a in alternatives) at.Add(i < a.Count ? a.Types[i] : a.HasTail ? Optional(a.Tail) : Nil);
+                types[i] = Union(at);
+            }
+            TypeId tailType = TypeId.None;
+            if (tail)
+            {
+                at.Clear();
+                foreach (TypePack a in alternatives) at.Add(a.HasTail ? a.Tail : Nil);
+                tailType = Union(at);
+            }
+            return new TypePack(types, tailType, alternatives);
         }
 
         /// <summary>A generic function with its type parameters replaced (the result is not generic).</summary>
@@ -494,6 +612,9 @@ namespace Lluna.Types
                         foreach (TypeId m in ai.Members) Infer(p, m, candidates, depth + 1, contra);
                     }
                     return;
+                case TypeKind.Distinct:
+                    if (pi.Int == ClassMarker) InferClass(p, a, candidates, depth, contra);
+                    return;
                 case TypeKind.Func:
                     if (ai.Kind == TypeKind.Func)
                     {
@@ -513,6 +634,24 @@ namespace Lluna.Types
                             if (Get(Resolve(m).Index).Kind == TypeKind.Func) { Infer(p, m, candidates, depth + 1, contra); break; }
                     }
                     return;
+            }
+        }
+
+        /// <summary>
+        /// <c>Pool&lt;T&gt;</c> against <c>Pool&lt;Unit&gt;</c> or a class derived from it: the type arguments pair up.
+        /// </summary>
+        private void InferClass(TypeId p, TypeId a, Dictionary<int, List<TypeId>> candidates, int depth, bool contra)
+        {
+            TypeId declaration = ClassDeclaration(p);
+            for (int guard = 0; guard < 256 && !a.IsNone && IsClass(a); guard++)
+            {
+                if (ClassDeclaration(a) == declaration)
+                {
+                    TypeId[] wanted = ClassArguments(p), given = ClassArguments(a);
+                    for (int i = 0; i < wanted.Length && i < given.Length; i++) Infer(wanted[i], given[i], candidates, depth + 1, contra);
+                    return;
+                }
+                a = ClassBase(a);
             }
         }
 

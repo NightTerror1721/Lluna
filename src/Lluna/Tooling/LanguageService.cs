@@ -135,6 +135,96 @@ namespace Lluna.Tooling
             return null;
         }
 
+        /// <summary>
+        /// The documentation of what is at <paramref name="offset"/> (the <c>---</c> lines above its declaration, here or in
+        /// a declaration file), then <c>@deprecated: note</c> when it is deprecated; null when there is neither (plan §12.5).
+        /// </summary>
+        public static string? Documentation(CompileResult r, int offset)
+        {
+            CheckResult? check = r.Check;
+            SourceText src = r.Tree.Source;
+            string? doc = null, deprecated = null;
+            if (TrySymbolAt(r, offset, out Symbol symbol, out NameNode name))
+            {
+                bool type = IsTypeName(r, name);
+                string? key = type ? "T:" + symbol.Name
+                    : symbol.Kind == SymbolKind.FreeGlobal || symbol.Kind == SymbolKind.DeclaredGlobal ? "G:" + symbol.Name : null;
+                bool documented = symbol.Kind != SymbolKind.Parameter && symbol.Kind != SymbolKind.VarargParameter && symbol.Kind != SymbolKind.ForVariable;
+                if (documented && symbol.Declaration != null) doc = src.DocCommentBefore(symbol.Declaration.Span.Start);
+                if (key != null && check != null)
+                {
+                    doc ??= check.DocOf(key);
+                    deprecated = check.DeprecationOf(key);
+                }
+            }
+            else if (check != null)
+            {
+                FieldExpr? field = FindField(r, offset);
+                string? member = null;
+                Expr? target = null;
+                if (field != null)
+                {
+                    member = src.ToString(field.Name.Span);
+                    target = field.Target;
+                }
+                else
+                {
+                    var finder = new Finder(n => n is CallExpr c && c.Method != null && Contains(c.Method.Span, offset));
+                    finder.Walk(r.Tree.Root);
+                    if (finder.Found is CallExpr call)
+                    {
+                        member = src.ToString(call.Method!.Span);
+                        target = call.Callee;
+                    }
+                }
+                if (member == null || target == null) return null;
+                foreach (string key in MemberKeys(r, check, target, member))
+                {
+                    doc ??= check.DocOf(key);
+                    deprecated ??= check.DeprecationOf(key);
+                    if (doc != null) break;
+                }
+            }
+            if (doc == null && deprecated == null) return null;
+            if (deprecated == null) return doc;
+            string note = "@deprecated" + (deprecated.Length > 0 ? ": " + deprecated : "");
+            return doc == null ? note : doc + "\n\n" + note;
+        }
+
+        /// <summary>The keys that may document <c>target.member</c>: its global path, then its class and their bases.</summary>
+        private static List<string> MemberKeys(CompileResult r, CheckResult check, Expr target, string member)
+        {
+            var keys = new List<string>();
+            if (GlobalPath(r, target) is string path) keys.Add("G:" + path + "." + member);
+            if (target is NameExpr n && TypeSymbolOrGlobal(r, n)) keys.Add("M:" + r.Tree.Source.ToString(n.Name.Span) + "#" + member);
+            if (check.ExpressionTypes.TryGetValue(target, out TypeId t))
+            {
+                TypeTable table = check.Table;
+                TypeId at = table.ClassDeclaration(table.RemoveNil(t));
+                for (int guard = 0; guard < 64 && !at.IsNone; guard++)
+                {
+                    keys.Add("M:" + (table[at].Text ?? "") + "#" + member);
+                    at = table.ClassDeclaration(table.ClassBase(at));
+                }
+            }
+            return keys;
+        }
+
+        /// <summary>The dotted path of <c>a.b.c</c> whose root is a global; null otherwise.</summary>
+        private static string? GlobalPath(CompileResult r, Expr e)
+        {
+            if (e is NameExpr n)
+                return r.Binding != null && r.Binding.References.TryGetValue(n.Name, out Reference re)
+                    && (re.Symbol.Kind == SymbolKind.FreeGlobal || re.Symbol.Kind == SymbolKind.DeclaredGlobal) ? re.Symbol.Name : null;
+            if (e is FieldExpr f && GlobalPath(r, f.Target) is string p) return p + "." + r.Tree.Source.ToString(f.Name.Span);
+            return null;
+        }
+
+        /// <summary>Whether a name is a class or another type of this file or a global (<c>Unit.find</c>: its static members).</summary>
+        private static bool TypeSymbolOrGlobal(CompileResult r, NameExpr n) =>
+            r.Binding != null && r.Binding.References.TryGetValue(n.Name, out Reference re)
+            && (re.Symbol.Kind == SymbolKind.FreeGlobal || re.Symbol.Kind == SymbolKind.DeclaredGlobal || TypeSymbol(r, re.Symbol.Name, out _));
+
         /// <summary>Where the variable at <paramref name="offset"/> is declared in this file, or null (globals, parameters of the library).</summary>
         public static TextSpan? Definition(CompileResult r, int offset)
         {

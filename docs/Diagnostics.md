@@ -74,6 +74,10 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2015 | E | Value of type '{0}' is not iterable (a for-in loop needs an iterator function). |
 | LN2016 | E | '{0}' takes no 'self': write '{1}.{0}(...)'. |
 | LN2017 | E | The file must return a value of type '{0}' (its host expects one). (`Compile(source, kind, moduleType)`, CLI `--expect`: a script's hook table. Its returns are checked against the type, so a misspelt hook is LN2007, also in a table built step by step or a class instance: "'{0}' is not in type '{1}' (the host expects one: a misspelt name?)".) |
+| LN2018 | E | 'void' is only a result type (after ':' of a function); for a value that may be missing, write T?. (v0.8: `void` = `()`, the empty result list; also in function types `(x: T) -> void`. A user type named `void` keeps its meaning.) |
+| LN2019 | E | '{0}' returns nothing (void): its value cannot be used. (A call whose results are `()` used as a value: `local x = f()`, `g(f())` as a lone argument, `f() + 1`, `return f()` in a function with results. `return f()` in a `void` function and statement calls are fine.) |
+| LN2020 | E | Cannot infer the results of recursive function '{0}': every return uses its own result. Write them: 'function {0}(...): T'. (Strict files infer the results of a recursive function without written results from its returns that do not call it; LN2020 when each return does.) |
+| LN2021 | E | The type 'self' is only valid in the instance members of a class, interface or declared class. (`self` as a type is the receiver's type, resolved at each access: `Pool<T>:add(x: T): self` returns `Pool<integer>` on a `Pool<integer>`, a subclass on a subclass.) |
 | LN2101 | E | Integer literal {0} is not a member of enum '{1}'. |
 | LN2102 | E | String literal "{0}" is not assignable to '{1}'. |
 | LN2103 | E | 'float' value used where 'integer' is required (use math.tointeger or //). |
@@ -89,6 +93,7 @@ LN1017–LN1019 and LN1026–LN1029 are the errors Lua 5.5's compiler reports af
 | LN2305 | E | Variable '{0}' needs a type annotation or an initial value (strict mode). |
 
 L2 modes: `--!strict` (default in `.lluna`) reports LN2301, LN2305, LN3001 and nil safety (LN2201). `--!nonstrict` is Luau-like: unannotated locals and results are `any`, untyped parameters optional, `{}` is `table`, nil fits every type, strings allowed in arithmetic. `--!nocheck` and `.lua` files skip checking. `--!strictIndex` makes `a[i]`/`m[k]` reads `T?`. Library functions marked `@intrinsic` (assert, ipairs, pairs, next, select, setmetatable, table.insert/remove/unpack) are typed by the checker (their types depend on the argument's kind).
+L8 (v0.8): `void` results (LN2018, LN2019); results inferred also for recursive functions (LN2020); `self` type (LN2021); linked results `(true) | (false, Refusal)`: a return that fits no alternative is LN2010, and a test of one of the locals declared from such a call narrows the others; a numeric `distinct` keeps its type through unary `-` and `math.*` functions that map a number type to itself (`abs`, `max`, `min`…) when every argument has it, and a numeric `for` over it; an integer unit with a float (`t * 0.5`, a float step) gives a float.
 L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are not fields), LN4202 (strict only, when a result needs the parameter) and LN4203; type-parameter constraints at use sites are checked after all aliases resolve. `distinct` values mix only through `as` (LN2302 when the base does not fit).
 
 ## LN3xxx — names and modules
@@ -110,6 +115,7 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN3014 | E | Class '{0}' of another module is not reachable at run time: {1}. (`extends`/`is` reach it as a field of the module's value through the top-level `require` local: "it is not in the table its module returns", "'m' is assigned or shadowed in this file".) |
 | LN3015 | W | Unknown attribute '@{0}'. (Built in: `@flags`, `@final`, `@intrinsic`; reserved: `@deprecated`, `@inline`; others need a host `IAttributeHandler`.) |
 | LN3016 | E | Attribute '@{0}' only applies to {1}. |
+| LN3017 | W | '{0}' is deprecated: {1}. (v0.8: each use of a declaration marked `@deprecated("note")`: globals, `declare function` paths, types (aliases, interfaces, classes, enums; a class's or enum's value too), class/interface/declared-class members (also inherited, also as `c["p"]`), module fields and local functions. The note is the attribute's first string argument; without one the message ends after "deprecated". Members take only `@deprecated`. A name the file declares again hides the environment's note. Not followed across `require` nor written by `build --declarations`.) |
 
 ## LN4xxx — classes, interfaces, enums, generics
 | Code | Sev | Message |
@@ -149,7 +155,7 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4202 | E | Cannot infer type argument '{0}': give it with '::<...>'. |
 | LN4203 | E | Generic type '{0}' expects {1} type arguments, got {2}. (Calls: "Generic function '{0}' …"; a non-generic function given `::<...>`: "Function '{0}' is not generic: …".) |
 | LN4204 | E | An interface can only extend table types, not '{0}'. |
-| LN4205 | E | '{0}' needs a table type, got '{1}'. (Partial, Required, Readonly, Pick, Omit.) |
+| LN4205 | E | '{0}' needs a table type, got '{1}'. (Partial, Required, Readonly, Pick, Omit, Values; v0.8 `ReturnType`/`Parameters`: "'{0}' needs a function type, got '{1}'." `Parameters` of `fun(...: T)` is `T[]`; with fixed parameters too, only the fixed ones.) |
 | LN4206 | E | Interface '{0}' incorrectly extends '{1}': property '{2}' has type '{3}', not '{4}'. (Two bases: "cannot extend both '{1}' and '{2}' …".) |
 
 ## LN5xxx — generic lints (off unless enabled: `LlunaOptions.GenericLints`, CLI `--lint`; LN5004 with `RemovedGlobals`, CLI `--remove`)
@@ -159,6 +165,7 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN5002 | W | Comparison of a value with itself. (The same variable or field path on both sides of `==`, `~=`, `<`…; not for floats, numbers or unknown types: `x ~= x` is the NaN test.) |
 | LN5003 | W | Unreachable code. (After `break`, `goto`, `error(...)` or an `if` whose every branch ends so, until a label.) |
 | LN5004 | E | '{0}' is not available here (the host removes it). (A read of a global or field the host's sandbox removes, e.g. `io`, `math.random`, also as `_G.io`, `_ENV["io"]`, `math["random"]` or `require("io")`; `.lluna` files, checked or not. Cannot be suppressed. A value copied to a local is not followed: the run-time sandbox enforces.) |
+| LN5005 | W | '{0}' is exported without written results: write them (': void' when it returns nothing). (Option `WrittenResults`, CLI `--written-results`, not part of `--lint`: a function of the table the chunk returns, a global function or a public method of an exported class whose results are inferred. For API files read by others.) |
 
 ## LN9xxx — limits and internal
 | Code | Sev | Message |

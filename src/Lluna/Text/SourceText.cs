@@ -53,6 +53,33 @@ namespace Lluna.Text
         /// <summary>Byte offset where 1-based <paramref name="line"/> starts.</summary>
         public int GetLineStart(int line) => LineStarts[line - 1];
 
+        /// <summary>
+        /// The <c>---</c> comment lines just above the line of <paramref name="position"/> (attribute lines between them
+        /// are skipped), without the dashes; null when there are none. Editors show it as the documentation (plan §12.5).
+        /// </summary>
+        public string? DocCommentBefore(int position)
+        {
+            if (position < 0 || position > _bytes.Length) return null;
+            int line = GetLinePosition(position).Line;
+            var lines = new List<string>();
+            for (int l = line - 1; l >= 1; l--)
+            {
+                int start = GetLineStart(l), end = l < LineCount ? GetLineStart(l + 1) : _bytes.Length;
+                string text = Encoding.UTF8.GetString(_bytes, start, end - start).Trim();
+                if (text.StartsWith("---", StringComparison.Ordinal) && !text.StartsWith("----", StringComparison.Ordinal))
+                {
+                    text = text.Substring(3);
+                    lines.Add(text.StartsWith(" ", StringComparison.Ordinal) ? text.Substring(1) : text);
+                    continue;
+                }
+                if (text.StartsWith("@", StringComparison.Ordinal) && lines.Count == 0) continue;
+                break;
+            }
+            if (lines.Count == 0) return null;
+            lines.Reverse();
+            return string.Join("\n", lines);
+        }
+
         private int[] LineStarts => _lineStarts ??= ComputeLineStarts(_bytes);
 
         private static int[] ComputeLineStarts(byte[] bytes)

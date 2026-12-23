@@ -117,9 +117,24 @@ namespace Lluna.Types
         {
             Types = types;
             Tail = tail;
+            Alternatives = null;
+        }
+
+        /// <summary>Linked results (see <see cref="TypeTable.Linked"/>): <paramref name="types"/> and <paramref name="tail"/> are their merge.</summary>
+        internal TypePack(TypeId[] types, TypeId tail, TypePack[] alternatives)
+        {
+            Types = types;
+            Tail = tail;
+            Alternatives = alternatives;
         }
 
         public readonly TypeId[] Types;
+
+        /// <summary>
+        /// Linked results <c>(true) | (false, Refusal)</c> (plan §12.3): one of these packs, as a whole. <see cref="Types"/>
+        /// and <see cref="Tail"/> merge them slot by slot (what code that does not follow the link sees); null otherwise.
+        /// </summary>
+        public readonly TypePack[]? Alternatives;
 
         /// <summary>Type of any further values (<c>...: T</c>); None when the pack has a fixed length.</summary>
         public readonly TypeId Tail;
@@ -195,6 +210,7 @@ namespace Lluna.Types
             Boolean = parent.Boolean; Integer = parent.Integer; Float = parent.Float; Number = parent.Number;
             String = parent.String; Table = parent.Table; Function = parent.Function; Thread = parent.Thread;
             Userdata = parent.Userdata; True = parent.True; False = parent.False; AnyPack = parent.AnyPack;
+            SelfType = parent.SelfType; SelfUsed = parent.SelfUsed;
         }
 
         /// <summary>Forbids further changes, so that layered tables can share this one (also across threads).</summary>
@@ -223,6 +239,7 @@ namespace Lluna.Types
             True = BoolLiteral(true);
             False = BoolLiteral(false);
             AnyPack = new TypePack(System.Array.Empty<TypeId>(), Any);
+            SelfType = Add(new TypeInfo(TypeKind.TypeParam) { Text = "self" }, null);
         }
 
         public TypeId Any { get; }
@@ -282,6 +299,7 @@ namespace Lluna.Types
                 TypeInfo info = Get(id.Index);
                 if (info.Kind == TypeKind.TypeParam) id = Resolve(info.Element.IsNone ? Unknown : info.Element);
                 else if (info.Kind == TypeKind.Distinct && !info.Bool) id = info.Element.IsNone ? Unknown : Resolve(info.Element); // a class still resolving
+                else if (info.Kind == TypeKind.Deferred && info.Text == "NonNil" && info.Members.Length == 1) id = RemoveNil(Behaviour(info.Members[0])); // T's constraint without nil
                 else if (info.Kind == TypeKind.Deferred) id = info.Text == "keyof" ? String : Unknown;
                 else break;
             }
@@ -344,6 +362,8 @@ namespace Lluna.Types
             if (typeParams.Length > 0) key.Append('<').Append(Join(typeParams)).Append('>');
             foreach (FuncParam p in parameters) key.Append(p.Name?.Length ?? -1).Append('#').Append(p.Name).Append(p.Optional ? '?' : ':').Append(p.Type.Index).Append(',');
             key.Append("..").Append(varargParam.Index).Append("->").Append(Join(results.Types)).Append("..").Append(results.Tail.Index);
+            if (results.Alternatives != null)
+                foreach (TypePack alt in results.Alternatives) key.Append('|').Append(Join(alt.Types)).Append("..").Append(alt.Tail.Index);
             // parameter names only document (relations ignore them) but they are part of the key so messages show the right ones
             return Add(new TypeInfo(TypeKind.Func) { Params = parameters, VarargParam = varargParam, Results = results, TypeParams = typeParams },
                 key.ToString());
@@ -724,7 +744,19 @@ namespace Lluna.Types
 
         private string DisplayPack(TypePack pack, int depth)
         {
-            if (pack.Count == 0 && !pack.HasTail) return "()";
+            if (pack.Alternatives != null)
+            {
+                var alts = new StringBuilder();
+                foreach (TypePack alt in pack.Alternatives)
+                {
+                    if (alts.Length > 0) alts.Append(" | ");
+                    string one = DisplayPack(alt, depth);
+                    alts.Append(one.StartsWith("(", StringComparison.Ordinal) && one.EndsWith(")", StringComparison.Ordinal) && alt.Count + (alt.HasTail ? 1 : 0) != 1 ? one
+                        : alt.Count == 0 && !alt.HasTail ? "()" : "(" + one + ")");
+                }
+                return alts.ToString();
+            }
+            if (pack.Count == 0 && !pack.HasTail) return "void";
             if (pack.Count == 1 && !pack.HasTail) return Display(pack.Types[0], depth);
             var sb = new StringBuilder("(");
             for (int i = 0; i < pack.Count; i++) sb.Append(i > 0 ? ", " : "").Append(Display(pack.Types[i], depth));
