@@ -291,12 +291,61 @@ print(table.concat(c.log, "",""), c.n, #A.new().log, C.new(1) is B)
             Assert.That(Run(src), Is.EqualTo("1\ttrue\n"));
         }
 
+        [Test]
+        public void CheckedRangesRaiseOutsideTheirBounds()
+        {
+            const string src = @"type Skill = integer range 0 .. 255
+type Temp = number range -40 .. 50.5
+local function f(s: Skill, t: Temp?): integer return s end
+local function g(v: any): Skill return v as Skill end
+local function fails(fn: any, ...: any): string
+  local ok, e = pcall(fn, ...)
+  return (string.gsub(tostring(e), '^[^ ]*:%d+: ', ''))
+end
+print(f(0, nil), f(255, -40), g(7))
+print(fails(f, 256))
+print(fails(f, 1, 60))
+print(fails(f, 1.5))
+print(fails(g, -1))
+";
+            var options = new LlunaOptions { CheckedMode = true };
+            Assert.That(Run(Encoding.UTF8.GetBytes(src), "t.lluna", options), Is.EqualTo(
+                "0\t255\t7\n" +
+                "bad argument #1 to 'f' (Skill expected, got 256)\n" +
+                "bad argument #2 to 'f' ((number range -40 .. 50.5)? expected, got 60)\n" +
+                "bad argument #1 to 'f' (Skill expected, got number)\n" +
+                "cast to 'Skill' failed (got number)\n"));
+        }
+
+        [Test]
+        public void SugarHelpersEvaluateOnce()
+        {
+            Assert.That(Run(@"local calls = 0
+local function get(): { a: { b: integer, m: fun(self: any, n: integer): integer, end: integer }? }?
+  calls += 1
+  return { a = { b = 2, m = function(self, n) return self.b + n end, end = 5 } }
+end
+local function none(): { a: { b: integer }? }? calls += 1 return nil end
+print(get()?.a?.b, get()?.a?:m(1), none()?.a?.b, calls)
+local function flag(): boolean? calls += 1 return false end
+local v = flag() ?? true
+print(v, calls)
+local function pt(): { x: integer, y: integer } calls += 1 return { x = 1, y = 2 } end
+local { x, y } = pt()
+print(x, y, calls)
+local o = { [""end""] = function(self: any, n: integer): integer return n * 2 end }
+local function obj(): any calls += 1 return o end
+print(obj():end(4), calls)
+"), Is.EqualTo("2\t3\tnil\t3\nfalse\t4\n1\t2\t5\n8\t6\n"));
+        }
+
         [TestCase("classes.lluna")]
         [TestCase("enums.lluna")]
         [TestCase("types-generics.lluna")]
         [TestCase("types-squads.lluna")]
         [TestCase("second-round.lluna")]
         [TestCase("third-round.lluna")]
+        [TestCase("fourth-round.lluna")]
         public void GoldensRun(string name)
         {
             string path = Path.Combine(RepoPaths.Root, "tests", "golden", name);

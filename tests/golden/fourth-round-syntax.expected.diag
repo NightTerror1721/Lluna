@@ -1,0 +1,6 @@
+fourth-round-syntax.lluna:3:11: error LN1038: Cannot mix '??' with 'and'/'or' without parentheses: write '(a ?? b) or c' or 'a ?? (b or c)'.
+fourth-round-syntax.lluna:4:1: error LN1039: An optional chain ('?.') cannot be assigned to.
+fourth-round-syntax.lluna:5:18: error LN1037: Empty '{}' in an interpolated string: write '\{' for a brace.
+fourth-round-syntax.lluna:6:7: error LN1040: A destructuring 'local { … }' needs at least one name.
+fourth-round-syntax.lluna:7:16: error LN1040: A destructuring 'local { … } = e' takes exactly one value.
+fourth-round-syntax.lluna:9:1: error LN1010: Expected '}' to end the expression in the interpolated string, found <eof>.

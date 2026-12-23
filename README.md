@@ -36,6 +36,10 @@ members), `---` documentation in hovers and the opt-in lint LN5005 (`--written-r
 L9 (v0.9): `is` for shapes, interfaces, arrays, maps, tuples and host classes (`@typetest`), `match … when … else … end`
 (exhaustive over unions and enums, LN4107), parameter defaults (`n: integer = 1`), `continue`, compound assignment
 (`+= -= *= /= //= %= ^= ..=`), `x as T` checked at run time in checked mode, and inferred results for class methods.
+L10 (v0.10): optional chains (`a?.b`, `a?.[k]`, `a?:m()`) and `a ?? b` without closures, short functions
+(`(x) => x * 2`), interpolated strings (`` `n = {n}` ``), destructuring (`local { x, y } = pos`), reserved words as
+field names (`t.end`), `@record` classes (`P.new { x = 1 }`) and number ranges (`type Skill = integer range 0 .. 255`,
+literals checked at compile time, parameters and casts at run time in checked mode).
 
 ## CLI
 ```

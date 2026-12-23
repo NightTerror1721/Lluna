@@ -29,6 +29,9 @@ namespace Lluna.Emit
             public string Name { get; }
             public string? BaseName { get; }
             public string Defaults = "";
+
+            /// <summary>The instance fields' defaults, lowered (name → value), in declaration order.</summary>
+            public readonly List<KeyValuePair<string, string>> DefaultValues = new List<KeyValuePair<string, string>>();
         }
 
         private ClassCtx? _class;
@@ -85,7 +88,7 @@ namespace Lluna.Emit
             _class = ctx;
             try
             {
-                ctx.Defaults = Defaults(c);
+                ctx.Defaults = Defaults(c, ctx.DefaultValues);
                 Header(c, ctx);
                 MemberNode? ctor = null;
                 foreach (MemberNode m in c.Members)
@@ -94,7 +97,7 @@ namespace Lluna.Emit
                     Member(m, ctx, m == ctor);
                 }
                 // the class's 'end': the default constructor when none is written
-                Replace(c.Span.End - 3, c.Span.End, ctor == null ? DefaultConstructor(ctx) : ";");
+                Replace(c.Span.End - 3, c.Span.End, ctor != null ? ";" : IsRecord(c) ? RecordConstructor(ctx) : DefaultConstructor(ctx));
             }
             finally
             {
@@ -103,7 +106,7 @@ namespace Lluna.Emit
         }
 
         /// <summary>Field defaults as assignments (<c> self.hp = 0</c>), in declaration order, lowered.</summary>
-        private string Defaults(ClassDecl c)
+        private string Defaults(ClassDecl c, List<KeyValuePair<string, string>> values)
         {
             var sb = new StringBuilder();
             foreach (MemberNode m in c.Members)
@@ -117,6 +120,7 @@ namespace Lluna.Emit
                     continue;
                 }
                 sb.Append(" self.").Append(Text(m.Name!)).Append(" = ").Append(value.Trim());
+                values.Add(new KeyValuePair<string, string>(Text(m.Name!), value.Trim()));
             }
             return sb.ToString();
         }
@@ -184,6 +188,36 @@ namespace Lluna.Emit
         /// <summary><c>function C.new(...)</c>: the instance with its final metatable, initialised by <c>C.__init</c>.</summary>
         private string NewFunction(ClassCtx ctx) =>
             "function " + ctx.Name + ".new(...) local self = " + G("setmetatable") + "({}, " + ctx.Name + ") " + ctx.Name + ".__init(self, ...) return self end";
+
+        private bool IsRecord(ClassDecl c)
+        {
+            foreach (AttributeNode a in c.Attributes)
+                if (Text(a.Name) == "record") return true;
+            return false;
+        }
+
+        /// <summary>
+        /// A <c>@record</c> class's <c>new(fields)</c> (plan §12.6 D7): each instance field from the table, its default when
+        /// the table has none; a base record initialises its own fields from the same table.
+        /// </summary>
+        private string RecordConstructor(ClassCtx ctx)
+        {
+            string n = ctx.Name;
+            var sb = new StringBuilder("function ").Append(n).Append(".__init(self, t) if t == nil then t = {} end");
+            if (ctx.BaseName != null) sb.Append(' ').Append(ctx.BaseName).Append(".__init(self, t)");
+            foreach (MemberNode m in ctx.Decl.Members)
+            {
+                if (m.Kind != MemberKind.Field || (m.Modifiers & Modifiers.Static) != 0 || m.Name == null) continue;
+                string field = Text(m.Name);
+                string? value = null;
+                foreach (var d in ctx.DefaultValues)
+                    if (d.Key == field) value = d.Value;
+                if (value == null) sb.Append(" self.").Append(field).Append(" = t.").Append(field);
+                else sb.Append(" if t.").Append(field).Append(" == nil then self.").Append(field).Append(" = ").Append(value)
+                       .Append(" else self.").Append(field).Append(" = t.").Append(field).Append(" end");
+            }
+            return sb.Append(" end ").Append(NewFunction(ctx)).ToString();
+        }
 
         private string DefaultConstructor(ClassCtx ctx)
         {

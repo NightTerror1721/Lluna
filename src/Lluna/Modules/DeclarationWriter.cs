@@ -279,6 +279,7 @@ namespace Lluna.Modules
                     case TypeKind.FloatLiteral: return TypeTable.FormatFloat(info.Float);
                     case TypeKind.StringLiteral: return EnumLayout.Quote(info.Text!);
                     case TypeKind.TypeParam: return info.Text ?? "any";
+                    case TypeKind.Range: return Text(info.Element, false, depth + 1) + " range " + Text(info.Members[0], false, depth + 1) + " .. " + Text(info.Members[1], false, depth + 1);
                     case TypeKind.Alias:
                         if (!info.Key.IsNone && info.Members.Length > 0 && _names.TryGetValue(info.Key.Index, out string? generic))
                             return generic + "<" + List(info.Members, depth) + ">";
@@ -375,7 +376,7 @@ namespace Lluna.Modules
                 string s = Text(t, false, depth + 1);
                 if (_names.ContainsKey(t.Index)) return s;
                 TypeKind k = _t[_t.Resolve(t)].Kind;
-                return k == TypeKind.Union || k == TypeKind.Intersection || k == TypeKind.Func ? "(" + s + ")" : s;
+                return k == TypeKind.Union || k == TypeKind.Intersection || k == TypeKind.Func || k == TypeKind.Range ? "(" + s + ")" : s;
             }
         }
     }

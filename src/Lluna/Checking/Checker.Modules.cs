@@ -40,7 +40,7 @@ namespace Lluna.Checking
             if (_modules == null) return;
             foreach (Stat s in root.Statements)
             {
-                if (!(s is VarDeclStat v) || v.IsGlobal || v.Names.Count != 1 || v.Values.Count != 1 || !(v.Values[0] is CallExpr c)) continue;
+                if (!(s is VarDeclStat v) || v.IsGlobal || v.IsPattern || v.Names.Count != 1 || v.Values.Count != 1 || !(v.Values[0] is CallExpr c)) continue;
                 ModuleInfo? info = Required(c);
                 if (info == null) continue;
                 _resolver.Modules[Text(v.Names[0].Name)] = info;

@@ -44,6 +44,9 @@ namespace Lluna.Emit
         private readonly Dictionary<Symbol, EnumLayout> _enums = new Dictionary<Symbol, EnumLayout>();
         private readonly HashSet<Symbol> _enumValues = new HashSet<Symbol>();
 
+        /// <summary>The file's types (null without them: <c>--!nocheck</c>, or a caller that passes none).</summary>
+        private CheckResult? _check;
+
         private Lowering(SyntaxTree tree, BindResult bind, DiagnosticBag diagnostics)
         {
             _tree = tree;
@@ -55,10 +58,10 @@ namespace Lluna.Emit
         /// <summary>The edits for <paramref name="tree"/>, in no particular order and never overlapping.</summary>
         public static List<Edit> Lower(SyntaxTree tree, BindResult bind, DiagnosticBag diagnostics,
             IReadOnlyDictionary<IsExpr, IsTest[]>? isTests = null, IReadOnlyDictionary<string, EnumLayout>? hostEnums = null,
-            IReadOnlyDictionary<ClassDecl, string>? baseExpressions = null, CheckResult? checkedMode = null)
+            IReadOnlyDictionary<ClassDecl, string>? baseExpressions = null, CheckResult? checkedMode = null, CheckResult? check = null)
         {
             var l = new Lowering(tree, bind, diagnostics)
-                { _isTests = isTests, _hostEnums = hostEnums, _baseExpressions = baseExpressions, _checked = checkedMode };
+                { _isTests = isTests, _hostEnums = hostEnums, _baseExpressions = baseExpressions, _checked = checkedMode, _check = check ?? checkedMode };
             l.Run();
             return l._edits;
         }
@@ -128,6 +131,11 @@ namespace Lluna.Emit
                     CompoundAssignment(s);
                     break;
                 case CallStat s:
+                    if (OptionalChain.Has(s.Call))
+                    {
+                        Chain(s.Call, statement: true);
+                        break;
+                    }
                     if (s.Call is CallExpr sc && SuperCall(sc, statement: true)) break;
                     if (!CallStatement(s)) Expr(s.Call);
                     break;
@@ -176,7 +184,8 @@ namespace Lluna.Emit
                     Nested(s.Body.Body);
                     break;
                 case VarDeclStat s:
-                    Exprs(s.Values);
+                    if (s.IsPattern) Pattern(s);
+                    else Exprs(s.Values);
                     break;
                 case ReturnStat s:
                     Exprs(s.Values);
@@ -207,22 +216,44 @@ namespace Lluna.Emit
                     else if (_class?.BaseName != null && IsSuper(n)) Replace(n.Span, _class.BaseName);
                     return;
                 case FieldExpr f:
+                    if (OptionalChain.Has(f))
+                    {
+                        Chain(f, statement: false);
+                        return;
+                    }
                     if (EnumConstant(f)) return;
                     Expr(f.Target);
+                    KeywordField(f);
                     return;
                 case IndexExpr x:
+                    if (OptionalChain.Has(x))
+                    {
+                        Chain(x, statement: false);
+                        return;
+                    }
                     Expr(x.Target);
                     Expr(x.Key);
                     return;
                 case CallExpr c:
+                    if (OptionalChain.Has(c))
+                    {
+                        Chain(c, statement: false);
+                        return;
+                    }
                     if (IsAssertNever(c))
                     {
                         if (!NeverCheck(c)) Replace(c.Span, "nil"); // never returns: a compile-time check only
                         return;
                     }
-                    if (EnumMethod(c) || SuperCall(c, statement: false)) return;
+                    if (EnumMethod(c) || SuperCall(c, statement: false) || KeywordMethod(c)) return;
                     Expr(c.Callee);
                     Exprs(c.Arguments);
+                    return;
+                case FunctionExpr f when f.IsArrow:
+                    Arrow(f);
+                    return;
+                case TemplateExpr te:
+                    Template(te);
                     return;
                 case FunctionExpr f:
                     ParamChecks(f.Body, "anonymous function");
@@ -231,9 +262,13 @@ namespace Lluna.Emit
                 case TableExpr t:
                     foreach (TableField f in t.Fields)
                     {
+                        if (f.Name != null && IsKeyword(f.Name)) Replace(f.Name.Span, KeywordKey(Text(f.Name)));
                         Expr(f.Key);
                         Expr(f.Value);
                     }
+                    return;
+                case BinaryExpr b when b.Op == TokenKind.QuestionQuestion:
+                    Coalesce(b);
                     return;
                 case BinaryExpr b:
                     Expr(b.Left);

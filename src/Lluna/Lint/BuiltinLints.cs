@@ -123,6 +123,7 @@ namespace Lluna.Lint
                         if (!(target is EnumDecl)) NotHere(a, attr, "an enum");
                         continue;
                     case "final":
+                    case "record":
                         if (!(target is ClassDecl)) NotHere(a, attr, "a class");
                         continue;
                     case "intrinsic":
@@ -155,8 +156,8 @@ namespace Lluna.Lint
                 {
                     string attr = _c.Text(a.Name);
                     if (attr == "deprecated") continue;
-                    if (attr == "flags" || attr == "final" || attr == "intrinsic" || attr == "inline" || attr == "typetest")
-                        NotHere(a, attr, attr == "flags" ? "an enum" : attr == "final" ? "a class" : attr == "typetest" ? "a 'declare function' of a host declaration file" : "a declaration or function statement");
+                    if (attr == "flags" || attr == "final" || attr == "record" || attr == "intrinsic" || attr == "inline" || attr == "typetest")
+                        NotHere(a, attr, attr == "flags" ? "an enum" : attr == "final" || attr == "record" ? "a class" : attr == "typetest" ? "a 'declare function' of a host declaration file" : "a declaration or function statement");
                     else _c.Report(3015, Severity.Warning, a.Name.Span, "Unknown attribute '@" + attr + "' (members take only '@deprecated').");
                 }
         }

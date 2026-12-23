@@ -30,11 +30,22 @@ namespace Lluna.Syntax
 
         // Lluna compound assignment (lexed only in Lluna files: none is a Lua token sequence that a program can use).
         PlusEqual, MinusEqual, StarEqual, SlashEqual, SlashSlashEqual, PercentEqual, CaretEqual, DotDotEqual,
+        // Lluna v0.10 (lexed only in Lluna files): '??' (nil default), '=>' (short function), interpolated strings
+        // (`text`, `text{ … }text{ … }text`: head, middles and tail around the embedded expressions).
+        QuestionQuestion, Arrow, TemplateString, TemplateHead, TemplateMiddle, TemplateTail,
     }
 
     public static class TokenKinds
     {
         public static bool IsReservedWord(TokenKind kind) => kind >= TokenKind.And && kind <= TokenKind.While;
+
+        /// <summary>Whether <paramref name="text"/> is one of Lua's reserved words.</summary>
+        public static bool IsReservedWord(string text)
+        {
+            for (TokenKind k = TokenKind.And; k <= TokenKind.While; k++)
+                if (Text(k) == text) return true;
+            return false;
+        }
 
         /// <summary>Fixed text of a word or symbol; null for names, numbers, strings and end of file.</summary>
         public static string? Text(TokenKind kind)
@@ -107,6 +118,8 @@ namespace Lluna.Syntax
                 case TokenKind.PercentEqual: return "%=";
                 case TokenKind.CaretEqual: return "^=";
                 case TokenKind.DotDotEqual: return "..=";
+                case TokenKind.QuestionQuestion: return "??";
+                case TokenKind.Arrow: return "=>";
                 default: return null;
             }
         }
@@ -138,6 +151,8 @@ namespace Lluna.Syntax
                 case TokenKind.Number: return "<number>";
                 case TokenKind.String: return "<string>";
                 case TokenKind.BadToken: return "<bad token>";
+                case TokenKind.TemplateString: case TokenKind.TemplateHead: return "<interpolated string>";
+                case TokenKind.TemplateMiddle: case TokenKind.TemplateTail: return "'}'";
                 default: return "'" + Text(kind) + "'";
             }
         }

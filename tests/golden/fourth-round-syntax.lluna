@@ -1,0 +1,8 @@
+-- v0.10 syntax errors: ?? mixed with and/or, assigning to ?., empty interpolation, destructuring
+local t: { a: integer? } = {}
+local u = t.a ?? 1 or 2
+t?.a = 3
+local e = `empty {} here`
+local { } = t
+local { a } = t, t
+local v = `open {u

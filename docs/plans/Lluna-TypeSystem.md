@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | **Approved** (Marc, 2026-12-21) — L0–L8 done (v0.8.0, PR #11); L9 in review (v0.9.0, PR #12); L6b waits for the game |
-| Revision | 13 |
+| Status | **Approved** (Marc, 2026-12-21) — L0–L9 done (v0.9.0, PR #12); L10 in review (v0.10.0); L6b waits for the game |
+| Revision | 14 |
 | Last updated | 2026-12-23 |
 | Repository | **github.com/NightTerror1721/Lluna** (own repo, Marc 2026-12-21); consumed by Populous: New Beginning as a Unity package (UPM, git URL pinned to a tag) |
 | Game roadmap | Before F15.15 (bindings generator emits Lluna declarations) and F19.3 (mods) |
@@ -13,6 +13,7 @@
 ## Revision log
 | Rev | Date | Change |
 | --- | --- | --- |
+| 14 | 2026-12-23 | **L9 merged** (PR #12, v0.9.0; 15 review findings fixed, new LN1035, LN1036, LN4026). **L10 built** (v0.10.0): optional chains `?.`/`?.[k]`/`?:m()`, `??`, short functions `(x) => e`, interpolated strings, destructuring `local { … } = e`, reserved words as field names, `@record` classes, number ranges; as built in §12.10 (new LN1037–LN1040, LN2022, LN2105, LN4027, LN4028, LN4108). |
 | 13 | 2026-12-23 | **L9 built** (PR #12, v0.9.0): universal `is`, `match`, parameter defaults, `continue`, compound assignment, checked `as`, class methods' inferred results; as built in §12.9 (new LN1030–LN1036, LN3018, LN4026, LN4107); 15 review findings fixed (mutually recursive and lossy `is` tests, tags, classes before their declaration, helpers' classes, method chains and mutual recursion, defaults in method signatures and with `...`, multi-line `match` cases and compound targets, `self.x +=` in `new`, host objects in table tests, `return when`, boolean `match`). |
 | 12 | 2026-12-23 | **L8 merged** (PR #11, v0.8.0; 16 review findings fixed: units with floats, `self` through `super`, in type arguments, structural comparisons and written `.d.lluna`, `NonNil<T>`, linked results passed on, LN3017 coverage, nested recursion inferred once). L9 adds class methods' inferred results (§12.8). |
 | 11 | 2026-12-23 | **Second round of types approved** (Marc, all recommended answers R1–R10, §12): L8 = 0.8 (results, `void`, `self`, utility types, linked results, the Lua API's needs), L9 = 0.9 (`is` for any type, `match`, parameter defaults, `continue`, compound assignment, checked `as`), L10 = 0.10 (`?.`/`??`, short functions, `@record`, interpolation, destructuring, reserved words as fields, integer ranges). |
@@ -713,6 +714,18 @@ Integer ranges (`type Skill = integer range 0 .. 255`, literals checked, checked
 | Compound | `x op= e` → `x = x op (e)`; a target `a.b`/`a[k]` whose table or key has a call goes through `do local __lluna_o, __lluna_k = … end`; checked as `x = x op e` (read-only, nil target, operator rules); `self.x op= e` in `new` does not count as assigning `x` (LN4005) | `.lluna` only; one target per statement, on one line (LN1036) |
 | Checked `as` | in checked mode, `x as T` when `x` does not already fit `T` (or is `any`) and `T` is testable: `__lluna_asN(x, classes…)` returns `x` or raises "cast to 'T' failed (got <type>)" | not in normal builds; an untestable `T` is erased as before |
 | Class methods | §12.8: inferred results for methods without written results; first passes repeat until no result changes (chains in any order), starting from unknown results so that mutual recursion is inferred from the returns that do not wait on a sibling (LN2020 when all do) | as in §12.8 |
+
+### 12.10 L10 as built (v0.10)
+| Item | Built | Limits |
+| --- | --- | --- |
+| `?.` `?:` | `a?.b`, `a?.[k]`, `a?:m(...)`; the result adds `nil` once at the chain's end, the rest of the chain is skipped (a `( )` ends the chain); while every link before an optional one is a name or a field path: `(a and a.b and a.b.c)`, as a statement `if a then a:m() end`; from the first call on, links are line-1 helpers that pass nil on (`__lluna_get`, `__lluna_call`, `__lluna_invoke`), so each part is evaluated once | `f?.()` is not supported; not an assignment target (LN1039) |
+| `??` | `a ?? b` (precedence of `or`, LN1038 when mixed with `and`/`or`); `(a or b)` when `a` is never `false`; `__lluna_coalesce(a, b)` when `b` is simple (a name, literal, field path, `-n`); `((a) == nil and b or (a))` when `a` is simple and `b` is never `false`; otherwise LN4108; the right side is narrowed as if `a` were nil | no closures, by design (D5) |
+| `=>` | `(params)[: R] => e` → `function(params) return e end` (checked-mode parameter checks too); parameter types from the expected function type | one expression; `(f):m()` stays a method call (R14) |
+| Interpolation | `` `a {e} b` `` → `("a " .. e .. " b")`, `tostring(e)` unless `e` is a string or a number; may span lines (`\` + line break in the output); `\{`, `\}`, `` \` ``; the type is `string` | LN1037 empty `{}` |
+| Destructuring | `local { x, y: T } = e` → `local x, y = e.x, e.y` when `e` is a name or field path (in parentheses when it is not a prefix expression), else `__lluna_fields(e, "x", "y")`; each name gets its field's type (LN2005 for a missing one) | one value (LN1040); no renaming, no nesting |
+| Reserved fields | `t.end`, `t:end()`, `{ end = 1 }`, `{ end: integer }` in `.lluna` files → `t["end"]`, `t["end"](t)` (or `__lluna_send(e, "end", …)` when `t` cannot be read twice), `{ ["end"] = 1 }` | `.lua` files keep Lua's rule |
+| `@record` | `@record class` without `new`: `C.new { fields }` (the table may be omitted when no field is required); a field is optional when it has a default, is `?`, may be nil or is `any`; defaults set when the field is nil; a record may extend only a record (LN4028), whose fields it takes; writing `new` is LN4027; `@record` elsewhere is LN3016 | instance fields only (static fields and properties are not part of `new`) |
+| Ranges | `T range lo .. hi` with `T` = `integer` (integer bounds), `float` or `number`, `lo <= hi` (LN2022); behaves as `T`; a literal outside is LN2105, other values of `T` fit unchecked; `is` tests `__lluna_inrange(x, lo, hi, kind)`; checked mode tests a range parameter (`__lluna_bounds`, also when optional) and a checked `as`; narrowing by `is` keeps a value of the base on the false branch | not tracked through arithmetic (`s + 1` is an `integer`); a range inside a wider union is tested only for its base in parameters |
 
 ### 12.7 Decisions (Marc, 2026-12-23)
 | # | Question | Answer |

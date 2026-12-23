@@ -102,9 +102,17 @@ namespace Lluna.Checking
                 case NameExpr n:
                     return Name(n.Name);
                 case FieldExpr f:
-                    return FieldValue(f, Expr(f.Target));
+                {
+                    TypeId target = LinkTarget(f.Target, f.Optional, out bool shorts);
+                    return ChainResult(f, FieldValue(f, target), shorts);
+                }
                 case IndexExpr x:
-                    return Index(Expr(x.Target), x.Key, x.Span, x.Target);
+                {
+                    TypeId target = LinkTarget(x.Target, x.Optional, out bool shorts);
+                    return ChainResult(x, Index(target, x.Key, x.Span, x.Target), shorts);
+                }
+                case TemplateExpr te:
+                    return Template(te);
                 case FunctionExpr f:
                     return Function(f.Body, expected, TypeId.None, f.Span);
                 case TableExpr t:
@@ -574,6 +582,8 @@ namespace Lluna.Checking
                     _flow = saved;
                     return _t.Union(_t.RemoveNil(left, falsy: true), right);
                 }
+                case TokenKind.QuestionQuestion:
+                    return Coalesce(b, expected);
             }
             return Operator(b, Expr(b.Left), Expr(b.Right));
         }

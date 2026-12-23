@@ -52,6 +52,12 @@ namespace Lluna.Types
         /// generic): <see cref="TypeInfo.Text"/> names it, <see cref="TypeInfo.Members"/> are its operands. Substitution evaluates it.
         /// </summary>
         Deferred,
+        /// <summary>
+        /// A range of numbers (<c>integer range 0 .. 255</c>, plan §12.6): <see cref="TypeInfo.Element"/> is the base
+        /// (integer, float or number), <see cref="TypeInfo.Members"/> the two bounds (literal types). Behaves as its base;
+        /// only literals are checked against the bounds (checked mode tests the rest at run time).
+        /// </summary>
+        Range,
     }
 
     /// <summary>Handle of an interned type in a <see cref="TypeTable"/>.</summary>
@@ -304,6 +310,7 @@ namespace Lluna.Types
                 else if (info.Kind == TypeKind.Distinct && !info.Bool) id = info.Element.IsNone ? Unknown : Resolve(info.Element); // a class still resolving
                 else if (info.Kind == TypeKind.Deferred && info.Text == "NonNil" && info.Members.Length == 1) id = RemoveNil(Behaviour(info.Members[0])); // T's constraint without nil
                 else if (info.Kind == TypeKind.Deferred) id = info.Text == "keyof" ? String : Unknown;
+                else if (info.Kind == TypeKind.Range) id = Resolve(info.Element);
                 else break;
             }
             return id;
@@ -331,6 +338,18 @@ namespace Lluna.Types
 
         public TypeId FloatLiteral(double value) =>
             Add(new TypeInfo(TypeKind.FloatLiteral) { Float = value }, "f" + BitConverter.DoubleToInt64Bits(value).ToString(CultureInfo.InvariantCulture));
+
+        /// <summary><c>base range low .. high</c>: <paramref name="low"/> and <paramref name="high"/> are literal types.</summary>
+        public TypeId Range(TypeId element, TypeId low, TypeId high) =>
+            Add(new TypeInfo(TypeKind.Range) { Element = element, Members = new[] { low, high } },
+                "rg" + element.Index.ToString(CultureInfo.InvariantCulture) + ":" + low.Index.ToString(CultureInfo.InvariantCulture) + ":" + high.Index.ToString(CultureInfo.InvariantCulture));
+
+        /// <summary>The value of a bound of a range (an integer or float literal type).</summary>
+        public double BoundValue(TypeId bound)
+        {
+            TypeInfo info = this[bound];
+            return info.Kind == TypeKind.IntLiteral ? info.Int : info.Float;
+        }
 
         public TypeId StringLiteral(string value) => Add(new TypeInfo(TypeKind.StringLiteral) { Text = value }, "s" + value);
 
@@ -420,7 +439,8 @@ namespace Lluna.Types
                     (k == TypeKind.StringLiteral && hasString) ||
                     ((k == TypeKind.IntLiteral || k == TypeKind.Integer) && (hasNumber || (k == TypeKind.IntLiteral && hasInteger))) ||
                     ((k == TypeKind.FloatLiteral || k == TypeKind.Float) && (hasNumber || (k == TypeKind.FloatLiteral && hasFloat))) ||
-                    (k == TypeKind.BoolLiteral && hasBoolean);
+                    (k == TypeKind.BoolLiteral && hasBoolean) ||
+                    (k == TypeKind.Range && RangeAbsorbed(KindOf(Resolve(this[m].Element)), hasInteger, hasFloat, hasNumber));
                 if (!absorbed) set.Add(m.Index);
             }
             if (hasNumber) set.Add(Number.Index);
@@ -662,6 +682,8 @@ namespace Lluna.Types
                     return sb.Append('>').ToString();
                 }
                 case TypeKind.TypeParam: case TypeKind.Distinct: return info.Text ?? "?";
+                case TypeKind.Range:
+                    return Display(info.Element, depth + 1) + " range " + Display(info.Members[0], depth + 1) + " .. " + Display(info.Members[1], depth + 1);
                 case TypeKind.Deferred:
                     if (info.Text == "keyof") return "keyof " + Wrap(info.Members[0], depth);
                     if (info.Text == "index") return Wrap(info.Members[0], depth) + "[" + Display(info.Members[1], depth + 1) + "]";
@@ -740,7 +762,7 @@ namespace Lluna.Types
         {
             TypeKind k = Get(t.Index).Kind;
             string s = Display(t, depth + 1);
-            return k == TypeKind.Union || k == TypeKind.Intersection || k == TypeKind.Func ? "(" + s + ")" : s;
+            return k == TypeKind.Union || k == TypeKind.Intersection || k == TypeKind.Func || k == TypeKind.Range ? "(" + s + ")" : s;
         }
 
         public string DisplayPack(TypePack pack) => DisplayPack(pack, 0);
@@ -766,6 +788,10 @@ namespace Lluna.Types
             if (pack.HasTail) sb.Append(pack.Count > 0 ? ", " : "").Append("...: ").Append(Display(pack.Tail, depth));
             return sb.Append(')').ToString();
         }
+
+        /// <summary>Whether a range over a base of kind <paramref name="k"/> is absorbed by a union's base members.</summary>
+        private static bool RangeAbsorbed(TypeKind k, bool hasInteger, bool hasFloat, bool hasNumber) =>
+            hasNumber || (k == TypeKind.Integer && hasInteger) || (k == TypeKind.Float && hasFloat);
 
         public static string FormatFloat(double d)
         {

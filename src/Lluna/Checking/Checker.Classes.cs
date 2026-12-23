@@ -173,7 +173,11 @@ namespace Lluna.Checking
                 finally { _resolver.SelfMeaning = outerSelf; }
                 // 'new': written, inherited from the base (default constructor), or none
                 TypeId ctor;
-                if (ci.Constructor != null) ctor = ci.Constructor.Type;
+                if (ci.Constructor != null && IsRecord(ci))
+                    Error(4027, TextSpan.FromBounds(ci.Constructor.Node.Span.Start, ci.Constructor.Node.OpenParen),
+                        "A '@record' class gets its 'new' from its fields: it cannot write one.");
+                if (IsRecord(ci)) ctor = RecordConstructor(ci); // also over a written 'new' (LN4027): calls see the fields
+                else if (ci.Constructor != null) ctor = ci.Constructor.Type;
                 else ctor = DefaultConstructor(ci);
                 Put(values, new ShapeField("new", ctor, false, true));
                 _t.SetClass(ci.Instance, _t.Shape(fields.ToArray(), TypeId.None, TypeId.None), ci.BaseInstance);
@@ -371,6 +375,48 @@ namespace Lluna.Checking
         }
 
         /// <summary>A class without <c>new</c>: the base's constructor (returning this class), or <c>new()</c>.</summary>
+        /// <summary>Whether a class has <c>@record</c> (v0.10, plan §12.6 D7).</summary>
+        internal static bool IsRecord(ClassInfo ci)
+        {
+            foreach (AttributeNode a in ci.Decl.Attributes)
+                if (ci.Source.ToString(a.Name.Span) == "record") return true;
+            return false;
+        }
+
+        /// <summary>
+        /// The <c>new</c> of a <c>@record</c> class without one: <c>new(fields: { a: A, b?: B })</c>, a field optional when it has a
+        /// default, is optional or may be nil; a base (another record) adds its own fields. The table is optional when every field is.
+        /// </summary>
+        private TypeId RecordConstructor(ClassInfo ci)
+        {
+            var result = new TypePack(new[] { ci.Instance }, TypeId.None);
+            var fields = new List<ShapeField>();
+            if (ci.Base != null)
+            {
+                if (!IsRecord(ci.Base))
+                    Error(4028, ci.Decl.Extends!.Span, "A '@record' class can only extend another '@record' class ('" + ci.Base.Name + "' is not one).");
+                else
+                {
+                    TypeInfo baseNew = _t.Info(DefaultConstructor(ci));
+                    if (baseNew.Params.Length == 1 && _t.Info(baseNew.Params[0].Type) is TypeInfo shape && shape.Kind == TypeKind.Shape)
+                        fields.AddRange(shape.Fields);
+                }
+            }
+            foreach (MemberNode m in ci.Decl.Members)
+            {
+                if (m.Kind != MemberKind.Field || (m.Modifiers & Modifiers.Static) != 0 || m.Name == null) continue;
+                if (!ci.Members.TryGetValue(Text(m.Name), out ClassMember? f) || f.Node != m) continue;
+                TypeId type = _t.SubstituteSelf(f.Type, ci.Instance);
+                bool optional = m.DefaultValue != null || m.Optional || _t.ContainsNil(type) || _t.IsAnyLike(type);
+                Put(fields, new ShapeField(Text(m.Name), type, optional, false));
+            }
+            bool allOptional = true;
+            foreach (ShapeField f in fields) allOptional &= f.Optional;
+            fields.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+            TypeId table = _t.Shape(fields.ToArray(), TypeId.None, TypeId.None);
+            return _t.Func(new[] { new FuncParam("fields", table, allOptional) }, TypeId.None, result, ci.TypeParams);
+        }
+
         private TypeId DefaultConstructor(ClassInfo ci)
         {
             var result = new TypePack(new[] { ci.Instance }, TypeId.None);
@@ -441,7 +487,7 @@ namespace Lluna.Checking
                         member.Pending = false;
                     }
                 _resolver.SelfMeaning = outerSelf;
-                if (ci.Constructor == null) CheckFieldsAssigned(ci, null);
+                if (ci.Constructor == null && !IsRecord(ci)) CheckFieldsAssigned(ci, null);
                 CheckInheritance(ci);
                 CheckImplements(ci);
             }
@@ -549,7 +595,7 @@ namespace Lluna.Checking
             _ctorPending = ci;
             try { Function(m.Function, TypeId.None, ci.Instance, m.Span); }
             finally { _firstSuperNew = outerFirst; }
-            CheckFieldsAssigned(ci, body);
+            if (!IsRecord(ci)) CheckFieldsAssigned(ci, body); // a record's written 'new' is LN4027 already
         }
 
         /// <summary>LN4021: a field default runs inside 'new', where its parameters hide the names the default means.</summary>
@@ -1085,7 +1131,8 @@ namespace Lluna.Checking
                 if (c.Method != null && _inStatic)
                     Error(4023, c.Span, "'super:" + superName + "(...)' needs an instance: a static method has no 'self'.");
             }
-            if (c.Method == null && c.Callee is FieldExpr mf && Text(mf.Name) != "new" && !(mf.Target is NameExpr st && IsSuperName(st.Name)))
+            if (c.Method == null && c.Callee is FieldExpr mf && Text(mf.Name) != "new" && !(mf.Target is NameExpr st && IsSuperName(st.Name)) &&
+                !OptionalChain.Has(mf))
             {
                 TypeId container = Expr(mf.Target);
                 TypeId fn = FieldValue(mf, container);

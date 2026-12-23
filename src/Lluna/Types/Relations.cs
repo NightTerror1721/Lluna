@@ -54,6 +54,60 @@ namespace Lluna.Types
             return (sb != source || tb != target) && (IsAssignable(sb, tb) || IsAssignable(tb, sb));
         }
 
+        /// <summary>Whether the literal <paramref name="literal"/> lies within the bounds of the range <paramref name="range"/>.</summary>
+        public bool InRange(TypeId literal, TypeId range)
+        {
+            TypeInfo ri = _t[_t.Resolve(range)];
+            if (ri.Kind != TypeKind.Range) return true;
+            TypeInfo li = _t[literal];
+            TypeInfo lo = _t[ri.Members[0]], hi = _t[ri.Members[1]];
+            if (li.Kind == TypeKind.IntLiteral && lo.Kind == TypeKind.IntLiteral && hi.Kind == TypeKind.IntLiteral)
+                return lo.Int <= li.Int && li.Int <= hi.Int; // exact for every 64-bit integer
+            double v = _t.BoundValue(literal);
+            return _t.BoundValue(ri.Members[0]) <= v && v <= _t.BoundValue(ri.Members[1]);
+        }
+
+        /// <summary>
+        /// Whether every value of <paramref name="source"/> surely has type <paramref name="target"/>: assignable, and not
+        /// only through the unchecked rule of ranges (an <c>integer</c> is assignable to <c>integer range 0 .. 9</c> but may be 12).
+        /// </summary>
+        public bool SurelyAssignable(TypeId source, TypeId target)
+        {
+            if (!IsAssignable(source, target)) return false;
+            bool ranged = false;
+            foreach (TypeId m in _t.MembersOf(target))
+                if (_t.KindOf(_t.Resolve(m)) == TypeKind.Range) ranged = true;
+            if (!ranged) return true;
+            foreach (TypeId m in _t.MembersOf(target))
+            {
+                TypeId r = _t.Resolve(m);
+                if (_t.KindOf(r) != TypeKind.Range) { if (IsAssignable(source, m)) return true; continue; }
+                if (Within(source, r)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Whether every value of <paramref name="source"/> lies within the range <paramref name="range"/>.</summary>
+        private bool Within(TypeId source, TypeId range)
+        {
+            TypeId s = _t.Resolve(source);
+            TypeInfo si = _t[s];
+            switch (si.Kind)
+            {
+                case TypeKind.IntLiteral: case TypeKind.FloatLiteral: return IsAssignable(s, range);
+                case TypeKind.Range:
+                {
+                    TypeInfo ri = _t[range];
+                    return IsAssignable(si.Element, ri.Element) && InRange(si.Members[0], range) && InRange(si.Members[1], range);
+                }
+                case TypeKind.Union:
+                    foreach (TypeId m in si.Members) if (!Within(m, range)) return false;
+                    return true;
+                case TypeKind.Never: return true;
+                default: return false;
+            }
+        }
+
         /// <summary>Both ways (used for invariant positions: mutable array elements, map keys and values).</summary>
         public bool IsEquivalent(TypeId a, TypeId b) => IsAssignable(a, b) && IsAssignable(b, a);
 
@@ -113,6 +167,15 @@ namespace Lluna.Types
                     if (!IsAssignable(s, m)) return false;
                 return true;
             }
+            // ranges (plan §12.6): a literal fits when inside the bounds; any other value of the base fits unchecked
+            // (checked mode tests it at run time), and a range fits wherever its base fits
+            if (tk == TypeKind.Range)
+            {
+                if (sk == TypeKind.IntLiteral || sk == TypeKind.FloatLiteral) return IsAssignable(s, ti.Element) && InRange(s, t);
+                if (sk == TypeKind.Range) return IsAssignable(si.Element, ti.Element);
+                return IsAssignable(s, ti.Element);
+            }
+            if (sk == TypeKind.Range) return IsAssignable(si.Element, t);
             // classes are nominal: an instance fits its own class and its bases (generic classes are invariant)
             if (tk == TypeKind.Distinct && ti.Int == TypeTable.ClassMarker)
             {

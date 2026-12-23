@@ -56,6 +56,14 @@ namespace Lluna.Checking
         /// <summary>What each <c>x as T</c> that narrows (its operand does not already fit) would test in checked mode, when T is testable.</summary>
         public IReadOnlyDictionary<CastExpr, CastTest> CastTests { get; internal set; } = new Dictionary<CastExpr, CastTest>();
 
+        /// <summary>How each <c>x ?? y</c> without errors is written in Lua (v0.10).</summary>
+        public IReadOnlyDictionary<BinaryExpr, CoalesceForm> Coalescing { get; internal set; } = new Dictionary<BinaryExpr, CoalesceForm>();
+
+        /// <summary>
+        /// Expressions in <c>`…{e}…`</c> that are strings or numbers (true: strings), concatenated without <c>tostring</c> (v0.10).
+        /// </summary>
+        public IReadOnlyDictionary<Expr, bool> RawValues { get; internal set; } = new Dictionary<Expr, bool>();
+
         public TypeTable Table { get; }
 
         /// <summary>This file as a module: the type of its final <c>return</c> and its exported types.</summary>
@@ -216,7 +224,7 @@ namespace Lluna.Checking
                 {
                     Strictness = strictness, TypeNames = (IReadOnlyCollection<NameNode>?)c._resolver.NameUses ?? System.Array.Empty<NameNode>(),
                     EnvironmentDocs = env.Docs, FileDocs = c._docsHere, EnvironmentDeprecated = env.Deprecated, FileDeprecated = c._deprecatedHere, FileHidden = c._notDeprecatedHere,
-                    CastTests = c._castTests,
+                    CastTests = c._castTests, Coalescing = c._coalesce, RawValues = c._rawValues,
                 };
         }
 
@@ -281,6 +289,13 @@ namespace Lluna.Checking
         private void NotAssignable(TypeId source, TypeId target, TextSpan span, string? prefix = null)
         {
             TypeKind sk = _t.Info(source).Kind, tk = _t.Info(target).Kind;
+            TypeId range = _t.Resolve(_t.RemoveNil(target));
+            if ((sk == TypeKind.IntLiteral || sk == TypeKind.FloatLiteral) && _t.KindOf(range) == TypeKind.Range && _rel.IsAssignable(source, _t[range].Element))
+            {
+                string shown = Show(target), full = _t.Display(range);
+                Error(2105, span, (prefix ?? "") + Show(source) + " is outside '" + shown + "'" + (shown == full ? "" : " (" + full + ")") + ".");
+                return;
+            }
             if ((sk == TypeKind.Integer || sk == TypeKind.IntLiteral) && tk == TypeKind.Float)
             {
                 string text = _src.ToString(span);
@@ -557,6 +572,7 @@ namespace Lluna.Checking
                 case CastExpr c: CollectAssignedExpr(c.Operand, into); break;
                 case IsExpr i: CollectAssignedExpr(i.Operand, into); break;
                 case NonNilExpr n: CollectAssignedExpr(n.Operand, into); break;
+                case TemplateExpr t: CollectAssignedExprs(t.Values, into); break;
                 case TableExpr t:
                     foreach (TableField f in t.Fields)
                     {

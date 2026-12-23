@@ -745,6 +745,9 @@ namespace Lluna.Binding
                 case NonNilExpr n:
                     Expr(n.Operand);
                     break;
+                case TemplateExpr t:
+                    foreach (Expr v in t.Values) Expr(v);
+                    break;
             }
         }
 
@@ -772,6 +775,9 @@ namespace Lluna.Binding
                     return;
                 case ArrayType a:
                     BindType(a.Element);
+                    return;
+                case RangeType r:
+                    BindType(r.Element);
                     return;
                 case OptionalType o:
                     BindType(o.Inner);

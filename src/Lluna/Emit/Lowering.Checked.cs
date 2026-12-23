@@ -17,7 +17,28 @@ namespace Lluna.Emit
     internal sealed partial class Lowering
     {
         private CheckResult? _checked;
-        private bool _needsArgHelper, _needsNonNilHelper, _needsNeverHelper;
+        private bool _needsArgHelper, _needsNonNilHelper, _needsNeverHelper, _needsBoundsHelper;
+
+        /// <summary>
+        /// The bounds of a parameter whose type is a range, maybe optional (<c>0, 255</c>): checked after its Lua type.
+        /// Null for any other type (a range inside a wider union is only tested for its base).
+        /// </summary>
+        private static string? RangeBounds(TypeTable table, TypeId t)
+        {
+            TypeId r = table.Resolve(table.RemoveNil(t));
+            while (table[r].Kind == TypeKind.Distinct && !table.IsClass(r) && !table[r].Element.IsNone) r = table.Resolve(table[r].Element);
+            TypeInfo info = table[r];
+            if (info.Kind != TypeKind.Range) return null;
+            return Bound(table, info.Members[0]) + ", " + Bound(table, info.Members[1]);
+        }
+
+        private static string Bound(TypeTable table, TypeId literal)
+        {
+            TypeInfo b = table[literal];
+            if (b.Kind == TypeKind.IntLiteral)
+                return b.Int == long.MinValue ? "(-9223372036854775807 - 1)" : b.Int.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return TypeTable.FormatFloat(b.Float);
+        }
 
         /// <summary>Inserts the parameter checks of <paramref name="f"/>, named <paramref name="name"/> in messages.</summary>
         private void ParamChecks(FunctionBody f, string name)
@@ -38,6 +59,12 @@ namespace Lluna.Emit
                 _needsArgHelper = true;
                 sb.Append(" __lluna_arg(").Append(Text(p.Name)).Append(", \"").Append(mask).Append("\", ").Append(index).Append(", ")
                   .Append(Quote(name)).Append(", ").Append(Quote(_checked.Table.Display(t))).Append(')');
+                if (RangeBounds(_checked.Table, t) is string bounds)
+                {
+                    _needsBoundsHelper = true;
+                    sb.Append(" __lluna_bounds(").Append(Text(p.Name)).Append(", ").Append(bounds).Append(", ").Append(index).Append(", ")
+                      .Append(Quote(name)).Append(", ").Append(Quote(_checked.Table.Display(t))).Append(')');
+                }
             }
             if (sb.Length > 0) Replace(f.HeaderEnd, f.HeaderEnd, sb.Append(';').ToString());
         }
@@ -73,6 +100,8 @@ namespace Lluna.Emit
                 case TypeKind.Func: return "F";
                 case TypeKind.Thread: return "T";
                 case TypeKind.Userdata: return "u";
+                case TypeKind.Range:
+                    return Mask(table, info.Element, depth + 1);
                 case TypeKind.Distinct:
                     // a class instance may be a host object (userdata): not tested; enums and ids are their base
                     if (table.IsClass(t) || info.Element.IsNone) return null;
@@ -184,6 +213,10 @@ namespace Lluna.Emit
                   .Append("(\"bad argument #\" .. i .. \" to '\" .. f .. \"' (\" .. t .. \" expected, got \" .. ").Append(type)
                   .Append("(v) .. \")\", 3) end end ");
             }
+            if (_needsBoundsHelper)
+                sb.Append("local function __lluna_bounds(v, lo, hi, i, f, t) if v ~= nil and not (v >= lo and v <= hi) then ").Append(G("error"))
+                  .Append("(\"bad argument #\" .. i .. \" to '\" .. f .. \"' (\" .. t .. \" expected, got \" .. ").Append(G("tostring"))
+                  .Append("(v) .. \")\", 3) end end ");
             if (_needsNonNilHelper)
                 sb.Append("local function __lluna_nonnil(v) if v == nil then ").Append(G("error"))
                   .Append("(\"non-nil assertion failed\", 2) end return v end ");

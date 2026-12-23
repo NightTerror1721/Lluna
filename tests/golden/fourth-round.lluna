@@ -1,0 +1,71 @@
+-- v0.10 (plan §12.6): ?. ?: ??, (x) => e, @record, `text{e}`, local { a, b } = t, reserved words as fields, ranges
+type Skill = integer range 0 .. 255
+type Temp = number range -40 .. 50.5
+
+type Pos = { x: number, y: number }
+type Unit = { name: string, pos: Pos?, owner: { name: string }?, hp: integer? }
+
+local function owner(u: Unit?): string
+  return u?.owner?.name ?? "nobody"
+end
+
+local function px(u: Unit): number
+  return u.pos?.x ?? -1
+end
+
+local a: Unit = { name = "a", pos = { x = 3, y = 4 }, owner = { name = "red" }, hp = 7 }
+local b: Unit = { name = "b" }
+print(owner(a), owner(b), owner(nil), px(a), px(b))
+
+local list: { add: fun(self: any, n: integer): integer }? = { add = function(_, n) return n + 1 end }
+local none: any = nil
+print(list?:add(1), none?.x)
+
+local dflt = 0
+local function count(): integer dflt += 1 return dflt end
+local hp: integer? = nil
+print(hp ?? count(), a.hp ?? count(), dflt)
+
+local double = (x: number): number => x * 2
+local add = (x: integer, y: integer) => x + y
+local items = { 3, 1, 2 }
+table.sort(items, (p, q) => p > q)
+print(double(4), add(2, 3), table.concat(items, ","))
+
+@record
+class Point
+  x: number
+  y: number = 0
+  label: string?
+end
+
+@record
+class Point3 extends Point
+  z: number = 0
+end
+
+local p = Point.new({ x = 1 })
+local q = Point3.new({ x = 1, y = 2, z = 3, label = "q" })
+print(p.x, p.y, p.label, q.x, q.y, q.z, q.label, q is Point)
+
+local name = "Ikani"
+local n = 3
+print(`tribe {name} has {n} huts, {n * 2} braves`)
+print(`braces \{ok\} and {`nested {n}`}`)
+print(`multi
+line {name}`)
+
+local { x, y } = a.pos!
+local { name: string, hp } = a
+print(x, y, name, hp)
+
+local t = { end = 1, ["then"] = 2, repeat = 3 }
+t.until = 4
+print(t.end, t["then"], t.repeat, t.until)
+
+local s: Skill = 200
+local function level(k: Skill): string return `level {k}` end
+local roll: integer = 300
+print(level(s), level(17), s + 100, roll is Skill, 12 is Skill)
+local tt: Temp = -12.5
+print(tt, tt is Temp)

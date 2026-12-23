@@ -169,6 +169,7 @@ namespace Lluna.Checking
                 case TypeofType _: return true;
                 case NamedType n: foreach (TypeNode a in n.TypeArgs) if (ContainsTypeof(a)) return true; return false;
                 case ArrayType a: return ContainsTypeof(a.Element);
+                case RangeType r: return ContainsTypeof(r.Element);
                 case OptionalType o: return ContainsTypeof(o.Inner);
                 case UnionType u: foreach (TypeNode m in u.Members) if (ContainsTypeof(m)) return true; return false;
                 case IntersectionType x: foreach (TypeNode m in x.Members) if (ContainsTypeof(m)) return true; return false;
@@ -247,6 +248,8 @@ namespace Lluna.Checking
                     return Literal(l.Kind, l.Span);
                 case ArrayType a:
                     return _t.Array(Guarded(a.Element));
+                case RangeType r:
+                    return Range(r);
                 case OptionalType o:
                     return _t.Optional(Resolve(o.Inner));
                 case UnionType u:
@@ -286,6 +289,42 @@ namespace Lluna.Checking
                 default:
                     return _t.Error;
             }
+        }
+
+        /// <summary><c>integer range 0 .. 255</c>: the base is integer, float or number, the bounds fit it, low ≤ high (LN2022).</summary>
+        private TypeId Range(RangeType r)
+        {
+            TypeId element = Resolve(r.Element);
+            TypeId low = Resolve(r.Low), high = Resolve(r.High);
+            TypeKind k = _t.KindOf(_t.Resolve(element));
+            if (k == TypeKind.Error || _t.KindOf(low) == TypeKind.Error || _t.KindOf(high) == TypeKind.Error) return _t.Error;
+            string text = Source.ToString(r.Span);
+            if (k != TypeKind.Integer && k != TypeKind.Float && k != TypeKind.Number)
+            {
+                Diagnostics.Error(2022, r.Element.Span, "Invalid range '" + text + "': its base must be 'integer', 'float' or 'number' (not '" + _t.Display(element) + "').");
+                return _t.Error;
+            }
+            foreach (TypeId bound in new[] { low, high })
+            {
+                TypeKind bk = _t.KindOf(bound);
+                bool fits = k == TypeKind.Number || (k == TypeKind.Integer ? bk == TypeKind.IntLiteral : bk == TypeKind.FloatLiteral);
+                if (!fits)
+                {
+                    Diagnostics.Error(2022, (bound == low ? r.Low : r.High).Span, "Invalid range '" + text + "': the bound " + _t.Display(bound) +
+                        " is not " + (k == TypeKind.Integer ? "an integer" : "a float") + ".");
+                    return _t.Error;
+                }
+            }
+            double lv = _t.BoundValue(low), hv = _t.BoundValue(high);
+            bool reversed = _t.KindOf(low) == TypeKind.IntLiteral && _t.KindOf(high) == TypeKind.IntLiteral
+                ? _t[low].Int > _t[high].Int
+                : !(lv <= hv); // also NaN
+            if (reversed)
+            {
+                Diagnostics.Error(2022, r.Span, "Invalid range '" + text + "': the low bound is greater than the high bound.");
+                return _t.Error;
+            }
+            return _t.Range(element, low, high);
         }
 
         /// <summary>

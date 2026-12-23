@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using Lluna.Binding;
@@ -29,6 +30,11 @@ namespace Lluna.Checking
         Tuple,
         /// <summary>A host object: the <c>@typetest</c> function's tag is one of the parts' names.</summary>
         Host,
+        /// <summary>
+        /// <c>__lluna_inrange(x, lo, hi, k)</c>: a number within the bounds of a range (plan §12.6); <see cref="IsTest.Text"/>
+        /// is the Lua text of the arguments after <c>x</c> (<c>0, 255, "integer"</c>; <c>nil</c> for any number).
+        /// </summary>
+        Range,
     }
 
     /// <summary>One run-time check of an <c>is</c> test (a union tests several, joined with <c>or</c>).</summary>
@@ -168,6 +174,7 @@ namespace Lluna.Checking
             switch (info.Kind)
             {
                 case TypeKind.Distinct when info.Int != TypeTable.ClassMarker: return SilentTest(info.Element, into);
+                case TypeKind.Range:
                 case TypeKind.Nil: case TypeKind.BoolLiteral: case TypeKind.Boolean: case TypeKind.Integer: case TypeKind.Float: case TypeKind.Number:
                 case TypeKind.String: case TypeKind.IntLiteral: case TypeKind.FloatLiteral: case TypeKind.StringLiteral:
                 case TypeKind.Function: case TypeKind.Func: case TypeKind.Table: case TypeKind.Thread: case TypeKind.Userdata:
@@ -261,6 +268,10 @@ namespace Lluna.Checking
             {
                 case IsTestKind.LuaType: type = t.Text; return;
                 case IsTestKind.MathType: type = "number"; math = t.Text; return;
+                case IsTestKind.Range:
+                    type = "number";
+                    math = t.Text.EndsWith("\"integer\"", StringComparison.Ordinal) ? "integer" : t.Text.EndsWith("\"float\"", StringComparison.Ordinal) ? "float" : null;
+                    return;
                 default:
                     literal = t.Text;
                     if (t.Text == "nil") type = "nil";
@@ -275,6 +286,23 @@ namespace Lluna.Checking
                     }
                     return;
             }
+        }
+
+        /// <summary>The Lua arguments of a range's test after the value: bounds and the math type (<c>nil</c> for number).</summary>
+        private string RangeArguments(TypeId range)
+        {
+            TypeInfo info = _t[range];
+            TypeKind k = _t.KindOf(_t.Resolve(info.Element));
+            string kind = k == TypeKind.Integer ? "\"integer\"" : k == TypeKind.Float ? "\"float\"" : "nil";
+            return Bound(info.Members[0]) + ", " + Bound(info.Members[1]) + ", " + kind;
+        }
+
+        private string Bound(TypeId literal)
+        {
+            TypeInfo b = _t[literal];
+            if (b.Kind == TypeKind.IntLiteral)
+                return b.Int == long.MinValue ? "(-9223372036854775807 - 1)" : b.Int.ToString(CultureInfo.InvariantCulture);
+            return TypeTable.FormatFloat(b.Float);
         }
 
         internal static bool IsSimple(Expr e) => e is NameExpr || (e is FieldExpr f && IsSimple(f.Target));
@@ -298,6 +326,7 @@ namespace Lluna.Checking
                 case TypeKind.Userdata: tests.Add(new IsTest(IsTestKind.LuaType, "userdata")); return true;
                 case TypeKind.IntLiteral: tests.Add(new IsTest(IsTestKind.Equals, info.Int.ToString(CultureInfo.InvariantCulture))); return true;
                 case TypeKind.FloatLiteral: tests.Add(new IsTest(IsTestKind.Equals, TypeTable.FormatFloat(info.Float))); return true;
+                case TypeKind.Range: tests.Add(new IsTest(IsTestKind.Range, RangeArguments(r))); return true;
                 case TypeKind.StringLiteral: tests.Add(new IsTest(IsTestKind.Equals, EnumLayout.Quote(info.Text!))); return true;
                 case TypeKind.Error: return false;
                 case TypeKind.Distinct when info.Int == TypeTable.ClassMarker:
@@ -502,7 +531,7 @@ namespace Lluna.Checking
             {
                 case TypeKind.Nil: case TypeKind.BoolLiteral: case TypeKind.Boolean: case TypeKind.Integer: case TypeKind.Float: case TypeKind.Number:
                 case TypeKind.String: case TypeKind.IntLiteral: case TypeKind.FloatLiteral: case TypeKind.StringLiteral:
-                case TypeKind.Function: case TypeKind.Func: case TypeKind.Thread:
+                case TypeKind.Function: case TypeKind.Func: case TypeKind.Thread: case TypeKind.Range:
                     return true;
                 case TypeKind.Distinct when info.Int != TypeTable.ClassMarker:
                     return NeverTable(_t.Resolve(info.Element));
@@ -547,7 +576,7 @@ namespace Lluna.Checking
             var kept = new List<TypeId>();
             foreach (TypeId m in _t.MembersOf(t))
             {
-                bool fits = _rel.IsAssignable(m, target) && !_t.IsAnyLike(m);
+                bool fits = _rel.SurelyAssignable(m, target) && !_t.IsAnyLike(m); // 'n is Digit' may fail for n: integer
                 if (truth)
                 {
                     if (fits) { kept.Add(m); continue; }

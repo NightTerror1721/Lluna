@@ -45,7 +45,7 @@ namespace Lluna.Emit
             var edits = new List<Edit>();
             if (binding != null)
                 edits.AddRange(Lowering.Lower(tree, binding, diagnostics, check?.IsTests, tree.Kind == SourceKind.Lluna ? hostEnums : null,
-                    check?.BaseExpressions, checkedMode && tree.Kind == SourceKind.Lluna ? check : null));
+                    check?.BaseExpressions, checkedMode && tree.Kind == SourceKind.Lluna ? check : null, check));
             return Write(tree, edits, 0, tree.Source.Bytes.Length);
         }
 

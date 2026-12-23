@@ -1,0 +1,13 @@
+fourth-round-errors.lluna:3:13: error LN2022: Invalid range 'string range 0 .. 4': its base must be 'integer', 'float' or 'number' (not 'string').
+fourth-round-errors.lluna:4:32: error LN2022: Invalid range 'integer range 0 .. 4.5': the bound 4.5 is not an integer.
+fourth-round-errors.lluna:5:13: error LN2022: Invalid range 'integer range 9 .. 1': the low bound is greater than the high bound.
+fourth-round-errors.lluna:9:11: error LN4108: '??' cannot be written without a closure here: its left side may be 'false' and its right side calls a function. Put one side in a local first.
+fourth-round-errors.lluna:14:3: error LN4027: A '@record' class gets its 'new' from its fields: it cannot write one.
+fourth-round-errors.lluna:22:17: error LN4028: A '@record' class can only extend another '@record' class ('Plain' is not one).
+fourth-round-errors.lluna:25:2: error LN3016: Attribute '@record' only applies to a class.
+fourth-round-errors.lluna:28:19: error LN2105: 300 is outside 'Skill' (integer range 0 .. 255).
+fourth-round-errors.lluna:29:19: error LN2105: -1 is outside 'Skill' (integer range 0 .. 255).
+fourth-round-errors.lluna:31:4: error LN2105: Argument 1: 256 is outside 'Skill' (integer range 0 .. 255).
+fourth-round-errors.lluna:32:19: error LN2103: '2.5' value used where 'integer' is required (use math.tointeger or //).
+fourth-round-errors.lluna:33:20: error LN2008: Missing required property 'x' of type '{ x: number }'.
+fourth-round-errors.lluna:35:11: error LN4108: '??' cannot be written without a closure here: its left side may be 'false' and its right side calls a function. Put one side in a local first.
