@@ -6,6 +6,7 @@ using Lluna.Binding;
 using Lluna.Checking;
 using Lluna.Diagnostics;
 using Lluna.Emit;
+using Lluna.Modules;
 using Lluna.Syntax;
 using Lluna.Text;
 
@@ -49,14 +50,18 @@ namespace Lluna
     {
         private readonly List<SyntaxTree> _declarations = new List<SyntaxTree>();
 
+        private readonly ISourceResolver? _resolver;
+
         public LlunaCompiler()
             : this(Array.Empty<SourceText>())
         {
         }
 
         /// <param name="declarations">Host declaration files (<c>.d.lluna</c>), e.g. the game API.</param>
-        public LlunaCompiler(IEnumerable<SourceText> declarations)
+        /// <param name="resolver">Finds required modules; without one, <c>require</c> of anything not in a <c>declare module</c> is untyped.</param>
+        public LlunaCompiler(IEnumerable<SourceText> declarations, ISourceResolver? resolver = null)
         {
+            _resolver = resolver;
             foreach (SourceText d in declarations)
             {
                 SyntaxTree tree = Parser.Parse(d, SourceKind.Declarations, DeclarationDiagnostics);
@@ -81,12 +86,23 @@ namespace Lluna
             Strictness strictness = kind == SourceKind.Lluna ? directives.Strictness ?? Strictness.Strict : Strictness.NoCheck;
             if (binding != null && !diagnostics.HasErrors && strictness != Strictness.NoCheck)
             {
-                check = Checker.Check(tree, binding, _environment.Fork(), strictness, directives.StrictIndex, diagnostics);
+                GlobalEnvironment env = _environment.Fork();
+                check = Checker.Check(tree, binding, env, strictness, directives.StrictIndex, diagnostics, new ModuleGraph(_resolver, env, source.Path, diagnostics));
             }
             byte[]? output = Emitter.Emit(tree, binding, check, diagnostics);
             directives.ApplySuppressions(source, diagnostics);
             diagnostics.SortByPosition();
             return new CompileResult(tree, directives, binding, check, diagnostics.HasErrors ? null : output, diagnostics);
+        }
+
+        /// <summary>
+        /// The declaration file (<c>.d.lluna</c>) of a compiled module: its exported types and the fields of its value
+        /// (plan §4.14). Null when the file was not checked or its value is not a table (reported in its diagnostics).
+        /// </summary>
+        public static string? WriteDeclarations(CompileResult result)
+        {
+            if (result.Check == null) return null;
+            return DeclarationWriter.Write(result.Check, result.Diagnostics);
         }
 
         public static SourceKind KindOf(string path)

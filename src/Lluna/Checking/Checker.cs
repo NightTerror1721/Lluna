@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using Lluna.Binding;
 using Lluna.Diagnostics;
+using Lluna.Modules;
 using Lluna.Syntax;
 using Lluna.Text;
 using Lluna.Types;
@@ -13,8 +14,11 @@ namespace Lluna.Checking
     /// <summary>Types the checker found (for tests and tools).</summary>
     public sealed class CheckResult
     {
-        internal CheckResult(TypeTable table, Dictionary<Symbol, TypeId> symbols, Dictionary<IsExpr, IsTest[]> isTests)
+        internal CheckResult(TypeTable table, Dictionary<Symbol, TypeId> symbols, Dictionary<IsExpr, IsTest[]> isTests, ModuleInfo module,
+            IReadOnlyDictionary<string, EnumLayout> hostEnums)
         {
+            Module = module;
+            HostEnums = hostEnums;
             Table = table;
             Symbols = symbols;
             IsTests = isTests;
@@ -25,6 +29,12 @@ namespace Lluna.Checking
 
         public TypeTable Table { get; }
 
+        /// <summary>This file as a module: the type of its final <c>return</c> and its exported types.</summary>
+        public ModuleInfo Module { get; }
+
+        /// <summary>Host enums (<c>declare enum</c> in declaration files), whose members are written as literals.</summary>
+        public IReadOnlyDictionary<string, EnumLayout> HostEnums { get; }
+
         /// <summary>Declared or inferred type of every local, parameter and declared global.</summary>
         public IReadOnlyDictionary<Symbol, TypeId> Symbols { get; }
     }
@@ -32,7 +42,7 @@ namespace Lluna.Checking
     /// <summary>
     /// Bidirectional type checker for one <c>.lluna</c> file (plan §4.1–§4.5, §4.11, §4.13, §5.4): built-in and
     /// literal types, unions, functions, tables, aliases, nil safety and flow narrowing (L2); interfaces, generics and
-    /// distinct types (L3, §4.6, §4.7, §4.10). Classes and enums arrive in L4, modules in L5 (their names are <c>any</c> until then).
+    /// distinct types (L3, §4.6, §4.7, §4.10); classes, enums and <c>is</c> (L4); modules (L5, §4.12).
     /// </summary>
     public sealed partial class Checker
     {
@@ -56,6 +66,9 @@ namespace Lluna.Checking
         private readonly HashSet<string> _reportedUnknown = new HashSet<string>(StringComparer.Ordinal);
         private readonly TypeId _unassigned;
         private DiagnosticBag _bag;
+        private readonly ModuleGraph? _modules;
+        private readonly ClassRegistry _registry;
+        private readonly Dictionary<CallExpr, ModuleInfo?> _required = new Dictionary<CallExpr, ModuleInfo?>();
 
         private DiagnosticBag _diagnostics
         {
@@ -92,8 +105,10 @@ namespace Lluna.Checking
         }
 
         private Checker(SyntaxTree tree, BindResult bind, GlobalEnvironment env, Strictness strictness, bool strictIndex,
-            DiagnosticBag diagnostics)
+            DiagnosticBag diagnostics, ModuleGraph? modules)
         {
+            _modules = modules;
+            _registry = modules?.Classes ?? new ClassRegistry();
             _tree = tree;
             _src = tree.Source;
             _bind = bind;
@@ -113,13 +128,20 @@ namespace Lluna.Checking
         public static CheckResult Check(SyntaxTree tree, BindResult bind, GlobalEnvironment env, Strictness strictness,
             bool strictIndex, DiagnosticBag diagnostics)
         {
-            var c = new Checker(tree, bind, env, strictness, strictIndex, diagnostics);
+            return Check(tree, bind, env, strictness, strictIndex, diagnostics, null);
+        }
+
+        internal static CheckResult Check(SyntaxTree tree, BindResult bind, GlobalEnvironment env, Strictness strictness,
+            bool strictIndex, DiagnosticBag diagnostics, ModuleGraph? modules)
+        {
+            var c = new Checker(tree, bind, env, strictness, strictIndex, diagnostics, modules);
             c.Run();
-            return new CheckResult(c._t, c._types, c._isTests);
+            return new CheckResult(c._t, c._types, c._isTests, c.ModuleOf(), env.Enums);
         }
 
         private void Run()
         {
+            RequireNamespaces(_tree.Root.Body);
             DeclareTypes(_tree.Root.Body);
             CollectAssigned(_tree.Root.Body, _reassigned);
             Block(_tree.Root.Body);
@@ -266,40 +288,9 @@ namespace Lluna.Checking
         private void DeclareEnum(EnumDecl decl)
         {
             EnumLayout layout = EnumLayout.Read(decl, _src, _diagnostics);
-            TypeId enumType;
-            var memberTypes = new TypeId[layout.Members.Count];
-            if (layout.IsFlags)
-            {
-                enumType = _t.NewFlagsEnum(layout.Name);
-                for (int i = 0; i < memberTypes.Length; i++) memberTypes[i] = enumType;
-            }
-            else
-            {
-                for (int i = 0; i < memberTypes.Length; i++)
-                {
-                    EnumMember m = layout.Members[i];
-                    memberTypes[i] = _t.NewEnumMember(layout.Name + "." + m.Name, m.IsString ? _t.StringLiteral(m.Text!) : _t.IntLiteral(m.Integer));
-                }
-                enumType = _t.NewAlias(layout.Name);
-                _t.SetAliasTarget(enumType, memberTypes.Length == 0 ? _t.Never : _t.Union(memberTypes));
-                foreach (TypeId m in memberTypes) _t.SetEnumOf(m, enumType);
-            }
+            TypeId enumType = GlobalEnvironment.BuildEnum(_t, layout, out TypeId value);
             _resolver.Names[layout.Name] = enumType;
-            var fields = new List<ShapeField>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            for (int i = 0; i < memberTypes.Length; i++)
-                if (seen.Add(layout.Members[i].Name) && !EnumLayout.IsReserved(layout.Members[i].Name))
-                    fields.Add(new ShapeField(layout.Members[i].Name, memberTypes[i], false, true));
-            var self = new FuncParam("self", _t.Any, false);
-            fields.Add(new ShapeField("values", _t.Func(new[] { self }, TypeId.None, new TypePack(new[] { _t.Array(enumType, false) }, TypeId.None)), false, true));
-            fields.Add(new ShapeField("name", _t.Func(new[] { self, new FuncParam("value", enumType, false) }, TypeId.None,
-                new TypePack(new[] { _t.String }, TypeId.None)), false, true));
-            if (_bind.Declarations.TryGetValue(decl.Name, out Symbol? symbol))
-            {
-                TypeId value = _t.NewAlias("typeof " + layout.Name);
-                _t.SetAliasTarget(value, _t.Shape(fields.ToArray(), TypeId.None, TypeId.None));
-                _types[symbol] = value;
-            }
+            if (_bind.Declarations.TryGetValue(decl.Name, out Symbol? symbol)) _types[symbol] = value;
         }
 
         private TypeId ResolveTypeof(TypeofType t, SourceText source)

@@ -82,8 +82,6 @@ namespace Lluna.Emit
             _class = ctx;
             try
             {
-                if (c.Export == ExportMode.Export)
-                    _diagnostics.Error(9004, c.Name.Span, "'export class' is not supported yet by this compiler version (modules arrive in L5).");
                 ctx.Defaults = Defaults(c);
                 Header(c, ctx);
                 MemberNode? ctor = null;

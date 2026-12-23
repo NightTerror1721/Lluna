@@ -1,4 +1,4 @@
-# Lluna diagnostics catalogue (v0.4)
+# Lluna diagnostics catalogue (v0.5)
 
 Stable codes: never renumber or reuse a code; retire it instead. Text is English (Spanish table later, plan Q11).
 Severity: **E** error (no output for strict files), **W** warning, **I** info. `{0}` = argument.
@@ -96,15 +96,16 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN3001 | E | Unknown name '{0}'. |
 | LN3002 | E | Unknown type '{0}'. |
 | LN3003 | E | '{0}' is already declared in this scope. |
-| LN3004 | E | Module '{0}' not found. |
-| LN3005 | E | Circular require: {0}. |
-| LN3006 | E | '{0}' is not exported by module '{1}'. |
+| LN3004 | E | Module '{0}' not found. (Only when the compiler has a source resolver; without one `require` keeps its library type.) |
+| LN3005 | E | Circular require: {0}. (`a.lluna -> b.lluna -> a.lluna`; reported at the `require` that closes the cycle, and at the compiled file's own `require` when it is in the cycle.) |
+| LN3006 | E | '{0}' is not exported by module '{1}'. (`{1}` is the local bound to `require`; only `export` types are visible.) |
 | LN3007 | W | Local '{0}' shadows an outer '{0}'. |
 | LN3008 | W | Unused local '{0}'. |
 | LN3009 | — | *Retired before use* (became LN1029: a Lua compile error must not be suppressible). |
 | LN3010 | E | '{0}' is not a member of the expected table type '{1}' (did you mean '{2}'?). |
-| LN3011 | E | Conflicting declarations of '{0}': {1} and {2}. |
+| LN3011 | E | Conflicting declarations of '{0}': {1} and {2}. (Declaration files: a type or `declare module` declared twice, an extension member the class or another extension has.) |
 | LN3012 | E | Type alias '{0}' circularly references itself. |
+| LN3013 | E | Module '{0}' returns '{1}': a declaration file can only describe a table (return one). (Declaration writer.) |
 
 ## LN4xxx — classes, interfaces, enums, generics
 | Code | Sev | Message |
@@ -125,7 +126,7 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN4014 | E | 'new' cannot return a value: it returns the instance. |
 | LN4015 | E | The constructor of '{0}' must start with 'super.new(...)' (class '{1}' initialises the instance). (Also: "'super.new(...)' can only be the first statement of 'new'.") |
 | LN4016 | E | The default of field '{0}' must fit on one line (it is copied into 'new'). |
-| LN4017 | E | 'is' cannot test '{0}' at run time: test a class, a primitive type or a literal. (Generic classes: "cannot test the type arguments of …"; unchecked files: "'is' needs the type checker for this type"; a member of the operand that passes the same test: "'is' cannot tell '{0}' from '{1}' at run time: both pass the same test.") |
+| LN4017 | E | 'is' cannot test '{0}' at run time: test a class, a primitive type or a literal. (Generic classes: "cannot test the type arguments of …"; unchecked files: "'is' needs the type checker for this type"; host classes: "cannot test host class …"; a class of another module named inside a union: "… must name it alone ('x is mod.C')"; a member of the operand that passes the same test: "'is' cannot tell '{0}' from '{1}' at run time: both pass the same test.") |
 | LN4018 | E | 'is' with a union type tests its operand several times: use a local variable or a field. |
 | LN4019 | E | Class '{0}' must be declared before '{1}', which extends it (the base table is used when '{1}' is built). |
 | LN4020 | E | '{0}' is managed by the class (methods and properties): use 'get'/'set' properties instead. (`__index`, `__newindex`, `__get`, `__set`, `__init`.) |
@@ -160,6 +161,6 @@ L3: generic calls report LN4201 (constraint; also keys of `Pick`/`Omit` that are
 | LN9001 | E | File too large ({0} bytes; limit {1}). |
 | LN9002 | E | Nesting too deep (limit {0}). |
 | LN9003 | E | Type too complex to check (instantiation depth {0}). |
-| LN9004 | E | '{0}' is not supported yet by this compiler version. (Since v0.4 only `export class`, until modules in L5.) |
+| LN9004 | E | '{0}' is not supported yet by this compiler version. (Unused since v0.5: `export class`/`export enum` work.) |
 | LN9005 | E | Too many local variables (limit is {0}) in function. (Lua MAXVARS; compile-time constants take no slot) |
 | LN9999 | E | Internal compiler error: {0}. Please report it. |

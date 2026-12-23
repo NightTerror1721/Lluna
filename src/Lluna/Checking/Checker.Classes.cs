@@ -16,16 +16,18 @@ namespace Lluna.Checking
     /// </summary>
     public sealed partial class Checker
     {
-        private sealed class ClassInfo
+        internal sealed class ClassInfo
         {
-            public ClassInfo(ClassDecl decl, string name, TypeId alias)
+            public ClassInfo(ClassDecl decl, SourceText source, string name, TypeId alias)
             {
+                Source = source;
                 Decl = decl;
                 Name = name;
                 Alias = alias;
             }
 
             public ClassDecl Decl { get; }
+            public SourceText Source { get; }
             public string Name { get; }
 
             /// <summary>What the class's name means as a type (generic template, or an alias of the instance type).</summary>
@@ -44,7 +46,7 @@ namespace Lluna.Checking
             public bool IsAbstract => Decl.IsAbstract;
         }
 
-        private sealed class ClassMember
+        internal sealed class ClassMember
         {
             public ClassMember(MemberNode node, ClassInfo owner, string name, TypeId type)
             {
@@ -70,8 +72,15 @@ namespace Lluna.Checking
         }
 
         private readonly List<ClassInfo> _classes = new List<ClassInfo>();
-        private readonly Dictionary<int, ClassInfo> _classByNode = new Dictionary<int, ClassInfo>();
-        private readonly Dictionary<int, ClassInfo> _classByValue = new Dictionary<int, ClassInfo>();
+        /// <summary>Classes by instance type and by value type, shared by the modules of one compilation.</summary>
+        internal sealed class ClassRegistry
+        {
+            public readonly Dictionary<int, ClassInfo> ByNode = new Dictionary<int, ClassInfo>();
+            public readonly Dictionary<int, ClassInfo> ByValue = new Dictionary<int, ClassInfo>();
+        }
+
+        private Dictionary<int, ClassInfo> _classByNode => _registry.ByNode;
+        private Dictionary<int, ClassInfo> _classByValue => _registry.ByValue;
         private readonly Dictionary<ClassDecl, ClassInfo> _classByDecl = new Dictionary<ClassDecl, ClassInfo>();
         private HashSet<NameNode>? _superNames;
         private ClassInfo? _class; // the class whose members are being checked
@@ -107,7 +116,7 @@ namespace Lluna.Checking
         private void DeclareClass(ClassDecl decl, string name)
         {
             TypeId alias = _t.NewAlias(name);
-            var ci = new ClassInfo(decl, name, alias);
+            var ci = new ClassInfo(decl, _src, name, alias);
             _resolver.Names[name] = alias;
             _classes.Add(ci);
             _classByDecl[decl] = ci;
@@ -182,7 +191,7 @@ namespace Lluna.Checking
                 return;
             }
             ResolveClass(b);
-            if (b.Decl.Span.Start > ci.Decl.Span.Start)
+            if (ReferenceEquals(b.Source, ci.Source) && b.Decl.Span.Start > ci.Decl.Span.Start)
                 Error(4019, ci.Decl.Extends!.Span, "Class '" + b.Name + "' must be declared before '" + ci.Name + "', which extends it (the base table is used when '" + ci.Name + "' is built).");
             ci.Base = b;
             ci.BaseInstance = _t.Resolve(baseType);

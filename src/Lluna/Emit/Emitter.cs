@@ -31,7 +31,7 @@ namespace Lluna.Emit
             if (tree.Kind == SourceKind.Declarations)
                 return null;
             var edits = new List<Edit>();
-            if (binding != null) edits.AddRange(Lowering.Lower(tree, binding, diagnostics, check?.IsTests));
+            if (binding != null) edits.AddRange(Lowering.Lower(tree, binding, diagnostics, check?.IsTests, check?.HostEnums));
             return Write(tree, edits, 0, tree.Source.Bytes.Length);
         }
 

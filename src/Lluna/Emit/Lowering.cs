@@ -54,9 +54,9 @@ namespace Lluna.Emit
 
         /// <summary>The edits for <paramref name="tree"/>, in no particular order and never overlapping.</summary>
         public static List<Edit> Lower(SyntaxTree tree, BindResult bind, DiagnosticBag diagnostics,
-            IReadOnlyDictionary<IsExpr, IsTest[]>? isTests = null)
+            IReadOnlyDictionary<IsExpr, IsTest[]>? isTests = null, IReadOnlyDictionary<string, EnumLayout>? hostEnums = null)
         {
-            var l = new Lowering(tree, bind, diagnostics) { _isTests = isTests };
+            var l = new Lowering(tree, bind, diagnostics) { _isTests = isTests, _hostEnums = hostEnums };
             l.Run();
             return l._edits;
         }
@@ -280,8 +280,17 @@ namespace Lluna.Emit
 
         // ------------------------------------------------------------------ enums
 
-        private Symbol? EnumOf(NameExpr n) =>
-            _bind.References.TryGetValue(n.Name, out Reference r) && _enums.ContainsKey(r.Symbol) ? r.Symbol : null;
+        private IReadOnlyDictionary<string, EnumLayout>? _hostEnums;
+
+        /// <summary>The enum a name refers to: one of the file, or a host enum (<c>declare enum</c>, a global).</summary>
+        private Symbol? EnumOf(NameExpr n)
+        {
+            if (!_bind.References.TryGetValue(n.Name, out Reference r)) return null;
+            if (_enums.ContainsKey(r.Symbol)) return r.Symbol;
+            if (r.Symbol.Kind != SymbolKind.FreeGlobal || _hostEnums == null || !_hostEnums.TryGetValue(r.Symbol.Name, out EnumLayout? layout)) return null;
+            _enums[r.Symbol] = layout;
+            return r.Symbol;
+        }
 
         /// <summary><c>Stance.Guard</c> → <c>2</c>.</summary>
         private bool EnumConstant(FieldExpr f)
@@ -350,8 +359,6 @@ namespace Lluna.Emit
         /// <summary>The declaration: nothing, or (used as a value) its table with <c>values</c>/<c>name</c> behind <c>__index</c>.</summary>
         private void EnumDeclaration(EnumDecl e)
         {
-            if (e.Export == ExportMode.Export)
-                _diagnostics.Error(9004, e.Name.Span, "'export enum' is not supported yet by this compiler version (modules arrive in L5).");
             if (!_bind.Declarations.TryGetValue(e.Name, out Symbol? s) || !_enumValues.Contains(s))
             {
                 Replace(e.Span, "");

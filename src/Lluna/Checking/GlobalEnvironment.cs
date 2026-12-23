@@ -3,7 +3,9 @@
 using System;
 using System.Collections.Generic;
 using Lluna.Diagnostics;
+using Lluna.Modules;
 using Lluna.Syntax;
+using Lluna.Text;
 using Lluna.Types;
 
 namespace Lluna.Checking
@@ -11,11 +13,11 @@ namespace Lluna.Checking
     /// <summary>
     /// Global names and types that declaration files (<c>.d.lluna</c>) provide: the bundled Lua 5.5 library and host
     /// APIs: <c>declare global</c>, <c>declare function</c> (repeat it to overload; may be generic), <c>declare type</c> and
-    /// interfaces. Classes, enums and modules are read from L4–L5 on (their names are <c>any</c> until then).
+    /// interfaces, host classes (<c>declare class</c>, <c>declare extension</c>), enums and modules (<c>declare module</c>).
     /// </summary>
     public sealed class GlobalEnvironment
     {
-        private sealed class Node
+        internal sealed class Node
         {
             public TypeId Declared = TypeId.None;
             public readonly List<TypeId> Overloads = new List<TypeId>();
@@ -42,6 +44,8 @@ namespace Lluna.Checking
             Globals = shared.Globals;
             Types = shared.Types;
             Intrinsics = shared.Intrinsics;
+            Modules = shared.Modules;
+            Enums = shared.Enums;
         }
 
         /// <summary>
@@ -56,6 +60,12 @@ namespace Lluna.Checking
 
         public Dictionary<string, TypeId> Types { get; } = new Dictionary<string, TypeId>(StringComparer.Ordinal);
 
+        /// <summary><c>declare module "name"</c> blocks: what <c>require("name")</c> gives, before any file is looked for.</summary>
+        public Dictionary<string, ModuleInfo> Modules { get; } = new Dictionary<string, ModuleInfo>(StringComparer.Ordinal);
+
+        /// <summary>Global host enums (<c>declare enum</c>): their members are written as literals, like a file's own enums.</summary>
+        public Dictionary<string, EnumLayout> Enums { get; } = new Dictionary<string, EnumLayout>(StringComparer.Ordinal);
+
         /// <summary>
         /// Paths (<c>ipairs</c>, <c>table.insert</c>) of library functions the checker types specially, because their
         /// signatures depend on the argument's kind (array, map or record) in ways a generic signature cannot say.
@@ -67,102 +77,358 @@ namespace Lluna.Checking
             DiagnosticBag diagnostics)
         {
             var env = new GlobalEnvironment(table);
-            var resolver = new TypeResolver(table, diagnostics);
-            var roots = new Dictionary<string, Node>(StringComparer.Ordinal);
-            var order = new List<string>();
             var all = new List<SyntaxTree>(library);
             all.AddRange(declarations);
-            var aliases = new List<TypeId>();
+            var units = new List<Unit>();
             foreach (SyntaxTree tree in all)
             {
-                foreach (Stat s in tree.Root.Body.Statements)
-                {
-                    switch (s)
-                    {
-                        case TypeAliasDecl a:
-                        {
-                            string name = tree.Source.ToString(a.Name.Span);
-                            TypeId alias = table.NewAlias(name);
-                            resolver.Names[name] = alias;
-                            resolver.AddPending(alias, a, tree.Source);
-                            aliases.Add(alias);
-                            break;
-                        }
-                        case InterfaceDecl i:
-                        {
-                            string name = tree.Source.ToString(i.Name.Span);
-                            TypeId alias = table.NewAlias(name);
-                            resolver.Names[name] = alias;
-                            resolver.AddPending(alias, i, tree.Source);
-                            aliases.Add(alias);
-                            break;
-                        }
-                        case ClassDecl _: case EnumDecl _:
-                            resolver.Names[tree.Source.ToString(((DeclStat)s).Name.Span)] = table.Any;
-                            break;
-                    }
-                }
-            }
-            resolver.ResolvePending(aliases);
-            foreach (SyntaxTree tree in all)
-            {
-                resolver.Source = tree.Source;
                 bool intrinsic = false;
                 foreach (SyntaxTree lib in library) if (ReferenceEquals(lib, tree)) intrinsic = true;
-                foreach (Stat s in tree.Root.Body.Statements)
-                {
-                    switch (s)
-                    {
-                        case DeclareGlobalDecl g:
-                            Root(roots, order, tree.Source.ToString(g.Name.Span)).Declared = resolver.Resolve(g.Type);
-                            break;
-                        case DeclareFunctionDecl f:
-                        {
-                            Node node = Root(roots, order, tree.Source.ToString(f.Path[0].Span));
-                            string path = tree.Source.ToString(f.Path[0].Span);
-                            for (int i = 1; i < f.Path.Count; i++)
-                            {
-                                string part = tree.Source.ToString(f.Path[i].Span);
-                                node = node.Child(part);
-                                path += "." + part;
-                            }
-                            if (f.Method != null)
-                            {
-                                string part = tree.Source.ToString(f.Method.Span);
-                                node = node.Child(part);
-                                path += "." + part;
-                            }
-                            TypeId fn = resolver.Function(f.Signature);
-                            if (f.Method != null) fn = WithSelf(table, fn);
-                            node.Overloads.Add(fn);
-                            if (intrinsic && HasAttribute(tree, f, "intrinsic")) env.Intrinsics.Add(path);
-                            break;
-                        }
-                    }
-                }
+                units.Add(new Unit(tree.Source, tree.Root.Body.Statements, intrinsic));
             }
-            resolver.CheckConstraints();
-            foreach (string name in order) env.Globals[name] = Finish(table, roots[name]);
-            foreach (var pair in resolver.Names) env.Types[pair.Key] = pair.Value;
+            var reader = new Reader(table, diagnostics, null, env);
+            reader.Read(units);
+            foreach (string name in reader.Order) env.Globals[name] = Finish(table, reader.Roots[name]);
+            foreach (var pair in reader.Resolver.Names) env.Types[pair.Key] = pair.Value;
+            foreach (var pair in reader.Enums) env.Enums[pair.Key] = pair.Value;
+            // 'declare module "name"' blocks: read after the global names, which they see
+            foreach (Unit u in units)
+                foreach (Stat s in u.Statements)
+                    if (s is DeclareModuleDecl m)
+                    {
+                        string name = Literals.DecodeString(u.Source.Slice(m.Name.Span));
+                        if (env.Modules.ContainsKey(name))
+                        {
+                            diagnostics.Error(3011, m.Name.Span, "Conflicting declarations of 'module \"" + name + "\"': two declaration files declare it.");
+                            continue;
+                        }
+                        env.Modules[name] = ReadModule(env, name, new Unit(u.Source, m.Declarations, false), diagnostics);
+                    }
             return env;
         }
 
-        private static bool HasAttribute(SyntaxTree tree, DeclStat d, string name)
+        /// <summary>A module from declarations (a <c>.d.lluna</c> file or a <c>declare module</c> block): its functions and globals are the fields of its value.</summary>
+        internal static ModuleInfo ReadModule(GlobalEnvironment env, string path, Unit unit, DiagnosticBag diagnostics)
         {
-            foreach (AttributeNode a in d.Attributes)
-                if (tree.Source.ToString(a.Name.Span) == name) return true;
-            return false;
+            var reader = new Reader(env.Table, diagnostics, env.Types, null);
+            reader.Read(new List<Unit> { unit });
+            var fields = new List<ShapeField>();
+            foreach (string name in reader.Order) fields.Add(new ShapeField(name, Finish(env.Table, reader.Roots[name]), false, false));
+            var types = new Dictionary<string, TypeId>(StringComparer.Ordinal);
+            var info = new ModuleInfo(path, env.Table.Shape(fields.ToArray(), TypeId.None, TypeId.None), types);
+            foreach (string name in reader.Declared)
+            {
+                types[name] = reader.Resolver.Names[name];
+                info._order.Add(name);
+                if (reader.Enums.TryGetValue(name, out EnumLayout? layout)) info.Enums[name] = layout;
+            }
+            return info;
         }
 
-        private static Node Root(Dictionary<string, Node> roots, List<string> order, string name)
+        internal sealed class Unit
         {
-            if (!roots.TryGetValue(name, out Node? n))
+            public Unit(SourceText source, IReadOnlyList<Stat> statements, bool intrinsic)
             {
-                n = new Node();
-                roots.Add(name, n);
-                order.Add(name);
+                Source = source;
+                Statements = statements;
+                Intrinsic = intrinsic;
             }
-            return n;
+
+            public SourceText Source { get; }
+            public IReadOnlyList<Stat> Statements { get; }
+            public bool Intrinsic { get; }
+        }
+
+        /// <summary>Reads declarations: types first (aliases, interfaces, host classes, enums), then globals, functions and extensions.</summary>
+        private sealed class Reader
+        {
+            private readonly TypeTable _t;
+            private readonly DiagnosticBag _diagnostics;
+            private readonly GlobalEnvironment? _env;
+            private readonly Dictionary<string, (ClassDecl Decl, SourceText Source, TypeId Instance, TypeId[] Params)> _classes =
+                new Dictionary<string, (ClassDecl, SourceText, TypeId, TypeId[])>(StringComparer.Ordinal);
+            private readonly HashSet<string> _resolving = new HashSet<string>(StringComparer.Ordinal);
+            private readonly HashSet<string> _resolved = new HashSet<string>(StringComparer.Ordinal);
+            private readonly Dictionary<string, List<(MemberNode Member, SourceText Source)>> _extensions =
+                new Dictionary<string, List<(MemberNode, SourceText)>>(StringComparer.Ordinal);
+
+            public Reader(TypeTable table, DiagnosticBag diagnostics, IReadOnlyDictionary<string, TypeId>? outer, GlobalEnvironment? env)
+            {
+                _t = table;
+                _diagnostics = diagnostics;
+                _env = env;
+                Resolver = new TypeResolver(table, diagnostics);
+                if (outer != null) foreach (var pair in outer) Resolver.Names[pair.Key] = pair.Value;
+            }
+
+            public TypeResolver Resolver { get; }
+            public readonly Dictionary<string, Node> Roots = new Dictionary<string, Node>(StringComparer.Ordinal);
+            public readonly List<string> Order = new List<string>();
+            public readonly Dictionary<string, EnumLayout> Enums = new Dictionary<string, EnumLayout>(StringComparer.Ordinal);
+
+            /// <summary>The type names this read declared, in order.</summary>
+            public readonly List<string> Declared = new List<string>();
+
+            private readonly HashSet<string> _declaredSet = new HashSet<string>(StringComparer.Ordinal);
+
+            private void Name(string name, TypeId type, NameNode at)
+            {
+                if (!_declaredSet.Add(name) || Resolver.IsBuiltin(name))
+                {
+                    _diagnostics.Error(3011, at.Span, "Conflicting declarations of '" + name + "': it is declared twice.");
+                    return;
+                }
+                Resolver.Names[name] = type;
+                Declared.Add(name);
+            }
+
+            public void Read(List<Unit> units)
+            {
+                var aliases = new List<TypeId>();
+                foreach (Unit u in units)
+                {
+                    Resolver.Source = u.Source;
+                    foreach (Stat s in u.Statements)
+                    {
+                        string Text(NameNode n) => u.Source.ToString(n.Span);
+                        switch (s)
+                        {
+                            case TypeAliasDecl a:
+                            {
+                                TypeId alias = _t.NewAlias(Text(a.Name));
+                                Name(Text(a.Name), alias, a.Name);
+                                Resolver.AddPending(alias, a, u.Source);
+                                aliases.Add(alias);
+                                break;
+                            }
+                            case InterfaceDecl i:
+                            {
+                                TypeId alias = _t.NewAlias(Text(i.Name));
+                                Name(Text(i.Name), alias, i.Name);
+                                Resolver.AddPending(alias, i, u.Source);
+                                aliases.Add(alias);
+                                break;
+                            }
+                            case ClassDecl c:
+                            {
+                                string name = Text(c.Name);
+                                var ps = new TypeId[c.TypeParams.Count];
+                                for (int k = 0; k < ps.Length; k++) ps[k] = _t.NewTypeParam(Text(c.TypeParams[k].Name));
+                                TypeId instance = _t.NewClass(name, ps);
+                                TypeId alias = _t.NewAlias(name);
+                                if (ps.Length > 0) _t.SetAliasTypeParams(alias, ps);
+                                _t.SetAliasTarget(alias, instance);
+                                Name(name, alias, c.Name);
+                                _classes[name] = (c, u.Source, instance, ps);
+                                break;
+                            }
+                            case EnumDecl e:
+                            {
+                                EnumLayout layout = EnumLayout.Read(e, u.Source, _diagnostics);
+                                TypeId type = BuildEnum(_t, layout, out TypeId value);
+                                Name(layout.Name, type, e.Name);
+                                Enums[layout.Name] = layout;
+                                Root(layout.Name).Declared = value;
+                                break;
+                            }
+                            case DeclareExtensionDecl x:
+                            {
+                                string target = Text(x.Target.Path[0]);
+                                if (!_extensions.TryGetValue(target, out var list)) _extensions[target] = list = new List<(MemberNode, SourceText)>();
+                                foreach (MemberNode m in x.Members) list.Add((m, u.Source));
+                                break;
+                            }
+                        }
+                    }
+                }
+                foreach (var pair in _classes)
+                {
+                    Resolver.Source = pair.Value.Source;
+                    Resolver.PushTypeParams(pair.Value.Decl.TypeParams, pair.Value.Params, resolve: true);
+                    Resolver.PopTypeParams();
+                }
+                Resolver.ResolvePending(aliases);
+                foreach (string name in _classes.Keys) ResolveClass(name);
+                foreach (var pair in _extensions)
+                    if (!_classes.ContainsKey(pair.Key))
+                        foreach (var (m, _) in pair.Value)
+                        {
+                            _diagnostics.Error(3002, m.Span, "Unknown type '" + pair.Key + "': 'declare extension' needs a 'declare class' in the same declarations.");
+                            break;
+                        }
+                foreach (Unit u in units)
+                {
+                    Resolver.Source = u.Source;
+                    foreach (Stat s in u.Statements)
+                    {
+                        switch (s)
+                        {
+                            case DeclareGlobalDecl g:
+                                Root(u.Source.ToString(g.Name.Span)).Declared = Resolver.Resolve(g.Type);
+                                break;
+                            case DeclareFunctionDecl f:
+                            {
+                                Node node = Root(u.Source.ToString(f.Path[0].Span));
+                                string path = u.Source.ToString(f.Path[0].Span);
+                                for (int i = 1; i < f.Path.Count; i++)
+                                {
+                                    string part = u.Source.ToString(f.Path[i].Span);
+                                    node = node.Child(part);
+                                    path += "." + part;
+                                }
+                                if (f.Method != null)
+                                {
+                                    string part = u.Source.ToString(f.Method.Span);
+                                    node = node.Child(part);
+                                    path += "." + part;
+                                }
+                                TypeId fn = Resolver.Function(f.Signature);
+                                if (f.Method != null) fn = WithSelf(_t, fn);
+                                node.Overloads.Add(fn);
+                                if (u.Intrinsic && _env != null && HasAttribute(u.Source, f, "intrinsic")) _env.Intrinsics.Add(path);
+                                break;
+                            }
+                        }
+                    }
+                }
+                Resolver.CheckConstraints();
+            }
+
+            /// <summary>A host class: a nominal type whose shape is its members, its base's and its extensions'.</summary>
+            private void ResolveClass(string name)
+            {
+                if (_resolved.Contains(name)) return;
+                var (decl, source, instance, ps) = _classes[name];
+                if (!_resolving.Add(name))
+                {
+                    _diagnostics.Error(4010, decl.Name.Span, "Class '" + name + "' cannot extend itself (circular inheritance).");
+                    return;
+                }
+                Resolver.Source = source;
+                var fields = new List<ShapeField>();
+                TypeId baseInstance = TypeId.None;
+                if (decl.Extends is NamedType bn && _classes.ContainsKey(source.ToString(bn.Path[0].Span)) && bn.Path.Count == 1)
+                    ResolveClass(source.ToString(bn.Path[0].Span));
+                Resolver.Source = source;
+                Resolver.PushTypeParams(decl.TypeParams, ps, resolve: false);
+                try
+                {
+                    if (decl.Extends != null)
+                    {
+                        TypeId b = Resolver.Resolve(decl.Extends);
+                        if (_t.IsClass(b))
+                        {
+                            baseInstance = _t.Resolve(b);
+                            TypeInfo shape = _t.Info(baseInstance);
+                            if (shape.Kind == TypeKind.Shape) fields.AddRange(shape.Fields);
+                        }
+                        else if (!_t.IsAnyLike(b))
+                            _diagnostics.Error(4010, decl.Extends.Span, "Class '" + name + "' can only extend a class, not '" + _t.Display(b) + "'.");
+                    }
+                    var own = new List<MemberNode>(decl.Members);
+                    Add(fields, Resolver.Shape(own, decl.Span), instance, replace: true, source, null);
+                    if (_extensions.TryGetValue(name, out var ext))
+                        foreach (var (m, src) in ext)
+                        {
+                            Resolver.Source = src;
+                            Add(fields, Resolver.Shape(new[] { m }, m.Span), instance, replace: false, src, m);
+                        }
+                    _t.SetClass(instance, _t.Shape(fields.ToArray(), TypeId.None, TypeId.None), baseInstance);
+                }
+                finally
+                {
+                    Resolver.PopTypeParams();
+                    _resolving.Remove(name);
+                    _resolved.Add(name);
+                }
+            }
+
+            /// <summary>Adds a member shape's fields (methods take <c>self</c> as the instance); an extension may not repeat a name (LN3011).</summary>
+            private void Add(List<ShapeField> fields, TypeId shape, TypeId instance, bool replace, SourceText source, MemberNode? ext)
+            {
+                TypeInfo info = _t.Info(shape);
+                if (info.Kind != TypeKind.Shape) return;
+                foreach (ShapeField f in info.Fields)
+                {
+                    ShapeField field = new ShapeField(f.Name, WithInstance(f.Type, instance), f.Optional, f.Readonly);
+                    int at = -1;
+                    for (int i = 0; i < fields.Count; i++) if (fields[i].Name == f.Name) at = i;
+                    if (at >= 0 && !replace)
+                    {
+                        _diagnostics.Error(3011, ext!.Name != null ? ext.Name.Span : ext.Span,
+                            "Conflicting declarations of '" + f.Name + "': the class or another extension already declares it.");
+                        continue;
+                    }
+                    if (at >= 0) fields[at] = field;
+                    else fields.Add(field);
+                }
+            }
+
+            private TypeId WithInstance(TypeId fn, TypeId instance)
+            {
+                TypeInfo info = _t[fn];
+                if (info.Kind != TypeKind.Func || info.Params.Length == 0 || info.Params[0].Name != "self" || !_t.IsAnyLike(info.Params[0].Type)) return fn;
+                var ps = (FuncParam[])info.Params.Clone();
+                ps[0] = new FuncParam("self", instance, false);
+                return _t.Func(ps, info.VarargParam, info.Results, info.TypeParams);
+            }
+
+            public Node Root(string name)
+            {
+                if (!Roots.TryGetValue(name, out Node? n))
+                {
+                    n = new Node();
+                    Roots.Add(name, n);
+                    Order.Add(name);
+                }
+                return n;
+            }
+        }
+
+        /// <summary>
+        /// An enum's types (plan §4.9): the type <c>E</c> is the union of its members (each a nominal type over its literal),
+        /// or a nominal integer for <c>@flags</c>; <paramref name="value"/> is the type of the table <c>E</c>
+        /// (read-only members, <c>values</c>, <c>name</c>).
+        /// </summary>
+        internal static TypeId BuildEnum(TypeTable t, EnumLayout layout, out TypeId value)
+        {
+            TypeId enumType;
+            var memberTypes = new TypeId[layout.Members.Count];
+            if (layout.IsFlags)
+            {
+                enumType = t.NewFlagsEnum(layout.Name);
+                for (int i = 0; i < memberTypes.Length; i++) memberTypes[i] = enumType;
+            }
+            else
+            {
+                for (int i = 0; i < memberTypes.Length; i++)
+                {
+                    EnumMember m = layout.Members[i];
+                    memberTypes[i] = t.NewEnumMember(layout.Name + "." + m.Name, m.IsString ? t.StringLiteral(m.Text!) : t.IntLiteral(m.Integer));
+                }
+                enumType = t.NewAlias(layout.Name);
+                t.SetAliasTarget(enumType, memberTypes.Length == 0 ? t.Never : t.Union(memberTypes));
+                foreach (TypeId m in memberTypes) t.SetEnumOf(m, enumType);
+            }
+            var fields = new List<ShapeField>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < memberTypes.Length; i++)
+                if (seen.Add(layout.Members[i].Name) && !EnumLayout.IsReserved(layout.Members[i].Name))
+                    fields.Add(new ShapeField(layout.Members[i].Name, memberTypes[i], false, true));
+            var self = new FuncParam("self", t.Any, false);
+            fields.Add(new ShapeField("values", t.Func(new[] { self }, TypeId.None, new TypePack(new[] { t.Array(enumType, false) }, TypeId.None)), false, true));
+            fields.Add(new ShapeField("name", t.Func(new[] { self, new FuncParam("value", enumType, false) }, TypeId.None,
+                new TypePack(new[] { t.String }, TypeId.None)), false, true));
+            value = t.NewAlias("typeof " + layout.Name);
+            t.SetAliasTarget(value, t.Shape(fields.ToArray(), TypeId.None, TypeId.None));
+            return enumType;
+        }
+
+        private static bool HasAttribute(SourceText source, DeclStat d, string name)
+        {
+            foreach (AttributeNode a in d.Attributes)
+                if (source.ToString(a.Name.Span) == name) return true;
+            return false;
         }
 
         private static TypeId WithSelf(TypeTable t, TypeId fn)

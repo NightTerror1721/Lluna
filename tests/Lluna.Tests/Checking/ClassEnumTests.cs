@@ -377,7 +377,10 @@ k.only = 2
 ", new[] { 4020, 2006 }).SetName("class_reserved_and_getter_only"),
             new TestCaseData(@"export class X
 end
-", new[] { 9004 }).SetName("export_class_waits"),
+export enum E
+  A
+end
+", System.Array.Empty<int>()).SetName("export_class_and_enum"),
             new TestCaseData(@"local function f() return Later.new() end
 class Later
 end

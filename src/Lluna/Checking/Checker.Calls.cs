@@ -17,6 +17,11 @@ namespace Lluna.Checking
             string? intrinsic = IntrinsicPath(c);
             if (intrinsic != null) return Intrinsic(intrinsic, c);
             if (ClassCall(c, expected, out TypePack classResult)) return classResult;
+            if (Required(c) is Modules.ModuleInfo module)
+            {
+                Expr(c.Arguments[0]);
+                return new TypePack(new[] { module.Value }, TypeId.None);
+            }
             TypeId fn;
             TypeId self = TypeId.None;
             if (c.Method != null)

@@ -49,8 +49,10 @@ namespace Lluna.Checking
             if (_isTests.ContainsKey(i)) return _t.Boolean;
             var tests = new List<IsTest>();
             bool ok = true;
+            _isWritten = i.Type is NamedType written ? _src.ToString(written.Span) : null;
             foreach (TypeId m in _t.MembersOf(target))
                 if (!TestFor(m, tests, i.Type.Span)) ok = false;
+            _isWritten = null;
             if (!ok) return _t.Boolean;
             if (Indistinct(operand, target, tests) is TypeId alike)
             {
@@ -144,6 +146,8 @@ namespace Lluna.Checking
 
         internal static bool IsSimple(Expr e) => e is NameExpr || (e is FieldExpr f && IsSimple(f.Target));
 
+        private string? _isWritten; // the target as written, when it is one named type
+
         private bool TestFor(TypeId m, List<IsTest> tests, TextSpan span)
         {
             TypeId r = _t.Resolve(m);
@@ -172,7 +176,22 @@ namespace Lluna.Checking
                         Error(4017, span, "'is' cannot test the type arguments of '" + Show(r) + "' (they are erased): test a class that is not generic.");
                         return false;
                     }
-                    if (!_classByNode.TryGetValue(r.Index, out ClassInfo? ci)) return false;
+                    if (!_classByNode.TryGetValue(r.Index, out ClassInfo? ci))
+                    {
+                        Error(4017, span, "'is' cannot test host class '" + Show(r) + "' at run time (it is declared, not a Lluna class).");
+                        return false;
+                    }
+                    if (!ReferenceEquals(ci.Source, _src))
+                    {
+                        // a class of another module: its table is reached the way the test names it ('squads.Squad')
+                        if (_isWritten == null)
+                        {
+                            Error(4017, span, "'is' with class '" + ci.Name + "' of another module must name it alone ('x is mod." + ci.Name + "').");
+                            return false;
+                        }
+                        tests.Add(new IsTest(IsTestKind.Class, _isWritten));
+                        return true;
+                    }
                     tests.Add(new IsTest(IsTestKind.Class, ci.Name));
                     return true;
                 }

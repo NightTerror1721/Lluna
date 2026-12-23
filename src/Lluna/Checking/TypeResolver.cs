@@ -49,6 +49,9 @@ namespace Lluna.Checking
         /// <summary>Type names of the current file and environment (aliases and interfaces; classes and enums are <c>any</c> until L4).</summary>
         public Dictionary<string, TypeId> Names { get; } = new Dictionary<string, TypeId>(StringComparer.Ordinal);
 
+        /// <summary>Locals bound to <c>require(...)</c> at the top level: <c>squads.Squad</c> is an exported type of that module.</summary>
+        public Dictionary<string, Modules.ModuleInfo> Modules { get; } = new Dictionary<string, Modules.ModuleInfo>(StringComparer.Ordinal);
+
         /// <summary>Resolves <c>typeof x.y</c> (the checker knows value types).</summary>
         public Func<TypeofType, SourceText, TypeId>? Typeof { get; set; }
 
@@ -279,7 +282,7 @@ namespace Lluna.Checking
         private TypeId Named(NamedType n)
         {
             string name = Source.ToString(n.Path[0].Span);
-            if (n.Path.Count > 1) return _t.Any; // module-qualified types arrive with modules (L5)
+            if (n.Path.Count > 1) return Qualified(n, name);
             for (int i = _typeParams.Count - 1; i >= 0; i--)
                 if (_typeParams[i].TryGetValue(name, out TypeId param))
                 {
@@ -298,6 +301,12 @@ namespace Lluna.Checking
                 return _t.Error;
             }
             if (_pending.Count > 0) ResolveAlias(named);
+            return Apply(n, name, named);
+        }
+
+        /// <summary>A named type with its type arguments (<c>Pool&lt;integer&gt;</c>), checked against its parameters.</summary>
+        private TypeId Apply(NamedType n, string name, TypeId named)
+        {
             TypeId[] ps = _t[named].Kind == TypeKind.Alias ? _t[named].TypeParams : System.Array.Empty<TypeId>();
             if (ps.Length == 0)
             {
@@ -323,6 +332,25 @@ namespace Lluna.Checking
                 if (!c.IsNone) CheckConstraint(args[i], _t.Substitute(c, map), n.TypeArgs[i].Span);
             }
             return instance;
+        }
+
+        /// <summary><c>squads.Squad&lt;T&gt;</c>: an exported type of a required module.</summary>
+        private TypeId Qualified(NamedType n, string first)
+        {
+            if (!Modules.TryGetValue(first, out Modules.ModuleInfo? module) || n.Path.Count != 2)
+            {
+                Diagnostics.Error(3002, n.Span, "Unknown type '" + Source.ToString(TextSpan.FromBounds(n.Path[0].Span.Start, n.Path[n.Path.Count - 1].Span.End)) +
+                    "' ('a.B' names a type exported by a module required at the top level: local a = require(\"...\")).");
+                return _t.Error;
+            }
+            string name = Source.ToString(n.Path[1].Span);
+            if (!module.Types.TryGetValue(name, out TypeId named))
+            {
+                if (_t.Info(module.Value).Kind == TypeKind.Error) return _t.Error; // not found or circular: reported at the require
+                Diagnostics.Error(3006, n.Path[1].Span, "'" + name + "' is not exported by module '" + first + "'.");
+                return _t.Error;
+            }
+            return Apply(n, first + "." + name, named);
         }
 
         private void Arity(NamedType n, string name, int expected) =>
