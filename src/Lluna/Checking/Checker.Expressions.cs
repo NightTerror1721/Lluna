@@ -182,9 +182,10 @@ namespace Lluna.Checking
             var results = new List<TypeId>();
             bool missing = false;
             IReadOnlyList<TypeId> operands = _t.Operands(target);
+            TypeId receiver = Receiver(target, operands);
             foreach (TypeId m in operands)
             {
-                TypeId r = MemberOf(m, name, nameSpan, out bool found);
+                TypeId r = MemberOf(m, name, nameSpan, out bool found, receiver);
                 if (!found)
                 {
                     if (_t.KindOf(m) == TypeKind.Nil)
@@ -208,7 +209,27 @@ namespace Lluna.Checking
             return results.Count == 0 ? _t.Error : _t.Union(results);
         }
 
-        private TypeId MemberOf(TypeId m, string name, TextSpan span, out bool found)
+        /// <summary>
+        /// A member's type read through <paramref name="receiver"/>: <c>self</c> in it is the receiver (plan §12.1), the
+        /// class's instance type when read on the class value (<c>Pool.add</c>).
+        /// </summary>
+        private TypeId SelfIn(TypeId member, TypeId receiver)
+        {
+            if (!_t.SelfUsed || !_t.MentionsSelf(member)) return member;
+            if (_classByValue.TryGetValue(_t.Resolve(receiver).Index, out ClassInfo? ci)) receiver = ci.Instance;
+            return _t.SubstituteSelf(member, receiver);
+        }
+
+        /// <summary>The receiver of a member read whose operands are the behaviour of a class instance or type parameter (itself).</summary>
+        private TypeId Receiver(TypeId target, IReadOnlyList<TypeId> operands)
+        {
+            if (!_t.SelfUsed || operands.Count != 1) return TypeId.None;
+            TypeId r = _t.Resolve(target);
+            TypeKind k = _t.KindOf(r);
+            return k == TypeKind.Distinct || k == TypeKind.TypeParam ? r : TypeId.None;
+        }
+
+        private TypeId MemberOf(TypeId m, string name, TextSpan span, out bool found, TypeId receiver = default)
         {
             found = true;
             TypeInfo info = _t.Info(m);
@@ -222,7 +243,7 @@ namespace Lluna.Checking
                 case TypeKind.Shape:
                 {
                     int i = Relations.FindField(info.Fields, name);
-                    if (i >= 0) return info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type;
+                    if (i >= 0) return SelfIn(info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type, receiver.IsNone ? m : receiver);
                     if (!info.Key.IsNone && _rel.IsAssignable(_t.StringLiteral(name), info.Key)) return _t.Optional(info.Value);
                     found = false;
                     return _t.Error;
@@ -302,7 +323,7 @@ namespace Lluna.Checking
                     case TypeKind.Shape:
                         if (k.Kind == TypeKind.StringLiteral)
                         {
-                            TypeId r = MemberOf(m, k.Text!, keyExpr.Span, out bool found);
+                            TypeId r = MemberOf(m, k.Text!, keyExpr.Span, out bool found, Receiver(target, members));
                             if (found)
                             {
                                 results.Add(r);
@@ -412,7 +433,9 @@ namespace Lluna.Checking
                 CheckAccess(container, name, span, read: false);
                 constructing = WritesReadonlyInConstructor(container, name, targetExpr);
             }
-            foreach (TypeId m in _t.Operands(container))
+            IReadOnlyList<TypeId> containers = _t.Operands(container);
+            TypeId receiver = Receiver(container, containers);
+            foreach (TypeId m in containers)
             {
                 TypeInfo info = _t.Info(m);
                 switch (info.Kind)
@@ -426,7 +449,7 @@ namespace Lluna.Checking
                         if (i >= 0)
                         {
                             if (info.Fields[i].Readonly && !constructing) Error(2006, span, "Property '" + name + "' is read-only.");
-                            slots.Add(info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type);
+                            slots.Add(SelfIn(info.Fields[i].Optional ? _t.Optional(info.Fields[i].Type) : info.Fields[i].Type, receiver.IsNone ? m : receiver));
                             continue;
                         }
                         if (!info.Key.IsNone && _rel.IsAssignable(_t.StringLiteral(name), info.Key)) { slots.Add(_t.Optional(info.Value)); continue; }

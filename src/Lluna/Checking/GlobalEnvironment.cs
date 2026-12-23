@@ -327,6 +327,7 @@ namespace Lluna.Checking
                     ResolveClass(source.ToString(bn.Path[0].Span));
                 Resolver.Source = source;
                 Resolver.PushTypeParams(decl.TypeParams, ps, resolve: false);
+                TypeId outerSelf = Resolver.SelfMeaning;
                 try
                 {
                     if (decl.Extends != null)
@@ -342,6 +343,7 @@ namespace Lluna.Checking
                             _diagnostics.Error(4010, decl.Extends.Span, "Class '" + name + "' can only extend a class, not '" + _t.Display(b) + "'.");
                     }
                     var own = new List<MemberNode>(decl.Members);
+                    Resolver.SelfMeaning = _t.SelfType; // 'grow(n: integer): self' (plan §12.1)
                     Add(fields, Resolver.Shape(own, decl.Span), instance, replace: true, source, null);
                     if (_extensions.TryGetValue(name, out var ext))
                         foreach (var (m, src) in ext)
@@ -353,6 +355,7 @@ namespace Lluna.Checking
                 }
                 finally
                 {
+                    Resolver.SelfMeaning = outerSelf;
                     Resolver.PopTypeParams();
                     _resolving.Remove(name);
                     _resolved.Add(name);

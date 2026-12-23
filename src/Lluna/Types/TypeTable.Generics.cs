@@ -164,6 +164,51 @@ namespace Lluna.Types
             _incomplete.Clear();
         }
 
+        /// <summary>
+        /// <c>self</c> in the members of a class, interface or declared class (plan §12.1): a type parameter that a member
+        /// access replaces by the receiver's type (<see cref="SubstituteSelf"/>), so that a subclass gets itself.
+        /// </summary>
+        public TypeId SelfType { get; }
+
+        /// <summary>Whether some member mentions <see cref="SelfType"/> (else nothing needs substituting).</summary>
+        public bool SelfUsed { get; set; }
+
+        /// <summary><paramref name="t"/> with <c>self</c> replaced by <paramref name="receiver"/>.</summary>
+        public TypeId SubstituteSelf(TypeId t, TypeId receiver)
+        {
+            if (!SelfUsed || t.IsNone || receiver.IsNone || !MentionsSelf(t)) return t;
+            return Substitute(t, new Dictionary<int, TypeId> { [SelfType.Index] = receiver });
+        }
+
+        /// <summary>Whether <paramref name="t"/> contains <c>self</c> outside classes and named aliases (which keep their own).</summary>
+        public bool MentionsSelf(TypeId t) => SelfUsed && MentionsSelf(t, 0);
+
+        private bool MentionsSelf(TypeId t, int depth)
+        {
+            if (t.IsNone || depth > 24) return false;
+            if (t == SelfType) return true;
+            TypeInfo info = Get(t.Index);
+            switch (info.Kind)
+            {
+                case TypeKind.Union: case TypeKind.Intersection: case TypeKind.Tuple:
+                    foreach (TypeId m in info.Members) if (MentionsSelf(m, depth + 1)) return true;
+                    return false;
+                case TypeKind.Array:
+                    return MentionsSelf(info.Element, depth + 1);
+                case TypeKind.Map:
+                    return MentionsSelf(info.Key, depth + 1) || MentionsSelf(info.Element, depth + 1);
+                case TypeKind.Shape:
+                    foreach (ShapeField f in info.Fields) if (MentionsSelf(f.Type, depth + 1)) return true;
+                    return MentionsSelf(info.Key, depth + 1) || MentionsSelf(info.Value, depth + 1);
+                case TypeKind.Func:
+                    foreach (FuncParam p in info.Params) if (MentionsSelf(p.Type, depth + 1)) return true;
+                    foreach (TypeId r in info.Results.Types) if (MentionsSelf(r, depth + 1)) return true;
+                    return MentionsSelf(info.VarargParam, depth + 1) || MentionsSelf(info.Results.Tail, depth + 1);
+                default:
+                    return false;
+            }
+        }
+
         /// <summary>Replaces type parameters by the types in <paramref name="map"/> (keyed by parameter index).</summary>
         public TypeId Substitute(TypeId t, IReadOnlyDictionary<int, TypeId> map)
         {

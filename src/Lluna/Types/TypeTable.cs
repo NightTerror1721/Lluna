@@ -195,6 +195,7 @@ namespace Lluna.Types
             Boolean = parent.Boolean; Integer = parent.Integer; Float = parent.Float; Number = parent.Number;
             String = parent.String; Table = parent.Table; Function = parent.Function; Thread = parent.Thread;
             Userdata = parent.Userdata; True = parent.True; False = parent.False; AnyPack = parent.AnyPack;
+            SelfType = parent.SelfType; SelfUsed = parent.SelfUsed;
         }
 
         /// <summary>Forbids further changes, so that layered tables can share this one (also across threads).</summary>
@@ -223,6 +224,7 @@ namespace Lluna.Types
             True = BoolLiteral(true);
             False = BoolLiteral(false);
             AnyPack = new TypePack(System.Array.Empty<TypeId>(), Any);
+            SelfType = Add(new TypeInfo(TypeKind.TypeParam) { Text = "self" }, null);
         }
 
         public TypeId Any { get; }

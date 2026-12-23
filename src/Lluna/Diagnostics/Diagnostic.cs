@@ -93,17 +93,26 @@ namespace Lluna.Diagnostics
 
         public void Error(int code, TextSpan span, string message) => Report(code, Severity.Error, span, message);
 
-        /// <summary>Stable sort by source position (diagnostics of later passes join the right place).</summary>
+        /// <summary>
+        /// Stable sort by source position (diagnostics of later passes join the right place), without repeats (a type
+        /// annotation resolved twice, for the signature and for the body, reports once).
+        /// </summary>
         public void SortByPosition()
         {
             var ordered = new List<(int Index, Diagnostic Item)>(_items.Count);
-            for (int i = 0; i < _items.Count; i++) ordered.Add((i, _items[i]));
+            var seen = new HashSet<(string, int, int, string)>();
+            for (int i = 0; i < _items.Count; i++)
+            {
+                Diagnostic d = _items[i];
+                if (seen.Add((d.Id, d.Span.Start, d.Span.Length, d.Message))) ordered.Add((i, d));
+            }
             ordered.Sort((a, b) =>
             {
                 int c = a.Item.Span.Start.CompareTo(b.Item.Span.Start);
                 return c != 0 ? c : a.Index.CompareTo(b.Index);
             });
-            for (int i = 0; i < ordered.Count; i++) _items[i] = ordered[i].Item;
+            _items.Clear();
+            for (int i = 0; i < ordered.Count; i++) _items.Add(ordered[i].Item);
         }
 
         public void Clear()

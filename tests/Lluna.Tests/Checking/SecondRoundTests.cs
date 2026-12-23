@@ -92,7 +92,82 @@ return M
 end
 print(find(1, 2))
 ", System.Array.Empty<int>()).SetName("recursion_any"),
+            // §12.1 self
+            new TestCaseData(@"class Node
+  value: integer = 0
+  next: self? = nil
+  setValue(v: integer): self
+    self.value = v
+    return self
+  end
+  same(other: self): boolean return other.value == self.value end
+end
+class Named extends Node
+  name: string = """"
+  setName(n: string): self
+    self.name = n
+    return self
+  end
+end
+interface Chain
+  with(x: integer): self
+end
+class Impl implements Chain
+  x: integer = 0
+  with(x: integer): self
+    self.x = x
+    return self
+  end
+end
+class Pool<T>
+  items: T[] = {}
+  add(x: T): self
+    table.insert(self.items, x)
+    return self
+  end
+end
+local n = Named.new()
+local a: Named = n:setValue(1):setName(""a"")
+local b: string = n:setValue(2).name
+local c: boolean = n:same(Named.new())
+local e: Named? = n.next
+n.next = Named.new()
+local i = Impl.new()
+local j: Impl = i:with(1):with(2)
+local ch: Chain = i
+local k: Chain = ch:with(3)
+local pp: Pool<integer> = Pool.new()
+local p: Pool<integer> = pp:add(1):add(2)
+local function first<N: Node>(x: N): N return x:setValue(0) end
+print(a, b, c, e, j, k, p, first(n))
+", System.Array.Empty<int>()).SetName("self_ok"),
+            new TestCaseData(@"class Node
+  value: integer = 0
+  next: self? = nil
+  same(other: self): boolean return other.value == self.value end
+  static make(): self return Node.new() end
+end
+class Named extends Node
+  name: string = """"
+end
+type F = fun(x: self): integer
+local n = Named.new()
+print(n:same(Node.new()))
+n.next = Node.new()
+", new[] { 2021, 2021, 2002, 2001 }).SetName("self_errors"),
         };
+
+        [Test]
+        public void SelfInDeclaredClasses()
+        {
+            var api = SourceText.FromString("h.d.lluna", "declare class Builder\n  size: integer\n  grow(n: integer): self\n  copyFrom(other: self): void\nend\n" +
+                "declare class Big extends Builder\n  extra: string\nend\ndeclare function make(): Big\n");
+            var compiler = new LlunaCompiler(new[] { api });
+            CompileResult r = compiler.Compile(SourceText.FromString("a.lluna",
+                "local b = make()\nlocal c: Big = b:grow(1):grow(2)\nb:copyFrom(c)\nlocal s: string = b:grow(1).extra\nlocal d: integer = b:grow(1)\nprint(c, s, d)"), SourceKind.Lluna);
+            Assert.That(compiler.DeclarationDiagnostics.Count, Is.EqualTo(0));
+            Assert.That(r.Diagnostics.Items.Select(d => d.Code), Is.EqualTo(new[] { 2001 }));
+        }
 
         [TestCaseSource(nameof(Cases))]
         public void Reports(string source, int[] expected)

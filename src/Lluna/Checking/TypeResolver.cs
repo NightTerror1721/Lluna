@@ -283,6 +283,22 @@ namespace Lluna.Checking
         }
 
         /// <summary><c>void</c> (plan §12.1): "no results", unless the file names a type <c>void</c>.</summary>
+        /// <summary>
+        /// What the type <c>self</c> means here (plan §12.1): <see cref="TypeTable.SelfType"/> in the instance members of
+        /// a class, interface or declared class, the class itself in its method bodies; None elsewhere (LN2021).
+        /// </summary>
+        public TypeId SelfMeaning { get; set; } = TypeId.None;
+
+        private bool IsReserved(NamedType n, string word)
+        {
+            if (n.Path.Count != 1 || n.TypeArgs.Count > 0) return false;
+            string name = Source.ToString(n.Path[0].Span);
+            if (name != word || Names.ContainsKey(name)) return false;
+            foreach (Dictionary<string, TypeId> scope in _typeParams)
+                if (scope.ContainsKey(name)) return false;
+            return true;
+        }
+
         private bool IsVoid(TypeNode t)
         {
             if (!(t is NamedType n) || n.Path.Count != 1 || n.TypeArgs.Count > 0) return false;
@@ -301,6 +317,16 @@ namespace Lluna.Checking
             {
                 Diagnostics.Error(2018, n.Span, "'void' is only a result type (after ':' of a function); for a value that may be missing, write T?.");
                 return _t.Error;
+            }
+            if (IsReserved(n, "self"))
+            {
+                if (SelfMeaning.IsNone)
+                {
+                    Diagnostics.Error(2021, n.Span, "The type 'self' is only valid in the instance members of a class, interface or declared class.");
+                    return _t.Error;
+                }
+                if (SelfMeaning == _t.SelfType) _t.SelfUsed = true;
+                return SelfMeaning;
             }
             for (int i = _typeParams.Count - 1; i >= 0; i--)
                 if (_typeParams[i].TryGetValue(name, out TypeId param))
@@ -481,6 +507,14 @@ namespace Lluna.Checking
         /// its call signatures.
         /// </summary>
         private TypeId Interface(InterfaceDecl i)
+        {
+            TypeId outerSelf = SelfMeaning;
+            SelfMeaning = _t.SelfType;
+            try { return InterfaceShape(i); }
+            finally { SelfMeaning = outerSelf; }
+        }
+
+        private TypeId InterfaceShape(InterfaceDecl i)
         {
             var fields = new List<ShapeField>();
             var own = new HashSet<string>(StringComparer.Ordinal);

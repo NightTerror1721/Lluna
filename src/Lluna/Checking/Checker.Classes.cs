@@ -154,7 +154,17 @@ namespace Lluna.Checking
                 var values = new List<ShapeField>();
                 if (ci.Decl.Extends != null) ResolveBase(ci, fields, values);
                 var self = new FuncParam("self", ci.Instance, false);
-                foreach (MemberNode m in ci.Decl.Members) DeclareMember(ci, m, self, fields, values);
+                TypeId outerSelf = _resolver.SelfMeaning;
+                try
+                {
+                    foreach (MemberNode m in ci.Decl.Members)
+                    {
+                        // 'self' in an instance member is the receiver's type, resolved at each access (plan §12.1)
+                        _resolver.SelfMeaning = IsInstanceMember(m) ? _t.SelfType : TypeId.None;
+                        DeclareMember(ci, m, self, fields, values);
+                    }
+                }
+                finally { _resolver.SelfMeaning = outerSelf; }
                 // 'new': written, inherited from the base (default constructor), or none
                 TypeId ctor;
                 if (ci.Constructor != null) ctor = ci.Constructor.Type;
@@ -205,6 +215,8 @@ namespace Lluna.Checking
                 foreach (ShapeField f in value.Fields)
                     if (f.Name != "new") values.Add(f);
         }
+
+        private static bool IsInstanceMember(MemberNode m) => (m.Modifiers & Modifiers.Static) == 0 && m.Kind != MemberKind.Constructor;
 
         private static void Put(List<ShapeField> fields, ShapeField f)
         {
@@ -374,15 +386,18 @@ namespace Lluna.Checking
             ClassInfo? outer = _class;
             _class = ci;
             _resolver.PushTypeParams(decl.TypeParams, ci.TypeParams, resolve: false);
+            TypeId outerSelf = _resolver.SelfMeaning;
             try
             {
                 foreach (MemberNode m in decl.Members)
                 {
+                    _resolver.SelfMeaning = IsInstanceMember(m) ? ci.Instance : TypeId.None; // in its own bodies 'self' is the class
                     if (m.Kind == MemberKind.Field && m.DefaultValue != null)
                     {
                         ci.Members.TryGetValue(Text(m.Name!), out ClassMember? f);
-                        TypeId t = Expr(m.DefaultValue, f?.Type ?? TypeId.None);
-                        if (f != null) CheckAssignable(t, f.Type, m.DefaultValue.Span);
+                        TypeId fieldType = f != null ? _t.SubstituteSelf(f.Type, ci.Instance) : TypeId.None;
+                        TypeId t = Expr(m.DefaultValue, fieldType);
+                        if (f != null) CheckAssignable(t, fieldType, m.DefaultValue.Span);
                         if ((m.Modifiers & Modifiers.Static) == 0) CheckDefaultNotHidden(ci, m);
                     }
                     if (m.Function == null) continue;
@@ -398,12 +413,14 @@ namespace Lluna.Checking
                     try { Function(m.Function, TypeId.None, self, m.Span); }
                     finally { _inStatic = outerStatic; }
                 }
+                _resolver.SelfMeaning = outerSelf;
                 if (ci.Constructor == null) CheckFieldsAssigned(ci, null);
                 CheckInheritance(ci);
                 CheckImplements(ci);
             }
             finally
             {
+                _resolver.SelfMeaning = outerSelf;
                 _resolver.PopTypeParams();
                 _class = outer;
             }
@@ -907,7 +924,7 @@ namespace Lluna.Checking
             if (shape.Kind != TypeKind.Shape) return TypeId.None;
             int at = Relations.FindField(shape.Fields, name);
             if (at < 0 || _t.Info(shape.Fields[at].Type).Kind != TypeKind.Func) return TypeId.None;
-            return shape.Fields[at].Type;
+            return SelfIn(shape.Fields[at].Type, t);
         }
     }
 }
