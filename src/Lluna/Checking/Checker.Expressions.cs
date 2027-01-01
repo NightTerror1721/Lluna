@@ -403,7 +403,9 @@ namespace Lluna.Checking
                 {
                     TypeId container = Expr(f.Target);
                     Deprecation(f.Target, container, Text(f.Name), f.Name.Span);
-                    return MemberSlot(container, Text(f.Name), f.Name.Span, f.Target);
+                    TypeId slot = MemberSlot(container, Text(f.Name), f.Name.Span, f.Target);
+                    if (_exprTypes != null) _exprTypes[f] = slot;
+                    return slot;
                 }
                 case IndexExpr x:
                 {
@@ -538,7 +540,14 @@ namespace Lluna.Checking
             int i = Relations.FindField(info.Fields, name);
             if (i >= 0) fields[i] = new ShapeField(name, type, false, false);
             else fields.Add(new ShapeField(name, type, false, false));
-            _types[s] = _t.Shape(fields.ToArray(), info.Key, info.Value);
+            TypeId before = DeclaredType(s), after = _t.Shape(fields.ToArray(), info.Key, info.Value);
+            if (_origins != null)
+                foreach (ShapeField f in fields)
+                {
+                    if (_fieldNames.TryGetValue((s, f.Name), out NameNode? at)) _origins.Member(after, f.Name, _src, at, "");
+                    else if (_origins.FindMember(_t, before, f.Name) is DeclaredAt known) _origins.Member(after, f.Name, known);
+                }
+            _types[s] = after;
             _flow.Reset(s);
         }
 
@@ -766,6 +775,7 @@ namespace Lluna.Checking
         private TypeId TableAs(TableExpr t, TypeId target)
         {
             TypeInfo info = _t.Info(target);
+            if (_exprTypes != null) _tableTargets[t] = target;
             switch (info.Kind)
             {
                 case TypeKind.Array: return TableAsArray(t, target, info);
@@ -1008,10 +1018,30 @@ namespace Lluna.Checking
                 if (positional.Count > 0) { keys.Add(_t.Integer); values.AddRange(positional); }
                 foreach (ShapeField f in fields) { keys.Add(_t.String); values.Add(f.Type); }
                 if (fields.Count == 0) return _t.Map(_t.Union(keys), _t.Union(values));
-                return _t.Shape(fields.ToArray(), _t.Union(keys), _t.Union(values));
+                return Declared(t, _t.Shape(fields.ToArray(), _t.Union(keys), _t.Union(values)));
             }
-            if (positional.Count > 0) return _t.Shape(fields.ToArray(), _t.Integer, _t.Union(positional));
-            return _t.Shape(fields.ToArray(), TypeId.None, TypeId.None);
+            if (positional.Count > 0) return Declared(t, _t.Shape(fields.ToArray(), _t.Integer, _t.Union(positional)));
+            return Declared(t, _t.Shape(fields.ToArray(), TypeId.None, TypeId.None));
+        }
+
+        /// <summary>
+        /// Records where the fields of a new table are declared: its constructor, or for <c>{ Squad = Squad, new = create }</c>
+        /// without a comment of their own, the class or function they hold.
+        /// </summary>
+        private TypeId Declared(TableExpr t, TypeId shape)
+        {
+            if (_origins == null) return shape;
+            foreach (TableField f in t.Fields)
+            {
+                if (f.Name == null) continue;
+                NameNode at = f.Name;
+                if (f.Value is NameExpr n && _bind.References.TryGetValue(n.Name, out Reference r) && r.Symbol.Declaration != null &&
+                    _types.TryGetValue(r.Symbol, out TypeId held) && (_t.KindOf(_t.Resolve(held)) == TypeKind.Func || _classByValue.ContainsKey(_t.Resolve(held).Index)) &&
+                    _src.DocCommentBefore(at.Span.Start) == null)
+                    at = r.Symbol.Declaration;
+                _origins.Member(shape, Text(f.Name), _src, at, "");
+            }
+            return shape;
         }
     }
 }

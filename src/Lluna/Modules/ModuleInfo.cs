@@ -25,6 +25,9 @@ namespace Lluna.Modules
 
         public TypeId Value { get; }
 
+        /// <summary>The file, at its first line; null for a <c>declare module</c> or when types are not recorded (v0.11).</summary>
+        public Checking.DeclaredAt? Start { get; internal set; }
+
         public IReadOnlyDictionary<string, TypeId> Types { get; }
 
         /// <summary>Names of the exported types, in declaration order (the declaration writer keeps it).</summary>

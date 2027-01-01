@@ -392,16 +392,18 @@ namespace Lluna.Checking
                 Stat st = block.Statements[k];
                 if (st is FunctionStat fs && fs.Path.Count >= 1 && (fs.Path.Count == 2 && fs.Method == null || fs.Path.Count == 1 && fs.Method != null) &&
                     Refers(fs.Path[0], sym))
-                    AddPending(sym, Text(fs.Method ?? fs.Path[1]));
+                    AddPending(sym, fs.Method ?? fs.Path[1]);
                 else if (st is AssignStat a)
                     foreach (Expr t in a.Targets)
                         if (t is FieldExpr f && f.Target is NameExpr root && Refers(root.Name, sym))
-                            AddPending(sym, Text(f.Name));
+                            AddPending(sym, f.Name);
             }
         }
 
-        private void AddPending(Symbol sym, string name)
+        private void AddPending(Symbol sym, NameNode field)
         {
+            string name = Text(field);
+            if (_origins != null && !_fieldNames.ContainsKey((sym, name))) _fieldNames[(sym, name)] = field;
             TypeInfo info = _t.Info(DeclaredType(sym));
             if (info.Kind == TypeKind.Shape && Relations.FindField(info.Fields, name) < 0) AddField(sym, name, _t.Any);
         }

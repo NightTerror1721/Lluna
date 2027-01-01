@@ -102,6 +102,7 @@ namespace Lluna.Lint
                     All(d.Attributes);
                     break;
                 case MemberNode m:
+                    All(m.Attributes);
                     Walk(m.DefaultValue);
                     if (m.Function != null) Walk(m.Function);
                     else Walk(m.Body);
