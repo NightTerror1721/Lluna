@@ -91,7 +91,7 @@ namespace Lluna
                 h = Mix(h, Hash(d.Bytes));
             }
             Fingerprint = LlunaInfo.Version + "-" + Hex(h);
-            _environment = GlobalEnvironment.Build(new Types.TypeTable(), new[] { LuaLibrary.Tree }, _declarations, DeclarationDiagnostics);
+            _environment = GlobalEnvironment.Build(new Types.TypeTable(), new[] { LuaLibrary.Tree }, _declarations, DeclarationDiagnostics, _options.RecordTypes);
             _environment.Table.Freeze(); // shared read-only by every compilation
         }
 
@@ -102,6 +102,19 @@ namespace Lluna
         /// and the declaration files. Part of every <see cref="CompileResult.CacheKey"/>.
         /// </summary>
         public string Fingerprint { get; }
+
+        /// <summary>The attributes a file may use (<c>@record</c>), the host's included (v0.11).</summary>
+        public IReadOnlyList<string> AttributeNames
+        {
+            get
+            {
+                var names = new List<string> { "deprecated", "flags", "record" };
+                foreach (IAttributeHandler a in _options.Attributes)
+                    if (!names.Contains(a.Name)) names.Add(a.Name);
+                names.Sort(StringComparer.Ordinal);
+                return names;
+            }
+        }
 
         private readonly GlobalEnvironment _environment;
 

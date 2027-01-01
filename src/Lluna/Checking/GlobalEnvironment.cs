@@ -46,6 +46,7 @@ namespace Lluna.Checking
             Intrinsics = shared.Intrinsics;
             Deprecated = shared.Deprecated;
             Docs = shared.Docs;
+            Origins = shared.Origins == null ? null : new Origins(shared.Origins);
             Modules = shared.Modules;
             Enums = shared.Enums;
             TypeTest = shared.TypeTest;
@@ -107,6 +108,9 @@ namespace Lluna.Checking
         /// <summary>The <c>---</c> documentation of the declarations, by the keys of <see cref="Deprecated"/> (editor hover).</summary>
         public Dictionary<string, string> Docs { get; } = new Dictionary<string, string>(StringComparer.Ordinal); // read-only once shared
 
+        /// <summary>Where everything is declared; null in a compilation that does not record types.</summary>
+        internal Origins? Origins { get; set; }
+
         private void Deprecate(string key, SourceText source, IReadOnlyList<AttributeNode> attributes, Syntax.Node at)
         {
             if (DeprecationOf(source, attributes) is string note) Deprecated[key] = note;
@@ -115,9 +119,9 @@ namespace Lluna.Checking
 
         /// <summary>Builds the environment; <paramref name="library"/> trees are the bundled Lua library.</summary>
         public static GlobalEnvironment Build(TypeTable table, IReadOnlyList<SyntaxTree> library, IReadOnlyList<SyntaxTree> declarations,
-            DiagnosticBag diagnostics)
+            DiagnosticBag diagnostics, bool recordOrigins = false)
         {
-            var env = new GlobalEnvironment(table);
+            var env = new GlobalEnvironment(table) { Origins = recordOrigins ? new Origins() : null };
             var all = new List<SyntaxTree>(library);
             all.AddRange(declarations);
             var units = new List<Unit>();
@@ -127,7 +131,7 @@ namespace Lluna.Checking
                 foreach (SyntaxTree lib in library) if (ReferenceEquals(lib, tree)) intrinsic = true;
                 units.Add(new Unit(tree.Source, tree.Root.Body.Statements, intrinsic));
             }
-            var reader = new Reader(table, diagnostics, null, env);
+            var reader = new Reader(table, diagnostics, null, env) { Origins = env.Origins };
             reader.Read(units);
             foreach (string name in reader.Order) env.Globals[name] = Finish(table, reader.Roots[name]);
             foreach (var pair in reader.Resolver.Names) env.Types[pair.Key] = pair.Value;
@@ -151,12 +155,19 @@ namespace Lluna.Checking
         /// <summary>A module from declarations (a <c>.d.lluna</c> file or a <c>declare module</c> block): its functions and globals are the fields of its value.</summary>
         internal static ModuleInfo ReadModule(GlobalEnvironment env, string path, Unit unit, DiagnosticBag diagnostics)
         {
-            var reader = new Reader(env.Table, diagnostics, env.Types, null);
+            var reader = new Reader(env.Table, diagnostics, env.Types, null) { Origins = env.Origins };
             reader.Read(new List<Unit> { unit });
             var fields = new List<ShapeField>();
             foreach (string name in reader.Order) fields.Add(new ShapeField(name, Finish(env.Table, reader.Roots[name]), false, false));
             var types = new Dictionary<string, TypeId>(StringComparer.Ordinal);
             var info = new ModuleInfo(path, env.Table.Shape(fields.ToArray(), TypeId.None, TypeId.None), types);
+            if (env.Origins != null)
+                foreach (string name in reader.Order)
+                    if (reader.RootAt.TryGetValue(name, out NameNode? at)) 
+                    {
+                        info.Members[name] = new DeclaredAt(unit.Source, at.Span, "");
+                        env.Origins.Member(info.Value, name, info.Members[name]);
+                    }
             foreach (string name in reader.Declared)
             {
                 types[name] = reader.Resolver.Names[name];
@@ -212,6 +223,16 @@ namespace Lluna.Checking
             }
 
             public TypeResolver Resolver { get; }
+
+            public Origins? Origins
+            {
+                get => Resolver.Origins;
+                set => Resolver.Origins = value;
+            }
+
+            /// <summary>The name in the declaration of each global.</summary>
+            public readonly Dictionary<string, NameNode> RootAt = new Dictionary<string, NameNode>(StringComparer.Ordinal);
+
             public readonly Dictionary<string, Node> Roots = new Dictionary<string, Node>(StringComparer.Ordinal);
             public readonly List<string> Order = new List<string>();
             public readonly Dictionary<string, EnumLayout> Enums = new Dictionary<string, EnumLayout>(StringComparer.Ordinal);
@@ -276,6 +297,8 @@ namespace Lluna.Checking
                                 if (ps.Length > 0) _t.SetAliasTypeParams(alias, ps);
                                 _t.SetAliasTarget(alias, instance);
                                 Name(name, alias, c.Name);
+                                Origins?.Type(_t, alias, u.Source, c.Name);
+                                Origins?.Members(instance, c.Members, u.Source, name);
                                 _classes[name] = (c, u.Source, instance, ps);
                                 break;
                             }
@@ -285,6 +308,9 @@ namespace Lluna.Checking
                                 EnumLayout layout = EnumLayout.Read(e, u.Source, _diagnostics);
                                 TypeId type = BuildEnum(_t, layout, out TypeId value);
                                 Name(layout.Name, type, e.Name);
+                                Origins?.Type(_t, type, u.Source, e.Name);
+                                Origins?.EnumItems(value, e, u.Source, layout.Name);
+                                Global(layout.Name, u.Source, e.Name, "");
                                 Enums[layout.Name] = layout;
                                 Root(layout.Name).Declared = value;
                                 break;
@@ -311,6 +337,11 @@ namespace Lluna.Checking
                 }
                 Resolver.ResolvePending(aliases);
                 foreach (string name in _classes.Keys) ResolveClass(name);
+                if (Origins != null)
+                    foreach (var pair in _extensions)
+                        if (_classes.TryGetValue(pair.Key, out var extended))
+                            foreach (var (m, source) in pair.Value)
+                                if (m.Name != null) Origins.Member(extended.Instance, source.ToString(m.Name.Span), source, m.Name, pair.Key);
                 foreach (var pair in _extensions)
                     if (!_classes.ContainsKey(pair.Key))
                         foreach (var (m, _) in pair.Value)
@@ -328,7 +359,12 @@ namespace Lluna.Checking
                             case DeclareGlobalDecl g:
                             {
                                 _env?.Deprecate("G:" + u.Source.ToString(g.Name.Span), u.Source, g.Attributes, g);
-                                Node root = Root(u.Source.ToString(g.Name.Span));
+                                string global = u.Source.ToString(g.Name.Span);
+                                Node root = Root(global);
+                                Global(global, u.Source, g.Name, "");
+                                if (g.Type is ShapeType shape)
+                                    foreach (MemberNode m in shape.Members)
+                                        if (m.Name != null) Global(global + "." + u.Source.ToString(m.Name.Span), u.Source, m.Name, global);
                                 TypeId type = Resolver.Resolve(g.Type);
                                 if (!root.Declared.IsNone)
                                     _diagnostics.Error(3011, g.Name.Span, "Conflicting declarations of '" + u.Source.ToString(g.Name.Span) + "': it is declared twice.");
@@ -364,13 +400,27 @@ namespace Lluna.Checking
                                         _env.TypeTest = path;
                                 }
                                 _env?.Deprecate("G:" + path, u.Source, f.Attributes, f);
+                                NameNode at = f.Method ?? f.Path[f.Path.Count - 1];
+                                if (path.Length > at.Span.Length) _pathRoots.Add((u.Source.ToString(f.Path[0].Span), u.Source, f.Path[0]));
+                                Global(path, u.Source, at, path.Length > at.Span.Length ? path.Substring(0, path.LastIndexOf('.')) : "");
                                 break;
                             }
                         }
                     }
                 }
+                foreach (var (name, source, at) in _pathRoots)
+                    if (_env != null) Origins?.Global(name, source, at, "");
                 Resolver.CheckConstraints();
                 if (_env != null) ClassTags();
+            }
+
+            /// <summary>Names only seen as the start of a path (<c>table.insert</c>): declared there unless something declares them.</summary>
+            private readonly List<(string Name, SourceText Source, NameNode At)> _pathRoots = new List<(string, SourceText, NameNode)>();
+
+            private void Global(string path, SourceText source, NameNode at, string owner)
+            {
+                if (path.IndexOf('.') < 0 && !RootAt.ContainsKey(path)) RootAt[path] = at;
+                if (_env != null) Origins?.Global(path, source, at, owner);
             }
 
             /// <summary>Each declared class accepts its own tag and those of the classes that extend it (directly or not).</summary>

@@ -2,9 +2,9 @@
 
 | Field | Value |
 | --- | --- |
-| Status | **Approved** (Marc, 2026-12-21) — L0–L10 done (v0.10.1); L6b waits for the game |
-| Revision | 16 |
-| Last updated | 2026-12-23 |
+| Status | **Approved** (Marc, 2026-12-21) — L0–L10 done; editor tooling v0.11.0 |
+| Revision | 17 |
+| Last updated | 2027-01-01 |
 | Repository | **github.com/NightTerror1721/Lluna** (own repo, Marc 2026-12-21); consumed by Populous: New Beginning as a Unity package (UPM, git URL pinned to a tag) |
 | Game roadmap | Before F15.15 (bindings generator emits Lluna declarations) and F19.3 (mods) |
 | Depends on | Lua 5.5 runtime (PR #379). Soft: F15.13–F15.17 (host, loader, `require`) |
@@ -13,6 +13,7 @@
 ## Revision log
 | Rev | Date | Change |
 | --- | --- | --- |
+| 17 | 2027-01-01 | **v0.11.0, editor tooling** for the game's script editor (§6.6): `SemanticModel`, declarations across files, named types in signatures, completion with kinds and declarations, attributes and the contextual words in completion, semantic tokens in `lluna lsp`. Fixed: no hover on `X.f(…)` in a file that uses a module with classes, nor on the left of `=`, options of a call, hooks and type annotations. |
 | 16 | 2026-12-23 | **v0.10.1**: a test that shows an optional chain is not nil (`if a?.b then`, `a?.b ~= nil`, `a?.k == "x"`, `a?.b is T`, `type(a?.b) == "table"`, also in parentheses) narrows the target of each optional link to non-nil, so `a.b()` and `a?.b()` are accepted after it (§12.10); 5 review findings fixed. `LlunaOptions.EmitWithTypeErrors` (for L6b: a published level plays despite type errors, API plan Q4): the output is kept when every error could be suppressed, none is LN4016/LN4017 or in an `extends`, and the output parses and binds as Lua 5.5; part of the cache key; CLI `--emit-with-type-errors`. |
 | 15 | 2026-12-23 | **L10 merged** (PR #13, v0.10.0; 16 review findings fixed, new LN4109). The second round of types (L8–L10, §12) is complete; of the first plan only L6b (game side) remains. |
 | 14 | 2026-12-23 | **L9 merged** (PR #12, v0.9.0; 15 review findings fixed, new LN1035, LN1036, LN4026). **L10 built** (v0.10.0): optional chains `?.`/`?.[k]`/`?:m()`, `??`, short functions `(x) => e`, interpolated strings, destructuring `local { … } = e`, reserved words as field names, `@record` classes, number ranges; as built in §12.10 (new LN1037–LN1040, LN2022, LN2105, LN4027, LN4028, LN4108, LN4109); 16 review findings fixed (reserved names after `?.` and in compound targets and records, `super:` in chains, `;` before statements that start with `(`, narrowing through `?.`, strict range relations for `is`/`as`, calls in helper links, `??` reading early, comments in moved text, templates in call checks, renaming pattern names, completion after `?.`, reserved fields across lines, nested braces in the editor grammar). |
@@ -550,6 +551,16 @@ VS Code extension `lluna-vscode`: syntax highlighting (TextMate grammar), and a 
 Implementation (L7): `Lluna.Tooling.LanguageService` (library, no JSON) answers hover (declared type, or the narrowed type where the name is; field types), definition and references within the file (free globals are not renamed; a class or enum also through its type names, `CheckResult.TypeNames`), rename (refused for the implicit `self` and when the renamed file would bind any name differently: it is compiled again and compared), and completion (after `a.b.`/`a:` the fields of the path's type, with class bases, the string library after a string; elsewhere keywords, names in scope at the cursor (`Symbol.ScopeEnd`) and globals), using the last result without syntax errors while the user types (edited offsets are mapped back to it). The server reads open files' unsaved text for `require` and checks again the open files that require a changed one. `lluna lsp` (CLI, System.Text.Json, full-text sync, UTF-16 positions) serves diagnostics, hover, definition, references, rename and completion; `initializationOptions`: `declarations`, `paths` (default the workspace folder), `lints`. `editors/vscode`: TextMate grammar (Lua 5.5 + Lluna declarations, modifiers, attributes, type annotations, directives and `--@lluna-ignore`), language configuration, LSP client (`lluna.server.command/args`, `lluna.declarations`, `lluna.paths`, `lluna.lints`). Later: cross-file definition, workspace-wide rename, signature help, document symbols.
 
 ---
+
+### 6.6 Semantic model (v0.11)
+| Part | What it does |
+| --- | --- |
+| `SemanticModel.Of(result)` | One pass over the tree after a compile with `RecordTypes` (50 ms for the game's 38 scripts, 10,300 names). `Tokens`: every name in order, no overlaps; `InfoAt(offset)`: kind, signature, `---` text, deprecation note, `DeclaredAt`. Without types (`.lua`, `--!nocheck`) only what scopes tell |
+| `SemanticKind` | local, constant, parameter, self, loop variable, local function, module, declared global, host global, host function, member (`Unit.Brave`, enum items), method, property, table key, hook (a function that fills a declared member), type, built-in type, type parameter, module path, attribute, label; `Unknown` = nothing declares it. The host tells its own kinds apart by `Owner` and `TypeName` |
+| `SemanticModifiers` | declaration, readonly, deprecated, unused, reassigned, library |
+| `Origins` (internal) | Declarations by type id: layered like the type table (shared for the host's, one layer per compile). Null unless `RecordTypes`, so a game pays nothing. Fields of untyped tables are kept by variable (`FieldNames`) and by module (`ModuleInfo.Members`): equal tables share a type |
+| Signatures | Named types by their name (`Place`, `Icon?`), unnamed tables of more than three fields shortened to `{ …, … n more }`; diagnostics keep the full text |
+| Left out | Meaning of string literals (`Unit.byId("…")`): the host's |
 
 ## 7. Worked example
 ```lua

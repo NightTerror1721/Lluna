@@ -80,6 +80,30 @@ namespace Lluna.Text
             return string.Join("\n", lines);
         }
 
+        /// <summary>What a file says about itself: its first <c>---</c> lines, unless they belong to a function or a type right below; else null (v0.11).</summary>
+        public string? DocCommentAtStart()
+        {
+            bool any = false;
+            for (int l = 1; l <= LineCount; l++)
+            {
+                int start = GetLineStart(l), end = l < LineCount ? GetLineStart(l + 1) : _bytes.Length;
+                string text = Encoding.UTF8.GetString(_bytes, start, end - start).Trim();
+                if (text.StartsWith("---", StringComparison.Ordinal) && !text.StartsWith("----", StringComparison.Ordinal)) any = true;
+                else if (any) return Documented(text) ? null : DocCommentBefore(start);
+                else if (text.Length > 0 && !text.StartsWith("--", StringComparison.Ordinal) && !text.StartsWith("#", StringComparison.Ordinal)) return null;
+            }
+            return null;
+        }
+
+        private static readonly string[] s_documented = { "function ", "local function ", "class ", "export ", "declare ", "enum ", "type ", "interface ", "@" };
+
+        private static bool Documented(string line)
+        {
+            foreach (string word in s_documented)
+                if (line.StartsWith(word, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
         private int[] LineStarts => _lineStarts ??= ComputeLineStarts(_bytes);
 
         private static int[] ComputeLineStarts(byte[] bytes)

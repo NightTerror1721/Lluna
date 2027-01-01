@@ -60,6 +60,9 @@ namespace Lluna.Checking
         /// <summary>When set, collects the first name of every named type resolved through <see cref="Names"/> (editor tooling).</summary>
         internal HashSet<NameNode>? NameUses { get; set; }
 
+        /// <summary>When set, learns where types and their members are declared (editor tooling).</summary>
+        internal Origins? Origins { get; set; }
+
         /// <summary>
         /// Opens a scope of type parameters (<c>&lt;T: C = D&gt;</c>) and returns them; constraints and defaults are
         /// resolved inside the scope, so they may mention the parameters.
@@ -226,6 +229,14 @@ namespace Lluna.Checking
             _declaring = savedName;
             SelfMeaning = savedSelf;
             if (_pending.Remove(alias.Index)) _t.SetAliasTarget(alias, target);
+            if (Origins != null)
+            {
+                string name = p.Source.ToString(p.Decl.Name.Span);
+                IReadOnlyList<MemberNode>? members = p.Decl is InterfaceDecl face ? face.Members : p.Decl is TypeAliasDecl ta && ta.Type is ShapeType st ? st.Members : null;
+                if (members != null) Origins.Members(alias, members, p.Source, name); // its own id: equal shapes share one
+                if (p.Decl is InterfaceDecl) Origins.Members(target, members!, p.Source, name);
+                Origins.Type(_t, alias, p.Source, p.Decl.Name);
+            }
             return alias;
         }
 
@@ -532,7 +543,9 @@ namespace Lluna.Checking
                 }
             }
             if (fields.Count == 0 && !key.IsNone) return _t.Map(key, value); // '{[K]: V}' is a map
-            return _t.Shape(fields.ToArray(), key, value);
+            TypeId shape = _t.Shape(fields.ToArray(), key, value);
+            Origins?.Members(shape, members, Source, _declaring ?? "");
+            return shape;
         }
 
         /// <summary>A method member (<c>move(x: integer): boolean</c>): a function whose first parameter is <c>self</c>.</summary>

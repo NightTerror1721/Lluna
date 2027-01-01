@@ -2,7 +2,7 @@
   "name": "lluna-vscode",
   "displayName": "Lluna",
   "description": "Lluna (typed Lua 5.5): highlighting, diagnostics, hover, go to definition, rename and completion.",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "publisher": "nightterror",
   "license": "MIT",
   "repository": {
@@ -79,7 +79,59 @@
           "description": "Generic lints (LN5001-LN5003)."
         }
       }
-    }
+    },
+    "semanticTokenScopes": [
+      {
+        "language": "lluna",
+        "scopes": {
+          "variable.readonly": [
+            "variable.other.constant"
+          ],
+          "variable": [
+            "variable.other.readwrite"
+          ],
+          "parameter": [
+            "variable.parameter"
+          ],
+          "function": [
+            "entity.name.function"
+          ],
+          "method": [
+            "entity.name.function"
+          ],
+          "event": [
+            "entity.name.function"
+          ],
+          "namespace": [
+            "entity.name.type.module"
+          ],
+          "class": [
+            "entity.name.type.class",
+            "support.class"
+          ],
+          "enumMember": [
+            "variable.other.enummember",
+            "variable.other.constant"
+          ],
+          "property": [
+            "variable.other.property"
+          ],
+          "type": [
+            "entity.name.type"
+          ],
+          "typeParameter": [
+            "entity.name.type"
+          ],
+          "decorator": [
+            "entity.name.function.decorator",
+            "entity.name.function"
+          ],
+          "label": [
+            "entity.name.label"
+          ]
+        }
+      }
+    ]
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

@@ -79,6 +79,52 @@ namespace Lluna.Tests.Tooling
         }
 
         [Test]
+        public void ServesSemanticTokensAndDefinitionsInOtherFiles()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "lluna-lsp-" + System.Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                File.WriteAllText(Path.Combine(dir, "goals.lluna"), "local goals = {}\n--- Makes ñ.\nfunction goals.make(n: integer): integer return n end\nreturn goals\n");
+                string uri = new System.Uri(Path.Combine(dir, "a.lluna")).AbsoluteUri;
+                string root = JsonSerializer.Serialize(dir);
+                byte[] input = Frame(
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{},\"initializationOptions\":{\"paths\":[" + root + "]}}}",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"" + uri + "\",\"languageId\":\"lluna\",\"version\":1,\"text\":\"local goals = require('goals')\\nlocal s = 'ñ' local n = goals.make(1)\\n\"}}}",
+                    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/semanticTokens/full\",\"params\":{\"textDocument\":{\"uri\":\"" + uri + "\"}}}",
+                    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"" + uri + "\"},\"position\":{\"line\":1,\"character\":32}}}",
+                    "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"" + uri + "\"},\"position\":{\"line\":1,\"character\":32}}}",
+                    "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"shutdown\"}",
+                    "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+                var output = new MemoryStream();
+                new LspServer(new MemoryStream(input), output).Run();
+                List<JsonElement> messages = Read(output.ToArray());
+                JsonElement Result(int id) => messages.Single(m => m.TryGetProperty("id", out JsonElement i) && i.GetInt32() == id).GetProperty("result");
+
+                JsonElement legend = Result(1).GetProperty("capabilities").GetProperty("semanticTokensProvider").GetProperty("legend");
+                string[] types = legend.GetProperty("tokenTypes").EnumerateArray().Select(t => t.GetString()!).ToArray();
+                int[] data = Result(2).GetProperty("data").EnumerateArray().Select(d => d.GetInt32()).ToArray();
+                Assert.That(data.Length % 5, Is.EqualTo(0));
+                int line = 0, character = 0;
+                var seen = new List<string>();
+                for (int i = 0; i < data.Length; i += 5)
+                {
+                    line += data[i];
+                    character = data[i] == 0 ? character + data[i + 1] : data[i + 1];
+                    seen.Add(line + ":" + character + "+" + data[i + 2] + " " + types[data[i + 3]]);
+                }
+                Assert.That(seen, Does.Contain("0:6+5 namespace").And.Contain("1:20+1 variable").And.Contain("1:30+4 method"));
+                Assert.That(Result(3).GetProperty("uri").GetString(), Does.EndWith("/goals.lluna"));
+                Assert.That(Result(3).GetProperty("range").GetProperty("start").GetProperty("line").GetInt32(), Is.EqualTo(2));
+                Assert.That(Result(4).GetProperty("contents").GetProperty("value").GetString(), Does.Contain("(method) make(n: integer): integer").And.Contain("Makes ñ."));
+            }
+            finally
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+
+        [Test]
         public void PositionsCountUtf16()
         {
             const string text = "a = 'ñ😀'\nb";

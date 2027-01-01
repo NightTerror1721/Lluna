@@ -193,6 +193,14 @@ namespace Lluna.Types
         public TypeId[] TypeParams { get; internal set; } = Array.Empty<TypeId>();
     }
 
+    /// <summary>Names of types that are written out by structure otherwise (<see cref="TypeTable.Display(TypeId)"/>).</summary>
+    internal interface ITypeNames
+    {
+        string? NameOf(TypeId t);
+
+        string? NameOfUnion(IReadOnlyList<TypeId> members);
+    }
+
     /// <summary>
     /// Interns structural types so that equal types share one <see cref="TypeId"/>. Unions are normalised
     /// (flattened, deduplicated, sorted, literals absorbed by their base, <c>true|false</c> = boolean,
@@ -647,13 +655,20 @@ namespace Lluna.Types
 
         // ------------------------------------------------------------------ display
 
-        public string Display(TypeId t) => Display(t, 0);
+        public string Display(TypeId t) => Display(t, 0, null);
 
-        private string Display(TypeId t, int depth)
+        /// <summary>
+        /// As <see cref="Display(TypeId)"/> for readers (editor tooling, v0.11): types that have a name are written with it,
+        /// and what is inside an unnamed table is shortened.
+        /// </summary>
+        internal string Display(TypeId t, ITypeNames names) => Display(t, 0, names);
+
+        private string Display(TypeId t, int depth, ITypeNames? names)
         {
             if (t.IsNone) return "?";
             TypeInfo info = Get(t.Index);
             if (depth > 6) return "…";
+            if (names != null && depth > 0 && names.NameOf(t) is string named) return named;
             switch (info.Kind)
             {
                 case TypeKind.Any: return "any";
@@ -678,29 +693,30 @@ namespace Lluna.Types
                 {
                     if (info.Key.IsNone || info.Members.Length == 0) return info.Text ?? "?";
                     var sb = new StringBuilder(info.Text).Append('<');
-                    for (int i = 0; i < info.Members.Length; i++) sb.Append(i > 0 ? ", " : "").Append(Display(info.Members[i], depth + 1));
+                    for (int i = 0; i < info.Members.Length; i++) sb.Append(i > 0 ? ", " : "").Append(Display(info.Members[i], depth + 1, names));
                     return sb.Append('>').ToString();
                 }
                 case TypeKind.TypeParam: case TypeKind.Distinct: return info.Text ?? "?";
                 case TypeKind.Range:
-                    return Display(info.Element, depth + 1) + " range " + Display(info.Members[0], depth + 1) + " .. " + Display(info.Members[1], depth + 1);
+                    return Display(info.Element, depth + 1, names) + " range " + Display(info.Members[0], depth + 1, names) + " .. " + Display(info.Members[1], depth + 1, names);
                 case TypeKind.Deferred:
-                    if (info.Text == "keyof") return "keyof " + Wrap(info.Members[0], depth);
-                    if (info.Text == "index") return Wrap(info.Members[0], depth) + "[" + Display(info.Members[1], depth + 1) + "]";
+                    if (info.Text == "keyof") return "keyof " + Wrap(info.Members[0], depth, names);
+                    if (info.Text == "index") return Wrap(info.Members[0], depth, names) + "[" + Display(info.Members[1], depth + 1, names) + "]";
                     return info.Text + "<" + DisplayList(info.Members) + ">";
                 case TypeKind.Array:
-                    return (info.Readonly ? "readonly " : "") + Wrap(info.Element, depth) + "[]";
+                    return (info.Readonly ? "readonly " : "") + Wrap(info.Element, depth, names) + "[]";
                 case TypeKind.Map:
-                    return (info.Readonly ? "readonly " : "") + "{[" + Display(info.Key, depth + 1) + "]: " + Display(info.Element, depth + 1) + "}";
+                    return (info.Readonly ? "readonly " : "") + "{[" + Display(info.Key, depth + 1, names) + "]: " + Display(info.Element, depth + 1, names) + "}";
                 case TypeKind.Tuple:
                 {
                     var sb = new StringBuilder(info.Readonly ? "readonly [" : "[");
                     for (int i = 0; i < info.Members.Length; i++)
-                        sb.Append(i > 0 ? ", " : "").Append(Display(info.Members[i], depth + 1));
+                        sb.Append(i > 0 ? ", " : "").Append(Display(info.Members[i], depth + 1, names));
                     return sb.Append(']').ToString();
                 }
                 case TypeKind.Shape:
                 {
+                    if (names != null && depth > 0 && info.Fields.Length > 3) return "{ … }";
                     var sb = new StringBuilder("{ ");
                     for (int i = 0; i < info.Fields.Length; i++)
                     {
@@ -711,11 +727,11 @@ namespace Lluna.Types
                         }
                         ShapeField f = info.Fields[i];
                         sb.Append(i > 0 ? ", " : "").Append(f.Readonly ? "readonly " : "").Append(f.Name).Append(f.Optional ? "?: " : ": ")
-                            .Append(Display(f.Type, depth + 1));
+                            .Append(Display(f.Type, depth + 1, names));
                     }
                     if (!info.Key.IsNone)
-                        sb.Append(info.Fields.Length > 0 ? ", " : "").Append('[').Append(Display(info.Key, depth + 1)).Append("]: ")
-                            .Append(Display(info.Value, depth + 1));
+                        sb.Append(info.Fields.Length > 0 ? ", " : "").Append('[').Append(Display(info.Key, depth + 1, names)).Append("]: ")
+                            .Append(Display(info.Value, depth + 1, names));
                     return sb.Append(info.Fields.Length == 0 && info.Key.IsNone ? "}" : " }").ToString();
                 }
                 case TypeKind.Func:
@@ -724,7 +740,7 @@ namespace Lluna.Types
                     if (info.TypeParams.Length > 0)
                     {
                         sb.Append('<');
-                        for (int i = 0; i < info.TypeParams.Length; i++) sb.Append(i > 0 ? ", " : "").Append(Display(info.TypeParams[i], depth + 1));
+                        for (int i = 0; i < info.TypeParams.Length; i++) sb.Append(i > 0 ? ", " : "").Append(Display(info.TypeParams[i], depth + 1, names));
                         sb.Append('>');
                     }
                     sb.Append('(');
@@ -733,21 +749,22 @@ namespace Lluna.Types
                         FuncParam p = info.Params[i];
                         sb.Append(i > 0 ? ", " : "");
                         if (p.Name != null) sb.Append(p.Name).Append(p.Optional ? "?: " : ": ");
-                        sb.Append(Display(p.Type, depth + 1));
+                        sb.Append(Display(p.Type, depth + 1, names));
                     }
                     if (!info.VarargParam.IsNone)
-                        sb.Append(info.Params.Length > 0 ? ", " : "").Append("...: ").Append(Display(info.VarargParam, depth + 1));
-                    return sb.Append("): ").Append(DisplayPack(info.Results, depth + 1)).ToString();
+                        sb.Append(info.Params.Length > 0 ? ", " : "").Append("...: ").Append(Display(info.VarargParam, depth + 1, names));
+                    return sb.Append("): ").Append(DisplayPack(info.Results, depth + 1, names)).ToString();
                 }
                 case TypeKind.Union:
                 case TypeKind.Intersection:
                 {
                     var parts = new List<string>();
                     bool optional = false;
+                    if (names != null && info.Kind == TypeKind.Union && NamedUnion(info, depth, names) is string union) return union;
                     foreach (TypeId m in info.Members)
                     {
                         if (info.Kind == TypeKind.Union && Get(m.Index).Kind == TypeKind.Nil) { optional = true; continue; }
-                        parts.Add(Wrap(m, depth));
+                        parts.Add(Wrap(m, depth, names));
                     }
                     string body = string.Join(info.Kind == TypeKind.Union ? " | " : " & ", parts);
                     if (!optional) return body;
@@ -758,16 +775,36 @@ namespace Lluna.Types
             }
         }
 
-        private string Wrap(TypeId t, int depth)
+        /// <summary>A union that is a named one, or a named one and nil; null otherwise.</summary>
+        private string? NamedUnion(TypeInfo info, int depth, ITypeNames names)
+        {
+            if (depth > 0 && names.NameOfUnion(info.Members) is string whole) return whole;
+            var rest = new List<TypeId>(info.Members.Length);
+            foreach (TypeId m in info.Members)
+                if (Get(m.Index).Kind != TypeKind.Nil) rest.Add(m);
+            return rest.Count < info.Members.Length && rest.Count > 1 && names.NameOfUnion(rest) is string name ? name + "?" : null;
+        }
+
+        private static bool IsWord(string s)
+        {
+            foreach (char c in s)
+                if (!char.IsLetterOrDigit(c) && c != '_') return false;
+            return true;
+        }
+
+        private string Wrap(TypeId t, int depth, ITypeNames? names)
         {
             TypeKind k = Get(t.Index).Kind;
-            string s = Display(t, depth + 1);
+            string s = Display(t, depth + 1, names);
+            if (names != null && IsWord(s)) return s;
             return k == TypeKind.Union || k == TypeKind.Intersection || k == TypeKind.Func || k == TypeKind.Range ? "(" + s + ")" : s;
         }
 
-        public string DisplayPack(TypePack pack) => DisplayPack(pack, 0);
+        public string DisplayPack(TypePack pack) => DisplayPack(pack, 0, null);
 
-        private string DisplayPack(TypePack pack, int depth)
+        internal string DisplayPack(TypePack pack, ITypeNames names) => DisplayPack(pack, 1, names);
+
+        private string DisplayPack(TypePack pack, int depth, ITypeNames? names)
         {
             if (pack.Alternatives != null)
             {
@@ -775,17 +812,17 @@ namespace Lluna.Types
                 foreach (TypePack alt in pack.Alternatives)
                 {
                     if (alts.Length > 0) alts.Append(" | ");
-                    string one = DisplayPack(alt, depth);
+                    string one = DisplayPack(alt, depth, names);
                     alts.Append(one.StartsWith("(", StringComparison.Ordinal) && one.EndsWith(")", StringComparison.Ordinal) && alt.Count + (alt.HasTail ? 1 : 0) != 1 ? one
                         : alt.Count == 0 && !alt.HasTail ? "()" : "(" + one + ")");
                 }
                 return alts.ToString();
             }
             if (pack.Count == 0 && !pack.HasTail) return "void";
-            if (pack.Count == 1 && !pack.HasTail) return Display(pack.Types[0], depth);
+            if (pack.Count == 1 && !pack.HasTail) return Display(pack.Types[0], depth, names);
             var sb = new StringBuilder("(");
-            for (int i = 0; i < pack.Count; i++) sb.Append(i > 0 ? ", " : "").Append(Display(pack.Types[i], depth));
-            if (pack.HasTail) sb.Append(pack.Count > 0 ? ", " : "").Append("...: ").Append(Display(pack.Tail, depth));
+            for (int i = 0; i < pack.Count; i++) sb.Append(i > 0 ? ", " : "").Append(Display(pack.Types[i], depth, names));
+            if (pack.HasTail) sb.Append(pack.Count > 0 ? ", " : "").Append("...: ").Append(Display(pack.Tail, depth, names));
             return sb.Append(')').ToString();
         }
 

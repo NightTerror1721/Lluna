@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using Lluna.Checking;
 using Lluna.Diagnostics;
 using Lluna.Modules;
 using Lluna.Syntax;
@@ -15,7 +16,7 @@ namespace Lluna.Cli.Lsp
 {
     /// <summary>
     /// <c>lluna lsp</c>: a Language Server Protocol server over stdin/stdout (plan §6.5). Full-text sync; diagnostics,
-    /// hover, definition, references, rename and completion for <c>.lluna</c>, <c>.d.lluna</c> and <c>.lua</c> files.
+    /// hover, definition, references, rename, completion and semantic tokens for <c>.lluna</c>, <c>.d.lluna</c> and <c>.lua</c> files.
     /// <c>initializationOptions</c>: <c>declarations</c> (host <c>.d.lluna</c> paths), <c>paths</c> (require roots;
     /// default the workspace folder), <c>lints</c> (generic lints).
     /// </summary>
@@ -134,6 +135,17 @@ namespace Lluna.Cli.Lsp
                         w.WriteBoolean("definitionProvider", true);
                         w.WriteBoolean("referencesProvider", true);
                         w.WriteBoolean("renameProvider", true);
+                        w.WriteStartObject("semanticTokensProvider");
+                        w.WriteStartObject("legend");
+                        w.WriteStartArray("tokenTypes");
+                        foreach (string t in TokenTypes) w.WriteStringValue(t);
+                        w.WriteEndArray();
+                        w.WriteStartArray("tokenModifiers");
+                        foreach (string t in TokenModifiers) w.WriteStringValue(t);
+                        w.WriteEndArray();
+                        w.WriteEndObject();
+                        w.WriteBoolean("full", true);
+                        w.WriteEndObject();
                         w.WriteStartObject("completionProvider");
                         w.WriteStartArray("triggerCharacters");
                         w.WriteStringValue(".");
@@ -155,7 +167,10 @@ namespace Lluna.Cli.Lsp
                 case "textDocument/hover":
                 {
                     if (!At(p, out Document? d, out int offset) || d!.Result == null) { Respond(id, w => w.WriteNullValue()); return; }
-                    string? text = LanguageService.Hover(d.Result, offset);
+                    SymbolInfo? info = SemanticModel.Of(d.Result).InfoAt(offset);
+                    string? text = info != null && info.Token.Kind != SemanticKind.Unknown && info.Signature != info.Name
+                        ? (info.Token.Kind == SemanticKind.Local || info.Token.Kind == SemanticKind.Constant ? "local " : "(" + Word(info.Token.Kind) + ") ") + info.Signature
+                        : LanguageService.Hover(d.Result, offset);
                     string? doc = LanguageService.Documentation(d.Result, offset);
                     Respond(id, w =>
                     {
@@ -172,11 +187,34 @@ namespace Lluna.Cli.Lsp
                 }
                 case "textDocument/definition":
                 {
-                    TextSpan? span = At(p, out Document? d, out int offset) && d!.Result != null ? LanguageService.Definition(d.Result, offset) : null;
+                    DeclaredAt? at = At(p, out Document? d, out int offset) && d!.Result != null ? LanguageService.DeclarationOf(d.Result, offset) : null;
+                    if (at != null && !ReferenceEquals(at.Source, d!.Result!.Tree.Source) && !File.Exists(at.Source.Path)) at = null; // the bundled library
                     Respond(id, w =>
                     {
-                        if (span == null) w.WriteNullValue();
-                        else Location(w, d!, span.Value);
+                        if (at == null) w.WriteNullValue();
+                        else if (ReferenceEquals(at.Source, d!.Result!.Tree.Source)) Location(w, d, at.Name);
+                        else
+                        {
+                            byte[] bytes = at.Source.Bytes.ToArray();
+                            w.WriteStartObject();
+                            w.WriteString("uri", new Uri(Path.GetFullPath(at.Source.Path)).AbsoluteUri);
+                            Range(w, bytes, Encoding.UTF8.GetString(bytes), at.Name);
+                            w.WriteEndObject();
+                        }
+                    });
+                    return;
+                }
+                case "textDocument/semanticTokens/full":
+                {
+                    string uri = p.GetProperty("textDocument").GetProperty("uri").GetString()!;
+                    _documents.TryGetValue(uri, out Document? d);
+                    Respond(id, w =>
+                    {
+                        w.WriteStartObject();
+                        w.WriteStartArray("data");
+                        if (d?.Result != null) Tokens(w, d);
+                        w.WriteEndArray();
+                        w.WriteEndObject();
                     });
                     return;
                 }
@@ -255,6 +293,82 @@ namespace Lluna.Cli.Lsp
                 default:
                     Error(id, -32601, "Method not found: " + method);
                     return;
+            }
+        }
+
+        // ------------------------------------------------------------------ semantic tokens
+
+        private static readonly string[] TokenTypes =
+        {
+            "variable", "parameter", "function", "namespace", "class", "enumMember", "method", "property", "type", "typeParameter", "decorator", "event", "label",
+        };
+
+        private static string Word(SemanticKind kind) => kind switch
+        {
+            SemanticKind.Parameter => "parameter",
+            SemanticKind.Self => "parameter",
+            SemanticKind.LoopVariable => "loop variable",
+            SemanticKind.LocalFunction => "function",
+            SemanticKind.GlobalFunction => "function",
+            SemanticKind.Global => "global",
+            SemanticKind.DeclaredGlobal => "global",
+            SemanticKind.Member => "value",
+            SemanticKind.Method => "method",
+            SemanticKind.Hook => "method",
+            SemanticKind.Property => "field",
+            SemanticKind.TableKey => "field",
+            SemanticKind.Type => "type",
+            _ => "name",
+        };
+
+        private static readonly string[] TokenModifiers = { "declaration", "readonly", "deprecated", "defaultLibrary" };
+
+        private static int TypeOf(SemanticKind kind) => kind switch
+        {
+            SemanticKind.Local => 0,
+            SemanticKind.Constant => 0,
+            SemanticKind.LoopVariable => 0,
+            SemanticKind.DeclaredGlobal => 0,
+            SemanticKind.Parameter => 1,
+            SemanticKind.LocalFunction => 2,
+            SemanticKind.GlobalFunction => 2,
+            SemanticKind.Module => 3,
+            SemanticKind.Global => 4,
+            SemanticKind.Member => 5,
+            SemanticKind.Method => 6,
+            SemanticKind.Property => 7,
+            SemanticKind.TableKey => 7,
+            SemanticKind.Type => 8,
+            SemanticKind.BuiltinType => 8,
+            SemanticKind.TypeParameter => 9,
+            SemanticKind.Attribute => 10,
+            SemanticKind.Hook => 11,
+            SemanticKind.Label => 12,
+            _ => -1, // the grammar already says what self, strings and unknown names are
+        };
+
+        private static void Tokens(Utf8JsonWriter w, Document d)
+        {
+            int line = 0, character = 0, at = 0, lastLine = 0, lastCharacter = 0;
+            foreach (SemanticToken t in SemanticModel.Of(d.Result!).Tokens)
+            {
+                int type = TypeOf(t.Kind);
+                if (type < 0 || t.Span.Start < at) continue;
+                for (; at < t.Span.Start; at++)
+                {
+                    byte b = d.Bytes[at];
+                    if (b == '\n') { line++; character = 0; }
+                    else if ((b & 0xC0) != 0x80) character += b >= 0xF0 ? 2 : 1; // UTF-16 units
+                }
+                int modifiers = (t.Has(SemanticModifiers.Declaration) ? 1 : 0) | (t.Has(SemanticModifiers.Readonly) ? 2 : 0) |
+                                (t.Has(SemanticModifiers.Deprecated) ? 4 : 0) | (t.Has(SemanticModifiers.Library) ? 8 : 0);
+                w.WriteNumberValue(line - lastLine);
+                w.WriteNumberValue(line == lastLine ? character - lastCharacter : character);
+                w.WriteNumberValue(Encoding.UTF8.GetCharCount(d.Bytes, t.Span.Start, t.Span.Length));
+                w.WriteNumberValue(type);
+                w.WriteNumberValue(modifiers);
+                lastLine = line;
+                lastCharacter = character;
             }
         }
 

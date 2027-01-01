@@ -64,6 +64,9 @@ namespace Lluna.Checking
         /// </summary>
         public IReadOnlyDictionary<Expr, bool> RawValues { get; internal set; } = new Dictionary<Expr, bool>();
 
+        /// <summary>Where the fields of each local table of the file are declared (v0.11): equal tables share a type, not their declarations.</summary>
+        internal IReadOnlyDictionary<(Symbol, string), NameNode> FieldNames { get; set; } = new Dictionary<(Symbol, string), NameNode>();
+
         public TypeTable Table { get; }
 
         /// <summary>This file as a module: the type of its final <c>return</c> and its exported types.</summary>
@@ -93,6 +96,22 @@ namespace Lluna.Checking
 
         private static string? Lookup(IReadOnlyDictionary<string, string>? map, string key) =>
             map != null && map.TryGetValue(key, out string? value) ? value : null;
+
+        /// <summary>Where types, members and globals are declared; null unless types were recorded.</summary>
+        internal Origins? Origins { get; set; }
+
+        /// <summary>What the type names of the file mean (its own, the environment's), and the modules its top-level locals hold.</summary>
+        internal IReadOnlyDictionary<string, TypeId> NamedTypes { get; set; } = new Dictionary<string, TypeId>();
+
+        internal IReadOnlyDictionary<string, ModuleInfo> LocalModules { get; set; } = new Dictionary<string, ModuleInfo>();
+
+        internal IReadOnlyDictionary<string, TypeId> FreeGlobals { get; set; } = new Dictionary<string, TypeId>();
+
+        /// <summary>The module each <c>require("x")</c> gives.</summary>
+        internal IReadOnlyDictionary<CallExpr, ModuleInfo?> Required { get; set; } = new Dictionary<CallExpr, ModuleInfo?>();
+
+        /// <summary>The type each table constructor was checked against (an options table), when one was expected.</summary>
+        internal IReadOnlyDictionary<TableExpr, TypeId> TableTargets { get; set; } = new Dictionary<TableExpr, TypeId>();
 
         /// <summary>How the file was checked (in nonstrict files nil fits every type).</summary>
         public Strictness Strictness { get; internal set; }
@@ -140,6 +159,9 @@ namespace Lluna.Checking
         private readonly Dictionary<ClassDecl, string> _baseExprs = new Dictionary<ClassDecl, string>();
         private readonly Dictionary<FunctionBody, TypeId> _functionTypes = new Dictionary<FunctionBody, TypeId>();
         private Dictionary<Expr, TypeId>? _exprTypes; // only for lint rules
+        private readonly Origins? _origins; // where things are declared, when types are recorded (this file's or the one requiring it)
+        private readonly Dictionary<TableExpr, TypeId> _tableTargets = new Dictionary<TableExpr, TypeId>();
+        private readonly Dictionary<(Symbol, string), NameNode> _fieldNames = new Dictionary<(Symbol, string), NameNode>(); // '{ x = }', 'function M.f', 'M.x ='
         private TypeId _moduleType = TypeId.None; // what the host expects the chunk to return
 
         private DiagnosticBag _diagnostics
@@ -191,9 +213,10 @@ namespace Lluna.Checking
             _bind = bind;
             _env = env;
             _t = env.Table;
+            _origins = env.Origins;
             _rel = new Relations(_t) { BivariantParameters = strictness != Strictness.Strict, NilAssignable = strictness != Strictness.Strict,
                 OptionalTails = strictIndex };
-            _resolver = new TypeResolver(_t, diagnostics) { Source = _src, Typeof = ResolveTypeof };
+            _resolver = new TypeResolver(_t, diagnostics) { Source = _src, Typeof = ResolveTypeof, Origins = env.Origins };
             _resolver.DeprecatedType = name => AnyDeprecated ? DeprecationNote("T:" + name) : null;
             foreach (var pair in env.Types) _resolver.Names[pair.Key] = pair.Value;
             _strict = strictness == Strictness.Strict;
@@ -224,6 +247,8 @@ namespace Lluna.Checking
                 {
                     Strictness = strictness, TypeNames = (IReadOnlyCollection<NameNode>?)c._resolver.NameUses ?? System.Array.Empty<NameNode>(),
                     EnvironmentDocs = env.Docs, FileDocs = c._docsHere, EnvironmentDeprecated = env.Deprecated, FileDeprecated = c._deprecatedHere, FileHidden = c._notDeprecatedHere,
+                    Origins = recordExpressions ? env.Origins : null, NamedTypes = c._resolver.Names, LocalModules = c._resolver.Modules,
+                    FieldNames = c._fieldNames, FreeGlobals = env.Globals, Required = c._required, TableTargets = c._tableTargets,
                     CastTests = c._castTests, Coalescing = c._coalesce, RawValues = c._rawValues,
                 };
         }
@@ -234,6 +259,8 @@ namespace Lluna.Checking
             DeclareTypes(_tree.Root.Body);
             CollectAssigned(_tree.Root.Body, _reassigned);
             Block(_tree.Root.Body);
+            // for whoever reads such a table without its name; once, with all its fields: types of the same structure share an id
+            foreach (var pair in _fieldNames) _origins!.Member(DeclaredType(pair.Key.Item1), pair.Key.Item2, _src, pair.Value, "");
             if (!_moduleType.IsNone && !_flow.Unreachable)
                 ModuleTypeMissing(new TextSpan(_src.Bytes.Length, 0));
         }
@@ -398,6 +425,8 @@ namespace Lluna.Checking
             TypeId enumType = GlobalEnvironment.BuildEnum(_t, layout, out TypeId value);
             _resolver.Names[layout.Name] = enumType;
             if (_bind.Declarations.TryGetValue(decl.Name, out Symbol? symbol)) _types[symbol] = value;
+            _origins?.Type(_t, enumType, _src, decl.Name);
+            _origins?.EnumItems(value, decl, _src, layout.Name);
         }
 
         private TypeId ResolveTypeof(TypeofType t, SourceText source)

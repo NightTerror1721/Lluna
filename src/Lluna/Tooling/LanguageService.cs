@@ -24,7 +24,14 @@ namespace Lluna.Tooling
     public readonly struct CompletionItem
     {
         public CompletionItem(string label, CompletionKind kind, string detail)
+            : this(label, kind, detail, SemanticKind.Unknown, null)
         {
+        }
+
+        internal CompletionItem(string label, CompletionKind kind, string detail, SemanticKind semantic, DeclaredAt? declared)
+        {
+            Semantic = semantic;
+            Declared = declared;
             Label = label;
             Kind = kind;
             Detail = detail;
@@ -35,6 +42,12 @@ namespace Lluna.Tooling
 
         /// <summary>The type, as Lluna writes it ("" for keywords).</summary>
         public string Detail { get; }
+
+        /// <summary>What the name is, as the highlighter says it (v0.11); Unknown for keywords.</summary>
+        public SemanticKind Semantic { get; }
+
+        /// <summary>Where it is declared, with its documentation (v0.11); null when that is not known.</summary>
+        public DeclaredAt? Declared { get; }
     }
 
     /// <summary>
@@ -132,7 +145,20 @@ namespace Lluna.Tooling
                 TypeId mt = FieldType(check.Table, receiver, method);
                 if (!mt.IsNone) return "(method) " + method + ": " + check.Table.Display(mt);
             }
-            return null;
+            SymbolInfo? info = SemanticModel.Of(r).InfoAt(offset); // option fields, hooks, member declarations (v0.11)
+            if (info == null) return null;
+            switch (info.Token.Kind)
+            {
+                case SemanticKind.TableKey:
+                case SemanticKind.Property:
+                case SemanticKind.Member:
+                    return "(field) " + info.Signature;
+                case SemanticKind.Method:
+                case SemanticKind.Hook:
+                    return "(method) " + info.Signature;
+                default:
+                    return null;
+            }
         }
 
         /// <summary>
@@ -177,13 +203,14 @@ namespace Lluna.Tooling
                         target = call.Callee;
                     }
                 }
-                if (member == null || target == null) return null;
+                if (member == null || target == null) return SemanticModel.Of(r).InfoAt(offset)?.Documentation;
                 foreach (string key in MemberKeys(r, check, target, member))
                 {
                     doc ??= check.DocOf(key);
                     deprecated ??= check.DeprecationOf(key);
                     if (doc != null) break;
                 }
+                doc ??= SemanticModel.Of(r).InfoAt(offset)?.Documentation; // a member of a module (v0.11)
             }
             if (doc == null && deprecated == null) return null;
             if (deprecated == null) return doc;
@@ -211,7 +238,7 @@ namespace Lluna.Tooling
         }
 
         /// <summary>The dotted path of <c>a.b.c</c> whose root is a global; null otherwise.</summary>
-        private static string? GlobalPath(CompileResult r, Expr e)
+        internal static string? GlobalPath(CompileResult r, Expr e)
         {
             if (e is NameExpr n)
                 return r.Binding != null && r.Binding.References.TryGetValue(n.Name, out Reference re)
@@ -231,6 +258,12 @@ namespace Lluna.Tooling
             if (!TrySymbolAt(r, offset, out Symbol symbol, out _) || symbol.Declaration == null) return null;
             return symbol.Declaration.Span;
         }
+
+        /// <summary>
+        /// Where what is at <paramref name="offset"/> is declared, in whichever file (v0.11): also members, options, hooks,
+        /// globals of the host and the file of a <c>require</c>. Null when nothing declares it.
+        /// </summary>
+        public static DeclaredAt? DeclarationOf(CompileResult r, int offset) => SemanticModel.Of(r).InfoAt(offset)?.Declared;
 
         /// <summary>
         /// Every name of the variable at <paramref name="offset"/> in this file, its declaration first (when it has one and
@@ -338,6 +371,12 @@ namespace Lluna.Tooling
             int start = offset;
             while (start > 0 && IsNameByte(bytes[start - 1])) start--;
             int before = ToLast(last, bytes, start); // the same place in the last good text
+            if (start > 0 && bytes[start - 1] == (byte)'@')
+            {
+                foreach (string name in compiler.AttributeNames)
+                    items.Add(new CompletionItem(name, CompletionKind.Keyword, "", SemanticKind.Attribute, null));
+                return items;
+            }
             if (start > 0 && (bytes[start - 1] == (byte)'.' || bytes[start - 1] == (byte)':'))
             {
                 bool method = bytes[start - 1] == (byte)':';
@@ -350,6 +389,8 @@ namespace Lluna.Tooling
                 TypeId t = RootType(compiler, last, path[0], before);
                 for (int i = 1; i < path.Count && !t.IsNone; i++) t = FieldType(table, t, path[i]);
                 if (t.IsNone) return items;
+                Origins? origins = last?.Check?.Origins ?? compiler.Environment.Origins;
+                string? global = last?.Binding == null || !Declares(last, path[0], before) ? string.Join(".", path) : null;
                 TypeKind tk = table.KindOf(table.Behaviour(table.RemoveNil(t)));
                 if ((tk == TypeKind.String || tk == TypeKind.StringLiteral) && compiler.Environment.Globals.TryGetValue("string", out TypeId lib))
                     t = lib; // a string's methods are the string library's
@@ -359,8 +400,10 @@ namespace Lluna.Tooling
                     TypeKind k = table.KindOf(table.Behaviour(f.Type));
                     bool fn = k == TypeKind.Func || k == TypeKind.Function;
                     if (method && !fn) continue;
+                    DeclaredAt? declared = origins?.FindMember(table, t, f.Name) ?? (global != null ? origins?.FindGlobal(global + "." + f.Name) : null);
+                    SemanticKind semantic = fn ? SemanticKind.Method : global != null && declared != null && char.IsUpper(f.Name[0]) ? SemanticKind.Member : SemanticKind.Property;
                     items.Add(new CompletionItem(f.Name, fn ? (method ? CompletionKind.Method : CompletionKind.Function) : CompletionKind.Field,
-                        table.Display(f.Type)));
+                        table.Display(f.Type), semantic, declared));
                 }
                 return items;
             }
@@ -374,13 +417,16 @@ namespace Lluna.Tooling
                 {
                     if (!Visible(pair.Value, pair.Key, before) || pair.Value.Kind == SymbolKind.Hidden || !seen.Add(pair.Value.Name)) continue;
                     TypeId t = last.Check != null && last.Check.Symbols.TryGetValue(pair.Value, out TypeId st) ? st : TypeId.None;
-                    items.Add(Item(last.Check?.Table, pair.Value.Name, t, CompletionKind.Variable));
+                    items.Add(Item(last.Check?.Table, pair.Value.Name, t, CompletionKind.Variable, SemanticOf(pair.Value),
+                        new DeclaredAt(last.Tree.Source, pair.Key.Span, "")));
                 }
             }
             var globals = new List<string>(compiler.Environment.Globals.Keys);
             globals.Sort(StringComparer.Ordinal);
             foreach (string g in globals)
-                if (seen.Add(g)) items.Add(Item(compiler.Environment.Table, g, compiler.Environment.Globals[g], CompletionKind.Variable));
+                if (seen.Add(g))
+                    items.Add(Item(compiler.Environment.Table, g, compiler.Environment.Globals[g], CompletionKind.Variable, SemanticKind.Global,
+                        compiler.Environment.Origins?.FindGlobal(g)));
             return items;
         }
 
@@ -388,13 +434,34 @@ namespace Lluna.Tooling
         {
             "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "global", "goto", "if", "in", "local", "nil", "not",
             "or", "repeat", "return", "then", "true", "until", "while", "class", "enum", "type", "interface", "export", "declare",
+            "abstract", "as", "continue", "extends", "implements", "is", "match", "override", "private", "protected", "readonly", "static", "when",
         };
 
-        private static CompletionItem Item(TypeTable? table, string name, TypeId t, CompletionKind kind)
+        private static SemanticKind SemanticOf(Symbol s) => s.Kind switch
         {
-            if (table == null || t.IsNone) return new CompletionItem(name, kind, "");
+            SymbolKind.Parameter => s.Declaration == null && s.Name == "self" ? SemanticKind.Self : SemanticKind.Parameter,
+            SymbolKind.VarargParameter => SemanticKind.Parameter,
+            SymbolKind.ForVariable => SemanticKind.LoopVariable,
+            SymbolKind.DeclaredGlobal => SemanticKind.DeclaredGlobal,
+            _ => s.IsReadOnly ? SemanticKind.Constant : SemanticKind.Local,
+        };
+
+        /// <summary>Whether a variable of the file called <paramref name="name"/> is visible at <paramref name="before"/>.</summary>
+        private static bool Declares(CompileResult last, string name, int before)
+        {
+            foreach (var pair in last.Binding!.Declarations)
+                if (pair.Value.Name == name && Visible(pair.Value, pair.Key, before)) return true;
+            return false;
+        }
+
+        private static CompletionItem Item(TypeTable? table, string name, TypeId t, CompletionKind kind, SemanticKind semantic, DeclaredAt? declared)
+        {
+            if (table == null || t.IsNone) return new CompletionItem(name, kind, "", semantic, declared);
             TypeKind k = table.KindOf(table.Behaviour(t));
-            return new CompletionItem(name, k == TypeKind.Func || k == TypeKind.Function ? CompletionKind.Function : kind, table.Display(t));
+            bool fn = k == TypeKind.Func || k == TypeKind.Function;
+            if (fn && semantic == SemanticKind.Global) semantic = SemanticKind.GlobalFunction;
+            else if (fn && semantic == SemanticKind.Local) semantic = SemanticKind.LocalFunction;
+            return new CompletionItem(name, fn ? CompletionKind.Function : kind, table.Display(t), semantic, declared);
         }
 
         private static bool IsNameByte(byte b) => b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b >= 0x80;
@@ -465,7 +532,7 @@ namespace Lluna.Tooling
         private static bool Visible(Symbol symbol, NameNode declaration, int offset) =>
             declaration.Span.Start < offset && offset <= symbol.ScopeEnd;
 
-        private static TypeId FieldType(TypeTable table, TypeId t, string name)
+        internal static TypeId FieldType(TypeTable table, TypeId t, string name)
         {
             foreach (ShapeField f in Fields(table, t))
                 if (f.Name == name) return f.Type;
@@ -473,7 +540,7 @@ namespace Lluna.Tooling
         }
 
         /// <summary>Fields of a shape, a class instance (with its bases') or a union's non-nil part.</summary>
-        private static List<ShapeField> Fields(TypeTable table, TypeId t)
+        internal static List<ShapeField> Fields(TypeTable table, TypeId t)
         {
             var list = new List<ShapeField>();
             t = table.RemoveNil(t);

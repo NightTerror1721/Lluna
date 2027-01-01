@@ -41,6 +41,9 @@ L10 (v0.10): optional chains (`a?.b`, `a?.[k]`, `a?:m()`) and `a ?? b` without c
 (`(x) => x * 2`), interpolated strings (`` `n = {n}` ``), destructuring (`local { x, y } = pos`), reserved words as
 field names (`t.end`), `@record` classes (`P.new { x = 1 }`) and number ranges (`type Skill = integer range 0 .. 255`,
 literals checked at compile time, parameters and casts at run time in checked mode).
+v0.11 (editors): `Lluna.Tooling.SemanticModel` says what every name of a file is (`SemanticKind`, modifiers, signature,
+documentation and declaration in whichever file); `LanguageService.DeclarationOf`; completion items carry the same; semantic
+tokens and definitions in other files in `lluna lsp`.
 
 ## CLI
 ```

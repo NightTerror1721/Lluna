@@ -114,6 +114,7 @@ namespace Lluna.Modules
                 _stack.RemoveAt(_stack.Count - 1);
                 _stackNames.RemoveAt(_stackNames.Count - 1);
             }
+            if (_env.Origins != null) info.Start = new DeclaredAt(source, new TextSpan(0, 0), "");
             _done[key] = info;
             return info;
         }

@@ -183,6 +183,10 @@ namespace Lluna.Checking
                 _t.SetClass(ci.Instance, _t.Shape(fields.ToArray(), TypeId.None, TypeId.None), ci.BaseInstance);
                 ci.Value = _t.NewAlias("typeof " + ci.Name);
                 _t.SetAliasTarget(ci.Value, _t.Shape(values.ToArray(), TypeId.None, TypeId.None));
+                _origins?.Type(_t, ci.Alias, _src, ci.Decl.Name);
+                _origins?.Members(ci.Instance, ci.Decl.Members, _src, ci.Name);
+                _origins?.Members(ci.Value, ci.Decl.Members, _src, ci.Name);
+                _origins?.Members(_t.Resolve(ci.Value), ci.Decl.Members, _src, ci.Name); // through another name or another file
                 _classByValue[ci.Value.Index] = ci;
                 _classByValue[_t.Resolve(ci.Value).Index] = ci;
                 if (_bind.Declarations.TryGetValue(ci.Decl.Name, out Symbol? symbol)) _types[symbol] = ci.Value;
@@ -1140,6 +1144,7 @@ namespace Lluna.Checking
             {
                 TypeId container = Expr(mf.Target);
                 TypeId fn = FieldValue(mf, container);
+                if (_exprTypes != null) _exprTypes[mf] = fn;
                 if (c.Arguments.Count == 0 && ClassOf(container, out bool isValue) is ClassInfo ci && !isValue &&
                     FindMember(ci, Text(mf.Name)) is ClassMember m && m.IsMethod && !m.IsStatic)
                 {
@@ -1161,7 +1166,9 @@ namespace Lluna.Checking
                 TypeId target = Expr(f.Target);
                 if (ClassOf(target, out bool isValue) is ClassInfo ci && isValue && ci.IsAbstract)
                     Error(4002, f.Span, "Cannot create an instance of abstract class '" + ci.Name + "'.");
-                result = Invoke(Member(target, "new", f.Name.Span), c, TypeId.None, expected);
+                TypeId create = Member(target, "new", f.Name.Span);
+                if (_exprTypes != null) _exprTypes[f] = create;
+                result = Invoke(create, c, TypeId.None, expected);
                 return true;
             }
             return false;
