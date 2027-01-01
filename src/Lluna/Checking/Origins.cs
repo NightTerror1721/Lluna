@@ -91,6 +91,7 @@ namespace Lluna.Checking
             if (a.Kind == TypeKind.Alias && a.TypeParams.Length > 0) return;
             TypeId target = t.Resolve(alias);
             TypeInfo info = t[target];
+            if (t.IsClass(target)) _types[target.Index] = _types[alias.Index]; // from a value of it
             string name = source.ToString(at.Span);
             if (info.Kind == TypeKind.Union)
             {

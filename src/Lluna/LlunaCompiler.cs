@@ -91,7 +91,7 @@ namespace Lluna
                 h = Mix(h, Hash(d.Bytes));
             }
             Fingerprint = LlunaInfo.Version + "-" + Hex(h);
-            _environment = GlobalEnvironment.Build(new Types.TypeTable(), new[] { LuaLibrary.Tree }, _declarations, DeclarationDiagnostics);
+            _environment = GlobalEnvironment.Build(new Types.TypeTable(), new[] { LuaLibrary.Tree }, _declarations, DeclarationDiagnostics, _options.RecordTypes);
             _environment.Table.Freeze(); // shared read-only by every compilation
         }
 
@@ -153,7 +153,6 @@ namespace Lluna
             if (binding != null && !diagnostics.HasErrors && strictness != Strictness.NoCheck)
             {
                 GlobalEnvironment env = _environment.Fork();
-                if (!_options.RecordTypes) env.Origins = null;
                 var graph = new ModuleGraph(_resolver, env, source.Path, diagnostics);
                 check = Checker.Check(tree, binding, env, strictness, directives.StrictIndex, diagnostics, graph,
                     recordExpressions: _options.GenericLints || _options.LintRules.Count > 0 || _options.Attributes.Count > 0 ||

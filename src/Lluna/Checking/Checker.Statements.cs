@@ -232,7 +232,7 @@ namespace Lluna.Checking
                 _types[sym] = inferred;
                 _flow.Reset(sym);
                 if (!s.IsPattern && i < s.Values.Count && IsTableConstruction(s.Values[i]) && _t.Info(inferred).Kind == TypeKind.Shape)
-                    MarkExpando(sym);
+                    MarkExpando(sym, s.Values[i]);
             }
             if (!s.IsPattern && values.Alternatives != null && n >= 2 && s.Values.Count == 1 && _strict) LinkLocals(s, values);
         }
@@ -381,9 +381,12 @@ namespace Lluna.Checking
         private bool IsTableConstruction(Expr e) =>
             e is TableExpr || (e is CallExpr c && c.Arguments.Count >= 1 && c.Arguments[0] is TableExpr && IntrinsicPath(c) == "setmetatable");
 
-        private void MarkExpando(Symbol sym)
+        private void MarkExpando(Symbol sym, Expr value)
         {
             _expando.Add(sym);
+            if (_origins != null && (value as TableExpr ?? (value as CallExpr)?.Arguments[0] as TableExpr) is TableExpr table)
+                foreach (TableField f in table.Fields)
+                    if (f.Name != null) _fieldNames[(sym, Text(f.Name))] = DeclarationOf(f);
             // fields defined later in the same block (function M.f, M.x = v) exist from the start ('any' until defined)
             (Block block, int index) = _position;
             if (block == null) return;

@@ -51,7 +51,10 @@ export class Goal
   name: string = """"
   --- Finishes it.
   done(): boolean return true end
+  --- The most.
+  static max(): integer return 9 end
 end
+goals.Goal = Goal
 --- Makes one.
 function goals.make(name: string): Goal
   return Goal.new()
@@ -226,6 +229,32 @@ print(f(1))
             var c = new LlunaCompiler(Array.Empty<SourceText>(), null, new LlunaOptions { RecordTypes = true });
             CompileResult r = c.Compile(SourceText.FromString("t.lua", "local a = 1\nlocal function f(b) return a + b end\nprint(f(a).c)\n"), SourceKind.Lua);
             Assert.That(SemanticModel.Of(r).Tokens.Select(t => t.Kind), Does.Contain(SemanticKind.LocalFunction).And.Contain(SemanticKind.Parameter));
+        }
+
+        // Tables and classes of the same structure share their types: each keeps its own declaration.
+        [TestCase("local goals = require(\"goals\")\nlocal b = {}\n--- Mine.\nfunction b.make(name: string): goals.Goal return goals.make(name) end\nb.ma|ke(\"a\")", "t.lluna", "Mine.")]
+        [TestCase("local goals = require(\"goals\")\nlocal b = {}\n--- Mine.\nfunction b.ma|ke(name: string): goals.Goal return goals.make(name) end", "t.lluna", "Mine.")]
+        [TestCase("local goals = require(\"goals\")\nlocal b = {}\nfunction b.make(name: string): goals.Goal return goals.make(name) end\ngoals.ma|ke(\"a\")", "goals.lluna", "Makes one.")]
+        [TestCase("local p = { x = 1, z = 2 }\nprint(p.|x)", "t.lluna", null)]
+        [TestCase("local p = { |x = 1, z = 2 }", "t.lluna", null)]
+        [TestCase("local goals = require(\"goals\")\nprint(goals.Goal.ma|x())", "goals.lluna", "The most.")]
+        [TestCase("class A\n  --- Makes one.\n  static make(): integer return 1 end\nend\nlocal B = A\nprint(B.ma|ke())", "t.lluna", "Makes one.")]
+        [TestCase("local goals = require(\"goals\")\nlocal g = goals.Goal.ne|w()", "goals.lluna", "A goal of the level.")]
+        public void EachThingHasItsOwnDeclaration(string marked, string file, string? about)
+        {
+            SymbolInfo info = Info(marked);
+            Assert.That(info.Declared, Is.Not.Null);
+            Assert.That(info.Declared!.Source.Path, Is.EqualTo(file));
+            Assert.That(info.Documentation, Is.EqualTo(about));
+            Assert.That(info.Token.Kind, Is.Not.EqualTo(SemanticKind.Hook));
+        }
+
+        [Test]
+        public void DeclarationsInsideAScriptHaveTheirNames()
+        {
+            const string Text = "declare function f(s: integer): Unit\ndeclare global G: Place\n";
+            SemanticModel model = SemanticModel.Of(Compile(Text));
+            Assert.That(model.Tokens.Select(t => Text.Substring(t.Span.Start, t.Span.Length)), Is.EqualTo(new[] { "f", "s", "integer", "Unit", "G", "Place" }));
         }
     }
 }

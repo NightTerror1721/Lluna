@@ -64,6 +64,9 @@ namespace Lluna.Checking
         /// </summary>
         public IReadOnlyDictionary<Expr, bool> RawValues { get; internal set; } = new Dictionary<Expr, bool>();
 
+        /// <summary>Where the fields of each local table of the file are declared (v0.11): equal tables share a type, not their declarations.</summary>
+        internal IReadOnlyDictionary<(Symbol, string), NameNode> FieldNames { get; set; } = new Dictionary<(Symbol, string), NameNode>();
+
         public TypeTable Table { get; }
 
         /// <summary>This file as a module: the type of its final <c>return</c> and its exported types.</summary>
@@ -158,7 +161,7 @@ namespace Lluna.Checking
         private Dictionary<Expr, TypeId>? _exprTypes; // only for lint rules
         private readonly Origins? _origins; // where things are declared, when types are recorded (this file's or the one requiring it)
         private readonly Dictionary<TableExpr, TypeId> _tableTargets = new Dictionary<TableExpr, TypeId>();
-        private readonly Dictionary<(Symbol, string), NameNode> _fieldNames = new Dictionary<(Symbol, string), NameNode>(); // 'function M.f', 'M.x ='
+        private readonly Dictionary<(Symbol, string), NameNode> _fieldNames = new Dictionary<(Symbol, string), NameNode>(); // '{ x = }', 'function M.f', 'M.x ='
         private TypeId _moduleType = TypeId.None; // what the host expects the chunk to return
 
         private DiagnosticBag _diagnostics
@@ -245,7 +248,7 @@ namespace Lluna.Checking
                     Strictness = strictness, TypeNames = (IReadOnlyCollection<NameNode>?)c._resolver.NameUses ?? System.Array.Empty<NameNode>(),
                     EnvironmentDocs = env.Docs, FileDocs = c._docsHere, EnvironmentDeprecated = env.Deprecated, FileDeprecated = c._deprecatedHere, FileHidden = c._notDeprecatedHere,
                     Origins = recordExpressions ? env.Origins : null, NamedTypes = c._resolver.Names, LocalModules = c._resolver.Modules,
-                    FreeGlobals = env.Globals, Required = c._required, TableTargets = c._tableTargets,
+                    FieldNames = c._fieldNames, FreeGlobals = env.Globals, Required = c._required, TableTargets = c._tableTargets,
                     CastTests = c._castTests, Coalescing = c._coalesce, RawValues = c._rawValues,
                 };
         }
@@ -256,6 +259,8 @@ namespace Lluna.Checking
             DeclareTypes(_tree.Root.Body);
             CollectAssigned(_tree.Root.Body, _reassigned);
             Block(_tree.Root.Body);
+            // for whoever reads such a table without its name; once, with all its fields: types of the same structure share an id
+            foreach (var pair in _fieldNames) _origins!.Member(DeclaredType(pair.Key.Item1), pair.Key.Item2, _src, pair.Value, "");
             if (!_moduleType.IsNone && !_flow.Unreachable)
                 ModuleTypeMissing(new TextSpan(_src.Bytes.Length, 0));
         }

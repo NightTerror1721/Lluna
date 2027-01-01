@@ -558,7 +558,7 @@ Implementation (L7): `Lluna.Tooling.LanguageService` (library, no JSON) answers 
 | `SemanticModel.Of(result)` | One pass over the tree after a compile with `RecordTypes` (50 ms for the game's 38 scripts, 10,300 names). `Tokens`: every name in order, no overlaps; `InfoAt(offset)`: kind, signature, `---` text, deprecation note, `DeclaredAt`. Without types (`.lua`, `--!nocheck`) only what scopes tell |
 | `SemanticKind` | local, constant, parameter, self, loop variable, local function, module, declared global, host global, host function, member (`Unit.Brave`, enum items), method, property, table key, hook (a function that fills a declared member), type, built-in type, type parameter, module path, attribute, label; `Unknown` = nothing declares it. The host tells its own kinds apart by `Owner` and `TypeName` |
 | `SemanticModifiers` | declaration, readonly, deprecated, unused, reassigned, library |
-| `Origins` (internal) | Declarations by type id: layered like the type table (shared for the host's, one layer per compile). Null unless `RecordTypes`, so a game pays nothing |
+| `Origins` (internal) | Declarations by type id: layered like the type table (shared for the host's, one layer per compile). Null unless `RecordTypes`, so a game pays nothing. Fields of untyped tables are kept by variable (`FieldNames`) and by module (`ModuleInfo.Members`): equal tables share a type |
 | Signatures | Named types by their name (`Place`, `Icon?`), unnamed tables of more than three fields shortened to `{ …, … n more }`; diagnostics keep the full text |
 | Left out | Meaning of string literals (`Unit.byId("…")`): the host's |
 

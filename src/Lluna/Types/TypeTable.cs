@@ -193,11 +193,6 @@ namespace Lluna.Types
         public TypeId[] TypeParams { get; internal set; } = Array.Empty<TypeId>();
     }
 
-    /// <summary>
-    /// Interns structural types so that equal types share one <see cref="TypeId"/>. Unions are normalised
-    /// (flattened, deduplicated, sorted, literals absorbed by their base, <c>true|false</c> = boolean,
-    /// <c>integer|float</c> = number). One table per compilation, layered on the frozen declaration table; not thread-safe.
-    /// </summary>
     /// <summary>Names of types that are written out by structure otherwise (<see cref="TypeTable.Display(TypeId)"/>).</summary>
     internal interface ITypeNames
     {
@@ -206,6 +201,11 @@ namespace Lluna.Types
         string? NameOfUnion(IReadOnlyList<TypeId> members);
     }
 
+    /// <summary>
+    /// Interns structural types so that equal types share one <see cref="TypeId"/>. Unions are normalised
+    /// (flattened, deduplicated, sorted, literals absorbed by their base, <c>true|false</c> = boolean,
+    /// <c>integer|float</c> = number). One table per compilation, layered on the frozen declaration table; not thread-safe.
+    /// </summary>
     public sealed partial class TypeTable
     {
         private readonly List<TypeInfo> _types = new List<TypeInfo>();

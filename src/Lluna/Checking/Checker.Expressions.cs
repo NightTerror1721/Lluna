@@ -540,14 +540,7 @@ namespace Lluna.Checking
             int i = Relations.FindField(info.Fields, name);
             if (i >= 0) fields[i] = new ShapeField(name, type, false, false);
             else fields.Add(new ShapeField(name, type, false, false));
-            TypeId before = DeclaredType(s), after = _t.Shape(fields.ToArray(), info.Key, info.Value);
-            if (_origins != null)
-                foreach (ShapeField f in fields)
-                {
-                    if (_fieldNames.TryGetValue((s, f.Name), out NameNode? at)) _origins.Member(after, f.Name, _src, at, "");
-                    else if (_origins.FindMember(_t, before, f.Name) is DeclaredAt known) _origins.Member(after, f.Name, known);
-                }
-            _types[s] = after;
+            _types[s] = _t.Shape(fields.ToArray(), info.Key, info.Value);
             _flow.Reset(s);
         }
 
@@ -1032,16 +1025,15 @@ namespace Lluna.Checking
         {
             if (_origins == null) return shape;
             foreach (TableField f in t.Fields)
-            {
-                if (f.Name == null) continue;
-                NameNode at = f.Name;
-                if (f.Value is NameExpr n && _bind.References.TryGetValue(n.Name, out Reference r) && r.Symbol.Declaration != null &&
-                    _types.TryGetValue(r.Symbol, out TypeId held) && (_t.KindOf(_t.Resolve(held)) == TypeKind.Func || _classByValue.ContainsKey(_t.Resolve(held).Index)) &&
-                    _src.DocCommentBefore(at.Span.Start) == null)
-                    at = r.Symbol.Declaration;
-                _origins.Member(shape, Text(f.Name), _src, at, "");
-            }
+                if (f.Name != null) _origins.Member(shape, Text(f.Name), _src, DeclarationOf(f), "");
             return shape;
         }
+
+        private NameNode DeclarationOf(TableField f) =>
+            f.Value is NameExpr n && _bind.References.TryGetValue(n.Name, out Reference r) && r.Symbol.Declaration != null &&
+            _types.TryGetValue(r.Symbol, out TypeId held) && (_t.KindOf(_t.Resolve(held)) == TypeKind.Func || _classByValue.ContainsKey(_t.Resolve(held).Index)) &&
+            _src.DocCommentBefore(f.Name!.Span.Start) == null
+                ? r.Symbol.Declaration
+                : f.Name!;
     }
 }

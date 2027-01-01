@@ -46,7 +46,7 @@ namespace Lluna.Checking
             Intrinsics = shared.Intrinsics;
             Deprecated = shared.Deprecated;
             Docs = shared.Docs;
-            Origins = new Origins(shared.Origins);
+            Origins = shared.Origins == null ? null : new Origins(shared.Origins);
             Modules = shared.Modules;
             Enums = shared.Enums;
             TypeTest = shared.TypeTest;
@@ -109,7 +109,7 @@ namespace Lluna.Checking
         public Dictionary<string, string> Docs { get; } = new Dictionary<string, string>(StringComparer.Ordinal); // read-only once shared
 
         /// <summary>Where everything is declared; null in a compilation that does not record types.</summary>
-        internal Origins? Origins { get; set; } = new Origins();
+        internal Origins? Origins { get; set; }
 
         private void Deprecate(string key, SourceText source, IReadOnlyList<AttributeNode> attributes, Syntax.Node at)
         {
@@ -119,9 +119,9 @@ namespace Lluna.Checking
 
         /// <summary>Builds the environment; <paramref name="library"/> trees are the bundled Lua library.</summary>
         public static GlobalEnvironment Build(TypeTable table, IReadOnlyList<SyntaxTree> library, IReadOnlyList<SyntaxTree> declarations,
-            DiagnosticBag diagnostics)
+            DiagnosticBag diagnostics, bool recordOrigins = false)
         {
-            var env = new GlobalEnvironment(table);
+            var env = new GlobalEnvironment(table) { Origins = recordOrigins ? new Origins() : null };
             var all = new List<SyntaxTree>(library);
             all.AddRange(declarations);
             var units = new List<Unit>();
@@ -163,7 +163,11 @@ namespace Lluna.Checking
             var info = new ModuleInfo(path, env.Table.Shape(fields.ToArray(), TypeId.None, TypeId.None), types);
             if (env.Origins != null)
                 foreach (string name in reader.Order)
-                    if (reader.RootAt.TryGetValue(name, out NameNode? at)) env.Origins.Member(info.Value, name, unit.Source, at, "");
+                    if (reader.RootAt.TryGetValue(name, out NameNode? at)) 
+                    {
+                        info.Members[name] = new DeclaredAt(unit.Source, at.Span, "");
+                        env.Origins.Member(info.Value, name, info.Members[name]);
+                    }
             foreach (string name in reader.Declared)
             {
                 types[name] = reader.Resolver.Names[name];

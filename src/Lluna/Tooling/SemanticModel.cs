@@ -367,7 +367,7 @@ namespace Lluna.Tooling
 
             // -------------------------------------------------------------- members
 
-            private void Member(NameNode name, Expr? target, TypeId container, TypeId type, bool called, bool definition = false)
+            private void Member(NameNode name, Expr? target, TypeId container, TypeId type, bool called, bool definition = false, Symbol? root = null)
             {
                 string text = _m.Text(name);
                 DeclaredAt? declared = null;
@@ -376,7 +376,9 @@ namespace Lluna.Tooling
                 string? path = target != null ? GlobalPath(target) : null;
                 if (_check != null)
                 {
-                    if (!container.IsNone) declared = _origins?.FindMember(_check.Table, container, text);
+                    if (target is NameExpr holder && _bind.References.TryGetValue(holder.Name, out Reference its)) root = its.Symbol;
+                    declared = OfTable(root, text);
+                    if (declared == null && !container.IsNone) declared = _origins?.FindMember(_check.Table, container, text);
                     if (declared == null && path != null) declared = _origins?.FindGlobal(path + "." + text);
                     if (path != null) deprecated = _check.DeprecationOf("G:" + path + "." + text);
                     if (declared != null && declared.Owner.Length > 0) deprecated ??= _check.DeprecationOf("M:" + declared.Owner + "#" + text);
@@ -398,6 +400,14 @@ namespace Lluna.Tooling
                 e.Deprecated = deprecated;
                 e.Owner = declared != null && declared.Owner.Length > 0 ? declared.Owner : path ?? "";
                 e.TypeName = ClassOf(type);
+            }
+
+            /// <summary>The field of a table that a variable of this file holds, or of a module.</summary>
+            private DeclaredAt? OfTable(Symbol? holder, string field)
+            {
+                if (holder == null) return null;
+                if (_check!.FieldNames.TryGetValue((holder, field), out NameNode? at)) return new DeclaredAt(_m._src, at.Span, "");
+                return _facts.Modules.TryGetValue(holder, out ModuleInfo? module) && module != null && module.Members.TryGetValue(field, out DeclaredAt? known) ? known : null;
             }
 
             /// <summary>A class without a constructor of its own, or one of another file: <c>new</c> is its class.</summary>
@@ -543,10 +553,10 @@ namespace Lluna.Tooling
                 {
                     bool last = i == s.Path.Count - 1 && s.Method == null;
                     TypeId t = FieldType(container, _m.Text(s.Path[i]));
-                    Member(s.Path[i], null, container, t, last, last);
+                    Member(s.Path[i], null, container, t, last, last, i == 1 ? root.Symbol : null);
                     container = t;
                 }
-                if (s.Method != null) Member(s.Method, null, container, FieldType(container, _m.Text(s.Method)), true, true);
+                if (s.Method != null) Member(s.Method, null, container, FieldType(container, _m.Text(s.Method)), true, true, s.Path.Count == 1 ? root.Symbol : null);
             }
 
             private void TableKeys(TableExpr t)
@@ -558,7 +568,7 @@ namespace Lluna.Tooling
                     if (f.Name == null) continue;
                     string name = _m.Text(f.Name);
                     TypeId type = FieldType(container, name);
-                    DeclaredAt? declared = _check != null && !container.IsNone ? _origins?.FindMember(_check.Table, container, name) : null;
+                    DeclaredAt? declared = target.IsNone ? Held(f) : _origins?.FindMember(_check!.Table, target, name);
                     Entry e = Add(f.Name, SemanticKind.TableKey, target.IsNone ? SemanticModifiers.Declaration : 0);
                     e.Type = type.IsNone ? TypeOf(f.Value) : type;
                     e.Optional = !target.IsNone && IsOptional(target, name);
@@ -567,6 +577,14 @@ namespace Lluna.Tooling
                     e.TypeName = ClassOf(e.Type);
                 }
             }
+
+            /// <summary><c>{ new = create }</c> without a comment of its own is the function or the class that it holds.</summary>
+            private DeclaredAt? Held(TableField f) =>
+                f.Value is NameExpr n && _bind.References.TryGetValue(n.Name, out Reference r) && r.Symbol.Declaration != null &&
+                _facts.Kinds.TryGetValue(r.Symbol, out SemanticKind kind) && (kind == SemanticKind.LocalFunction || kind == SemanticKind.Type) &&
+                _m._src.DocCommentBefore(f.Name!.Span.Start) == null
+                    ? new DeclaredAt(_m._src, r.Symbol.Declaration.Span, "")
+                    : null;
 
             private bool IsOptional(TypeId t, string name)
             {
@@ -633,6 +651,16 @@ namespace Lluna.Tooling
                     TypeName(d.Name, _m.Text(d.Name), SemanticModifiers.Declaration);
                 switch (d)
                 {
+                    case DeclareGlobalDecl g:
+                        Host(g.Name, SemanticKind.Global);
+                        Type(g.Type);
+                        break;
+                    case DeclareFunctionDecl f:
+                        for (int i = 0; i < f.Path.Count; i++)
+                            Host(f.Path[i], i > 0 ? SemanticKind.Method : f.Path.Count > 1 || f.Method != null ? SemanticKind.Global : SemanticKind.GlobalFunction);
+                        if (f.Method != null) Host(f.Method, SemanticKind.Method);
+                        Type(f.Signature);
+                        break;
                     case TypeAliasDecl a:
                         Open(a.TypeParams);
                         _alias = a.Type is ShapeType ? _m.Text(a.Name) : "";
@@ -665,6 +693,9 @@ namespace Lluna.Tooling
                     }
                 }
             }
+
+            private void Host(NameNode name, SemanticKind kind) =>
+                Add(name, kind, SemanticModifiers.Declaration).Declared = new DeclaredAt(_m._src, name.Span, "");
 
             private string _class = "", _alias = "";
 

@@ -127,7 +127,24 @@ namespace Lluna.Checking
                     info.Classes[name] = new ModuleInfo.ClassFacts(ci.Value, ci.IsAbstract, hidden);
                 }
             }
+            if (_origins != null && _tree.Root.Body.Statements.Count > 0 &&
+                _tree.Root.Body.Statements[_tree.Root.Body.Statements.Count - 1] is ReturnStat last && last.Values.Count == 1)
+                RecordMembers(info, last.Values[0]);
             return info;
+        }
+
+        private void RecordMembers(ModuleInfo info, Expr returned)
+        {
+            if (returned is TableExpr table)
+            {
+                foreach (TableField f in table.Fields)
+                    if (f.Name != null) info.Members[Text(f.Name)] = new DeclaredAt(_src, DeclarationOf(f).Span, "");
+            }
+            else if (returned is NameExpr n && _bind.References.TryGetValue(n.Name, out Binding.Reference r))
+            {
+                foreach (var pair in _fieldNames)
+                    if (pair.Key.Item1 == r.Symbol) info.Members[pair.Key.Item2] = new DeclaredAt(_src, pair.Value.Span, "");
+            }
         }
     }
 }

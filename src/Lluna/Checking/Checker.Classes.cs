@@ -186,6 +186,7 @@ namespace Lluna.Checking
                 _origins?.Type(_t, ci.Alias, _src, ci.Decl.Name);
                 _origins?.Members(ci.Instance, ci.Decl.Members, _src, ci.Name);
                 _origins?.Members(ci.Value, ci.Decl.Members, _src, ci.Name);
+                _origins?.Members(_t.Resolve(ci.Value), ci.Decl.Members, _src, ci.Name); // through another name or another file
                 _classByValue[ci.Value.Index] = ci;
                 _classByValue[_t.Resolve(ci.Value).Index] = ci;
                 if (_bind.Declarations.TryGetValue(ci.Decl.Name, out Symbol? symbol)) _types[symbol] = ci.Value;
